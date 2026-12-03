@@ -2,6 +2,9 @@
   // Self-contained HTML of the list at the revision shown, with item selection and the
   // option to mark the exported items as "Em desenvolvimento" (latest revision only) and to
   // stamp today as their control date (any revision; not versioned).
+  // Opened with `quick` (the items marked in the list), it only generates the file of those
+  // items: no options, no status change, no control date.
+  import { onMount } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { FileCode2, ExternalLink, FolderOpen, Filter } from "@lucide/svelte";
   import Modal from "../lib/components/Modal.svelte";
@@ -15,13 +18,29 @@
   const isLatest = pv.rev === pv.latest_rev;
   const MARKABLE = ["open", "analysis", "approved"];
 
-  let selected = new SvelteSet<number>(items.map((v) => v.item_id));
+  const request = store.exportHtml ?? { itemIds: null, quick: false };
+  const preselected = request.itemIds ? new Set(request.itemIds) : null;
+
+  let selected = new SvelteSet<number>(items.filter((v) => !preselected || preselected.has(v.item_id)).map((v) => v.item_id));
   let changes = $state(true);
   let compareTo = $state<number | null>(null);
   let markInProgress = $state(false);
-  // Always today; an archived project is read-only.
-  let controlDate = $state(pv.project.active);
+  // Always today; an archived project is read-only. "Only generate" never stamps it.
+  let controlDate = $state(pv.project.active && !request.quick);
   let result = $state<ExportOutcome | null>(null);
+  /** Codes of the items in the generated file. */
+  let exported = $state<string[]>([]);
+  // While the quick export runs, show nothing (the busy overlay is on); if it fails, the
+  // dialog falls back to the options.
+  let pending = $state(request.quick && selected.size > 0);
+
+  onMount(() => {
+    if (pending) run().finally(() => (pending = false));
+  });
+
+  function close() {
+    store.exportHtml = null;
+  }
 
   let all = $derived(selected.size === items.length);
   let toMark = $derived(items.filter((v) => selected.has(v.item_id) && MARKABLE.includes(v.data.status)));
@@ -45,6 +64,7 @@
       }),
     );
     if (!outcome) return;
+    exported = items.filter((v) => selected.has(v.item_id)).map((v) => v.code);
     result = outcome;
     if (outcome.marked.length) await store.loadProject();
     else if (outcome.control_dated) {
@@ -69,11 +89,12 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div onkeydown={keydown}>
+  {#if !pending}
   <Modal
     title="Exportar HTML"
     subtitle="{pv.project.code} · Rev. {pv.rev}{isLatest ? '' : ` de ${pv.latest_rev}`} · arquivo autocontido para enviar a outras pessoas"
     width="max-w-2xl"
-    onclose={() => (store.exportHtml = false)}
+    onclose={close}
   >
     {#if result}
       <div class="space-y-4 px-5 py-6">
@@ -84,6 +105,11 @@
           <div class="min-w-0">
             <p class="text-[13px] font-medium">Arquivo gerado</p>
             <p class="mt-0.5 text-[12.5px] break-all text-zinc-500 select-text">{result.path}</p>
+            {#if exported.length < items.length}
+              <p class="mt-2 text-[12.5px] text-zinc-600 dark:text-zinc-400">
+                Só {exported.length === 1 ? "o item selecionado" : `os ${exported.length} itens selecionados`}: {exported.join(", ")}
+              </p>
+            {/if}
             {#if result.marked.length}
               <p class="mt-2 text-[12.5px] text-violet-700 dark:text-violet-300">
                 {result.marked.length} itens marcados como Em desenvolvimento: {result.marked.join(", ")}
@@ -169,14 +195,15 @@
     {#snippet footer()}
       {#if result}
         <button class="btn-ghost mr-auto" onclick={() => api.revealPath(result!.path)}><FolderOpen size={14} /> Mostrar na pasta</button>
-        <button class="btn-secondary" onclick={() => (store.exportHtml = false)}>Fechar</button>
+        <button class="btn-secondary" onclick={close}>Fechar</button>
         <button class="btn-primary" onclick={openFile}><ExternalLink size={14} /> Abrir no navegador</button>
       {:else}
-        <button class="btn-secondary" onclick={() => (store.exportHtml = false)}>Cancelar</button>
+        <button class="btn-secondary" onclick={close}>Cancelar</button>
         <button class="btn-primary" onclick={run} disabled={selected.size === 0}>
           <FileCode2 size={14} /> Exportar <span class="kbd border-white/20 bg-white/15 text-white/80">Ctrl S</span>
         </button>
       {/if}
     {/snippet}
   </Modal>
+  {/if}
 </div>
