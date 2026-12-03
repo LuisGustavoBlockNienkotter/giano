@@ -211,6 +211,17 @@
     if (await toggleArchive(targets())) marked.clear();
   }
 
+  /**
+   * HTML export. With items marked in the list, the dialog starts with only them; `quick`
+   * skips the options and only generates the file of the marked items. The archive is never
+   * exported (archived items are refused), so there the marks don't count.
+   */
+  function exportHtml(quick = false) {
+    const itemIds = store.showArchive || !markedItems.length ? null : markedItems.map((v) => v.item_id);
+    if (quick && !itemIds) return;
+    store.exportHtml = { itemIds, quick };
+  }
+
   function toggleArchiveView() {
     store.showArchive = !store.showArchive;
     store.selectedItemId = null;
@@ -261,7 +272,7 @@
       "/": () => (store.searchOpen = true),
       r: () => (store.view = "revisions"),
       l: () => store.showRevision(null),
-      x: () => (store.exportHtml = true),
+      x: () => exportHtml(e.shiftKey),
       c: () => (store.exportClaude = { noteIds: null }),
       a: () => (store.view = "notes"),
     };
@@ -416,6 +427,11 @@
             <span class="font-medium">{plural(markedItems.length, "item selecionado", "itens selecionados")}</span>
             <span class="text-xs text-zinc-500">Ctrl+clique, Shift+clique, Espaço, Ctrl+A</span>
             <span class="flex-1"></span>
+            {#if !store.showArchive}
+              <button class="btn-ghost h-7 px-2" onclick={() => exportHtml(true)} title="Gera o HTML só com os itens selecionados, sem mudar status nem data de controle">
+                <FileCode2 size={13} /> Gerar HTML <span class="kbd">Shift X</span>
+              </button>
+            {/if}
             <button class="btn-ghost h-7 px-2" onclick={() => marked.clear()}>Limpar <span class="kbd">Esc</span></button>
           </div>
         {/if}
@@ -563,7 +579,7 @@
           <GitCommitVertical size={17} />
         </button>
       {/if}
-      <button class="fab pointer-events-auto" onclick={() => (store.exportHtml = true)} title="Exportar HTML (X)" aria-label="Exportar HTML">
+      <button class="fab pointer-events-auto" onclick={() => exportHtml()} title="Exportar HTML (X)" aria-label="Exportar HTML">
         <FileCode2 size={17} />
       </button>
       <button

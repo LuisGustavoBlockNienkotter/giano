@@ -69,7 +69,11 @@ class Store {
 
   editor = $state<EditorRequest | null>(null);
   projectDialog = $state<{ project: Project | null } | null>(null);
-  exportHtml = $state(false);
+  /**
+   * HTML export dialog. `itemIds`: items to preselect (`null` = all). `quick`: generate the
+   * file right away with those items, without the options (no status change, no control date).
+   */
+  exportHtml = $state<{ itemIds: number[] | null; quick: boolean } | null>(null);
   /** Open a revision (collects a block of changes) or close the open one. */
   revisionDialog = $state<"open" | "close" | null>(null);
   exportClaude = $state<{ noteIds: number[] | null } | null>(null);
@@ -307,7 +311,7 @@ class Store {
     return (
       !!this.editor ||
       !!this.projectDialog ||
-      this.exportHtml ||
+      !!this.exportHtml ||
       !!this.revisionDialog ||
       !!this.exportClaude ||
       !!this.checkDialog ||

@@ -156,6 +156,10 @@ numa conversa com o Claude e analisar as anotações à luz do estado do projeto
   `--sem-data-controle` desliga): os itens exportados recebem a data de hoje como data de
   controle, em qualquer revisão exportada, sem gerar revisão. Projeto arquivado não muda.
   Se o arquivo não puder ser gravado, nenhuma data muda.
+- Itens selecionados na lista (app desktop): com itens marcados, "Exportar HTML" (X) abre
+  com só eles selecionados, e "Gerar HTML" na barra da seleção (Shift+X) apenas gera o
+  arquivo desses itens, sem abrir as opções: não muda status nem data de controle (a seção
+  de alterações, como sempre, só fala dos itens do arquivo).
 
 ### Repositório do projeto e verificação com o Claude (app desktop)
 Só no app desktop (a TUI está congelada). Tela "Repositório" de cada projeto, na barra lateral.
