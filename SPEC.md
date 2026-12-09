@@ -359,7 +359,15 @@ Claude trabalha no repositório vinculado ao projeto.
    guarda o título e a data da conversa e abre com o histórico. Sessões vazias e as das
    verificações antigas do "Atualizar e verificar" não aparecem; a verificação agora roda
    com `--no-session-persistence` (não cria sessão).
-3. Itens no chat: `@`, chips, "Citar no chat".
+3. **Feita.** Itens no chat. `@` no campo da mensagem abre a lista dos itens do projeto
+   (por número `@33` / `@33.1`, código ou parte do título, sem acentos; setas e Enter/Tab
+   escolhem, Esc fecha). O `@...` vira o código no texto e o item vira um chip acima do
+   campo (o ✕ tira). "Citar no chat" no detalhe do item e na barra de itens selecionados
+   leva os itens como chips para o chat do projeto (o último aberto nele). Ao enviar, o
+   conteúdo atual de cada item (o mesmo do "Copiar") vai no fim da mensagem, num bloco
+   `<giano-itens>`; na conversa o bloco não aparece, só chips com os códigos (clicar abre o
+   item). Dá para enviar só itens, sem texto. A tela de Chat volta ao último chat aberto
+   do projeto.
 4. Servidor MCP do Giano e revisão por chat.
 
 - CLI: sem comando novo. A migração V7 vai para os dois lados para o CLI não quebrar no

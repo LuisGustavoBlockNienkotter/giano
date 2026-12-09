@@ -95,6 +95,10 @@ class Store {
   chatBusy = $state<Record<number, boolean>>({});
   /** Permission mode chosen per chat (key "new" = the chat being started). */
   chatModes = $state<Record<string, ChatMode>>({});
+  /** Chat last open per project (null = a new chat): the chat screen opens it again. */
+  lastChat = $state<Record<number, number | null>>({});
+  /** Items to cite in the chat when its screen shows up ("Citar no chat"). */
+  chatCite = $state<number[]>([]);
 
   toasts = $state<Toast[]>([]);
   dialogs = $state<DialogRequest[]>([]);

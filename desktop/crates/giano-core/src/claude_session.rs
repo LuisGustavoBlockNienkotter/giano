@@ -54,7 +54,9 @@ const DISALLOWED_TOOLS: &str = "AskUserQuestion";
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ChatEntry {
-    User { text: String },
+    /// What the user typed and the items cited with it (codes; their content went along in a
+    /// `<giano-itens>` block, see `with_cited`).
+    User { text: String, cited: Vec<String> },
     Text { text: String },
     Tool { id: String, name: String, summary: String, input: String, result: Option<String>, is_error: bool },
     /// Something about the conversation itself ("Resposta interrompida.").
@@ -320,8 +322,50 @@ fn user_text(message: &Json) -> Option<String> {
         _ => return None,
     };
     let trimmed = text.trim();
-    // Commands, their output and reminders are written by Claude Code, not typed.
-    (!trimmed.is_empty() && !trimmed.starts_with('<')).then_some(text)
+    // Commands, their output and reminders are written by Claude Code, not typed (a message
+    // with only cited items starts with their block).
+    (!trimmed.is_empty() && (!trimmed.starts_with('<') || trimmed.starts_with(CITED_OPEN))).then_some(text)
+}
+
+// ---------------------------------------------------------------------------
+// Items cited in a message
+// ---------------------------------------------------------------------------
+
+const CITED_OPEN: &str = "<giano-itens>";
+const CITED_CLOSE: &str = "</giano-itens>";
+
+/// The message sent to Claude: what the user typed and, at the end, the current content of
+/// the items cited (`(code, Markdown)`), so Claude does not need to look them up.
+pub fn with_cited(text: &str, items: &[(String, String)]) -> String {
+    let text = text.trim();
+    if items.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    if !text.is_empty() {
+        out.push_str(text);
+        out.push_str("\n\n");
+    }
+    out.push_str(CITED_OPEN);
+    out.push_str("\nItens do Giano citados nesta mensagem (conteúdo atual na lista do projeto):\n");
+    for (code, markdown) in items {
+        out.push_str(&format!("\n<item codigo=\"{code}\">\n{}\n</item>\n", markdown.trim()));
+    }
+    out.push_str(CITED_CLOSE);
+    out
+}
+
+/// The other way: what the user typed and the codes of the items cited (shown as chips).
+pub fn split_cited(message: &str) -> (String, Vec<String>) {
+    let Some(start) = message.rfind(CITED_OPEN) else { return (message.to_string(), Vec::new()) };
+    let block = &message[start..];
+    if !block.trim_end().ends_with(CITED_CLOSE) {
+        return (message.to_string(), Vec::new());
+    }
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r#"(?m)^<item codigo="([^"]+)">$"#).unwrap());
+    let cited = re.captures_iter(block).map(|c| c[1].to_string()).collect();
+    (message[..start].trim_end().to_string(), cited)
 }
 
 /// A shell command that runs `giano` (`giano item novo ...`, `cd x && giano itens`).
@@ -446,7 +490,8 @@ pub fn load_transcript(path: &Path, cwd: &Path) -> Result<Vec<ChatEntry>> {
                         entries.push(if text.trim_start().starts_with("[Request interrupted") {
                             ChatEntry::Note { text: "Resposta interrompida.".into() }
                         } else {
-                            ChatEntry::User { text }
+                            let (text, cited) = split_cited(&text);
+                            ChatEntry::User { text, cited }
                         });
                     }
                 }
@@ -1044,7 +1089,7 @@ mod tests {
         fs::write(&path, lines.join("\n")).unwrap();
         let entries = load_transcript(&path, &cwd()).unwrap();
         assert_eq!(entries.len(), 4, "{entries:?}");
-        assert_eq!(entries[0], ChatEntry::User { text: "Crie o arquivo".into() });
+        assert_eq!(entries[0], ChatEntry::User { text: "Crie o arquivo".into(), cited: vec![] });
         match &entries[1] {
             ChatEntry::Tool { summary, result, is_error, .. } => {
                 assert_eq!(summary, "a.txt");
@@ -1066,5 +1111,23 @@ mod tests {
         assert_eq!(relative(r"C:\DEV\proj\src\x.rs", &cwd()), "src/x.rs");
         assert_eq!(relative(r"D:\other\x.rs", &cwd()), "D:/other/x.rs");
         assert_eq!(valid_mode("bypassPermissions"), "default");
+    }
+
+    #[test]
+    fn cited_items_go_along_and_come_back_as_codes() {
+        let items = vec![
+            ("MERC-3".to_string(), "# MERC-3 — Login\n\nTexto <b>".to_string()),
+            ("MERC-4.1".to_string(), "# MERC-4.1 — Ajuste".to_string()),
+        ];
+        let msg = with_cited("  Veja estes  ", &items);
+        assert!(msg.starts_with("Veja estes\n\n<giano-itens>\n"), "{msg}");
+        assert!(msg.contains("<item codigo=\"MERC-4.1\">\n# MERC-4.1 — Ajuste\n</item>"));
+        assert_eq!(split_cited(&msg), ("Veja estes".to_string(), vec!["MERC-3".to_string(), "MERC-4.1".to_string()]));
+        assert_eq!(with_cited("só texto", &[]), "só texto");
+        assert_eq!(split_cited("sem itens"), ("sem itens".to_string(), vec![]));
+        let only = with_cited("", &items[..1]);
+        assert!(only.starts_with(CITED_OPEN));
+        let message = json!({"role": "user", "content": only});
+        assert_eq!(split_cited(&user_text(&message).unwrap()), (String::new(), vec!["MERC-3".to_string()]));
     }
 }

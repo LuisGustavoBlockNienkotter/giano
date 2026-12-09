@@ -13,11 +13,12 @@
     CalendarCheck,
     GitPullRequest,
     X,
+    MessageSquareQuote,
   } from "@lucide/svelte";
   import Markdown from "../lib/components/Markdown.svelte";
   import Badges from "../lib/components/Badges.svelte";
   import { store } from "../lib/state.svelte";
-  import { editItem, newAddendum, toggleArchive, deleteItem, copyItemMarkdown, readOnlyReason, setControlDate, linkPr, unlinkPr } from "../lib/actions";
+  import { editItem, newAddendum, toggleArchive, deleteItem, copyItemMarkdown, readOnlyReason, setControlDate, linkPr, unlinkPr, citeInChat } from "../lib/actions";
   import { api, errorMessage } from "../lib/api";
   import { formatDate, todayIso } from "../lib/format";
   import type { ItemView } from "../lib/types";
@@ -130,6 +131,9 @@ O status do item não muda.`, {
       {/if}
       <button class="btn-ghost h-7 px-2.5" onclick={() => copyItemMarkdown(item)} title="Copiar como Markdown">
         <Copy size={13} /> Copiar
+      </button>
+      <button class="btn-ghost h-7 px-2.5" onclick={() => citeInChat([item])} title="Levar o item para o chat do projeto (o conteúdo vai junto com a mensagem)">
+        <MessageSquareQuote size={13} /> Citar no chat
       </button>
       {#if listEditable}
         <button class="btn-ghost h-7 px-2.5 hover:text-red-600" onclick={() => deleteItem(item)} title="Excluir (Del)">

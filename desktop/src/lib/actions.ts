@@ -172,6 +172,13 @@ export async function unlinkPr(item: ItemView, url: string): Promise<void> {
   }
 }
 
+/** Take items to the project's chat (the chat last open there), as cited items. */
+export function citeInChat(items: ItemView[]) {
+  if (!items.length) return;
+  store.chatCite = items.map((v) => v.item_id);
+  store.view = "chat";
+}
+
 export async function copyItemMarkdown(item: ItemView) {
   try {
     const md = await api.itemMarkdown(item.item_id, store.pv?.rev === store.pv?.latest_rev ? null : (store.pv?.rev ?? null));

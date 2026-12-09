@@ -108,7 +108,9 @@ desktop/
   `Session` (Claude Code process) per open chat in `AppState.chats`, emits `chat` /
   `chat_exit` events and kills them on exit. Linking existing sessions:
   `claude_session::list_sessions/find_session` read only the head and tail of each `.jsonl`
-  (no DB held), `ChatService::choices/link` add the DB side. The stream-json protocol lives only in
+  (no DB held), `ChatService::choices/link` add the DB side. Cited items: `chat_send` takes
+  item ids, `ChatService::cited` gives their Markdown, `claude_session::with_cited` appends
+  a `<giano-itens>` block and `split_cited` turns it back into chips (`ChatEntry::User.cited`). The stream-json protocol lives only in
   `claude_session.rs`; Claude changes items through the `giano` CLI (allowed without asking).
 
 ## Revision model (core invariant)

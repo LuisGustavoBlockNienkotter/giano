@@ -330,7 +330,7 @@ export type ChatMode = "default" | "acceptEdits" | "plan";
 
 /** One line of the conversation; consecutive text/tool entries are one answer. */
 export type ChatEntry =
-  | { kind: "user"; text: string }
+  | { kind: "user"; text: string; cited: string[] }
   | { kind: "text"; text: string }
   | {
       kind: "tool";

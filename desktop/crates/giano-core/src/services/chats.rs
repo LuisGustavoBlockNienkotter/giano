@@ -14,6 +14,7 @@ use crate::config;
 use crate::db::{chats as repo, projects as projects_repo};
 use crate::domain::{Project, ProjectChat};
 use crate::error::{Error, Result};
+use crate::services::formatting::item_preview;
 use crate::services::Giano;
 
 const TITLE_CHARS: usize = 60;
@@ -140,6 +141,24 @@ impl<'g> ChatService<'g> {
             }
             ids.iter().map(|&id| self.get(id)).collect()
         })
+    }
+
+    /// The items cited in a message, `(code, Markdown)` with their current content (same text
+    /// as "Copiar"), in the order given. Only items of the project.
+    pub fn cited(&self, project_id: i64, item_ids: &[i64]) -> Result<Vec<(String, String)>> {
+        let items = self.g.items();
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for &id in item_ids.iter().filter(|id| seen.insert(**id)) {
+            let v = items
+                .get(id, None)?
+                .filter(|v| v.project_id == project_id)
+                .ok_or_else(|| Error::validation("Um item citado não existe mais neste projeto."))?;
+            let original = items.parent(&v, None)?;
+            let addenda = if v.is_addendum() { Vec::new() } else { items.addenda(&v, None)? };
+            out.push((v.code(), item_preview(&v, None, original.as_ref(), &addenda)));
+        }
+        Ok(out)
     }
 
     /// A message was sent: the chat goes to the top of the list.

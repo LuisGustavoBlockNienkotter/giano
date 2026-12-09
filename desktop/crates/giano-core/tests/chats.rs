@@ -62,3 +62,24 @@ fn chats_of_a_project() {
     assert!(e.chats().get(b.id).is_err());
     config::set_repo_path("MERC", None).unwrap();
 }
+
+#[test]
+fn cited_items_carry_their_current_content() {
+    use giano_core::claude_session::{split_cited, with_cited};
+    let e = env();
+    let p = project(&e);
+    let a = e.items().create(p.id, &make("Login com SSO").body("Usar o Azure AD."), None).unwrap();
+    let b = e.items().create(p.id, &make("Busca"), None).unwrap();
+    e.items().update(b.item_id, &giano_core::domain::ItemData { title: "Busca tolerante".into(), ..b.data.clone() }).unwrap();
+    let q = e.g.projects().create("RH", "Portal de RH", "").unwrap();
+    let other = e.items().create(q.id, &make("De outro projeto"), None).unwrap();
+
+    let cited = e.g.chats().cited(p.id, &[b.item_id, a.item_id, b.item_id]).unwrap();
+    assert_eq!(cited.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["MERC-2", "MERC-1"]);
+    assert!(cited[0].1.starts_with("# MERC-2 — Busca tolerante"), "{}", cited[0].1);
+    assert!(cited[1].1.contains("Usar o Azure AD."));
+    assert!(e.g.chats().cited(p.id, &[other.item_id]).is_err());
+
+    let msg = with_cited("Compare os dois", &cited);
+    assert_eq!(split_cited(&msg).1, ["MERC-2", "MERC-1"]);
+}

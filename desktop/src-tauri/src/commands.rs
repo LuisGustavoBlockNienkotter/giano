@@ -991,19 +991,30 @@ pub async fn chat_send(
     project_id: i64,
     chat_id: Option<i64>,
     text: String,
+    cited: Vec<i64>,
     mode: String,
 ) -> CmdResult<ProjectChat> {
-    let text = text.trim().to_string();
-    if text.is_empty() {
+    let typed = text.trim().to_string();
+    if typed.is_empty() && cited.is_empty() {
         return Err(CmdError::new("validation", "Escreva a mensagem."));
     }
+    // The current content of the cited items goes along with the message.
+    let items = run(&app, move |g| Ok(g.chats().cited(project_id, &cited)?)).await?;
+    let text = claude_session::with_cited(&typed, &items);
+    let title_source = match items.first() {
+        Some((code, md)) if typed.is_empty() => {
+            let title = md.lines().next().unwrap_or("").trim_start_matches("# ").to_string();
+            if title.is_empty() { code.clone() } else { title }
+        }
+        _ => typed.clone(),
+    };
     let Some(chat_id) = chat_id else {
         let plan = run(&app, move |g| Ok(g.chats().new_chat_plan(project_id)?)).await?;
         let exe = claude_exe()?;
         let session_id = claude_session::new_session_id();
         let cwd = plan.cwd.to_string_lossy().into_owned();
         // Linked first: the chat must exist when the first events arrive.
-        let (sid, first, dir) = (session_id.clone(), text.clone(), cwd.clone());
+        let (sid, first, dir) = (session_id.clone(), title_source, cwd.clone());
         let chat = run(&app, move |g| Ok(g.chats().create(project_id, &sid, &first, &dir)?)).await?;
         let started = (|| -> CmdResult<()> {
             let prompt = claude_session::system_prompt(&plan.project);

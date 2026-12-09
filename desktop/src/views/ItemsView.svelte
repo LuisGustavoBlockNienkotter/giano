@@ -36,11 +36,12 @@
     Archive,
     FolderOpen,
     GitPullRequest,
+    MessageSquareQuote,
   } from "@lucide/svelte";
   import { store } from "../lib/state.svelte";
   import { api } from "../lib/api";
   import { parseRanges, CLOSED, plural, shortDate, formatDate } from "../lib/format";
-  import { newItem, editItem, newAddendum, deleteItem, toggleArchive, setStatus } from "../lib/actions";
+  import { newItem, editItem, newAddendum, deleteItem, toggleArchive, setStatus, citeInChat } from "../lib/actions";
   import Badges, { PRIORITY_DOT, STATUS_DOT } from "../lib/components/Badges.svelte";
   import Menu from "../lib/components/Menu.svelte";
   import ItemDetail from "./ItemDetail.svelte";
@@ -433,6 +434,9 @@
                 <FileCode2 size={13} /> Gerar HTML <span class="kbd">Shift X</span>
               </button>
             {/if}
+            <button class="btn-ghost h-7 px-2" onclick={() => citeInChat(markedItems)} title="Levar os itens para o chat do projeto">
+              <MessageSquareQuote size={13} /> Citar no chat
+            </button>
             <button class="btn-ghost h-7 px-2" onclick={() => marked.clear()}>Limpar <span class="kbd">Esc</span></button>
           </div>
         {/if}
