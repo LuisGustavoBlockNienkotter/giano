@@ -10,7 +10,7 @@ import pytest
 from textual.widgets import DataTable
 
 from giano.db import Database
-from giano.db.migrations import V1
+from giano.db.migrations import script
 from giano.domain import ItemStatus, Priority, ValidationError
 from giano.tui.app import GianoApp
 from giano.tui.main_screen import MainScreen
@@ -166,7 +166,7 @@ def test_claude_export_leaves_archived_items_out(g, project, three):
 def test_existing_database_gets_archived_column(tmp_path):
     path = tmp_path / "v1.db"
     conn = sqlite3.connect(path)
-    conn.executescript(V1 + """
+    conn.executescript(script(1) + """
         CREATE TABLE schema_version (version INTEGER NOT NULL);
         INSERT INTO schema_version VALUES (1);
         INSERT INTO projects (id, code, name, created_at) VALUES (1, 'MERC', 'M', '2026-01-01');

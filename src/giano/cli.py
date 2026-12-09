@@ -826,6 +826,32 @@ def item_restaurar(
     console.print(f"{v.code} restaurado à lista (Rev. {v.rev_start}).", markup=False, highlight=False)
 
 
+migracao_app = typer.Typer(
+    help="Migrações do banco (para quem desenvolve o Giano).", no_args_is_help=True
+)
+app.add_typer(migracao_app, name="migracao")
+
+
+@migracao_app.command("nova")
+def migracao_nova(
+    descricao: Annotated[str, typer.Argument(help="O que a migração faz (vira o nome do arquivo).")],
+    pasta: Annotated[
+        Optional[Path],
+        typer.Option("--pasta", help="Pasta das migrações (padrão: src/giano/migrations)."),
+    ] = None,
+) -> None:
+    """Cria o arquivo da próxima migração (NNNN_descricao.sql), para escrever o SQL.
+    O app desktop embute a mesma pasta no build."""
+    from giano.db.migrations import new_migration_file
+
+    try:
+        path = new_migration_file(descricao, pasta)
+    except ValidationError as exc:
+        _fail(str(exc))
+        return
+    console.print(f"Migração criada: {path}", markup=False, highlight=False)
+
+
 def _utf8_when_redirected() -> None:
     """Piped/redirected output (scripts, Claude) defaults to the ANSI code page on
     Windows, which garbles accents and cannot encode characters like "→". A real

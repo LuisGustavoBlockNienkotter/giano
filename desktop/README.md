@@ -42,8 +42,9 @@ desktop/
 
 O núcleo segue as mesmas regras da versão Python (`SPEC.md`, `CLAUDE.md`): versões
 append-only, uma revisão por mudança numa única transação, salvar sem mudança não gera
-revisão, adendos, arquivo, exportações. As migrações são as mesmas (`MIGRATIONS`): ao mudar o
-esquema, acrescente a nova versão nas duas listas, com o mesmo número.
+revisão, adendos, arquivo, exportações. As migrações são os mesmos arquivos
+(`src/giano/migrations/*.sql`, embutidos pelo `crates/giano-core/build.rs`): ao mudar o
+esquema, crie um arquivo novo (`giano migracao nova "descricao"`), sem mexer no Rust.
 
 ## Atalhos
 

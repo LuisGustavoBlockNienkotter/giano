@@ -10,7 +10,7 @@ import pytest
 from textual.widgets import DataTable, Input, Markdown
 
 from giano.db import Database
-from giano.db.migrations import V1, V2
+from giano.db.migrations import script
 from giano.domain import ItemStatus, ItemType, Priority, ValidationError, parse_item_keys
 from giano.tui.app import GianoApp
 from giano.tui.item_editor import ItemEditorScreen
@@ -204,7 +204,7 @@ def test_claude_export_marks_addenda(g, project, original):
 def test_v2_database_is_rebuilt_with_addenda(tmp_path):
     path = tmp_path / "v2.db"
     conn = sqlite3.connect(path)
-    conn.executescript(V1 + V2 + """
+    conn.executescript(script(1) + script(2) + """
         CREATE TABLE schema_version (version INTEGER NOT NULL);
         INSERT INTO schema_version VALUES (1), (2);
         INSERT INTO projects (id, code, name, created_at) VALUES (1, 'MERC', 'M', '2026-01-01');

@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use giano_core::db::migrations::{V1, V2, V3};
+use giano_core::db::migrations::script;
 use giano_core::db::{items as repo, Database};
 use giano_core::domain::{ItemStatus, ItemView, Priority};
 use giano_core::services::exports::HtmlOptions;
@@ -229,7 +229,7 @@ fn v3_database_gets_one_change_line_per_revision() {
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch(&format!(
-            "{V1}{V2}{V3}
+            "{}{}{}
             CREATE TABLE schema_version (version INTEGER NOT NULL);
             INSERT INTO schema_version VALUES (1), (2), (3);
             INSERT INTO projects (id, code, name, created_at) VALUES (1, 'MERC', 'M', '2026-01-01');
@@ -237,7 +237,10 @@ fn v3_database_gets_one_change_line_per_revision() {
             INSERT INTO revisions (project_id, number, created_at, summary, item_id)
                 VALUES (1, 1, '2026-01-01', 'MERC-1 criado: A', 7);
             INSERT INTO item_versions (item_id, rev_start, title, type, priority, difficulty, status)
-                VALUES (7, 1, 'A', 'improvement', 'low', 1, 'open');"
+                VALUES (7, 1, 'A', 'improvement', 'low', 1, 'open');",
+            script(1),
+            script(2),
+            script(3)
         ))
         .unwrap();
     }
