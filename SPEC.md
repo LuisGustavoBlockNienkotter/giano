@@ -394,6 +394,40 @@ Claude trabalha no repositório vinculado ao projeto.
 - CLI: sem comando novo. A migração V7 vai para os dois lados para o CLI não quebrar no
   banco compartilhado. A etapa 4 não muda o banco.
 
+### Atualizar o Giano a partir do próprio código (app desktop, GIANO-6)
+
+Para desenvolver o Giano pelo chat do Giano: compilar, fechar o app e abrir a versão nova,
+de volta ao mesmo chat. Só aparece no projeto cujo repositório, neste computador, é o
+código do Giano (`desktop/src-tauri/tauri.conf.json` com `app.giano.desktop`).
+
+- **Build:** `npm run tauri build -- --no-bundle` em `desktop/` (só o executável, sem
+  instaladores). Cada executável sabe qual build é: `giano-desktop --versao` imprime
+  versão, commit (`+` com mudanças não commitadas) e data da compilação (vem do
+  `build.rs`); Configurações mostra o do app aberto.
+- **Troca do executável:** o app é um arquivo só. O Windows não deixa sobrescrever um exe
+  em uso, mas deixa renomear: antes do build, o `target/release/giano-desktop.exe` em uso é
+  renomeado (`giano-desktop.em-uso-N.exe`); para instalar, o exe aberto vira
+  `giano-desktop.old-N.exe` e o build novo é copiado no lugar dele. Se falhar a cópia ou a
+  abertura, o antigo volta. As sobras são apagadas depois.
+- **Onde fica:** por cima do exe aberto; se o app roda da pasta do build (`target/`), vai
+  para `%LOCALAPPDATA%\Programs\Giano\giano-desktop.exe` (e daí em diante o build não trava
+  mais o app).
+- **Reinício:** o app abre o exe novo com `--aguardar-pid <pid> --projeto <id> --chat <id>
+  --modo <modo> [--mensagem <texto>] --atualizado` e fecha (os chats são encerrados). O
+  novo espera o antigo sair, apaga as sobras, abre o projeto e o chat (com o mesmo modo de
+  permissão), envia a mensagem, se houver, e avisa "Giano atualizado: <build>". Recusado
+  com um chat respondendo, uma verificação do repositório ou um build em andamento.
+- **Pelo chat (fluxo A):** o servidor MCP oferece `preparar_build_giano` (libera o exe em
+  uso e diz o comando e a pasta) e `reiniciar_giano` (`mensagem_ao_voltar` opcional). O
+  Claude roda o build; se falhar, o erro fica na conversa e nada fecha. `reiniciar_giano`
+  não fecha nada: o resultado leva `reinicio_giano`, que o app lê e, quando a resposta
+  termina, mostra no chat "Build novo do Giano pronto… [Reiniciar o Giano] [Agora não]".
+- **Pela tela Repositório (fluxo B):** "Atualizar o Giano a partir deste código" mostra o
+  build aberto e o da pasta; "Compilar e reiniciar" roda o build com a última linha da saída
+  (cancelável), pede confirmação e reinicia; "Reiniciar com o build pronto" pula o build.
+- Sempre há confirmação antes de fechar (no chat, o próprio botão; com o editor de item
+  aberto, um diálogo avisa que o não salvo se perde).
+
 ## Interface (TUI)
 - Barra lateral com os projetos; área principal com a tabela de itens (ordenável e
   filtrável por tipo, status, prioridade e tag); painel de pré-visualização Markdown

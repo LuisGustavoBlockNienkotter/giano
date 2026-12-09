@@ -77,3 +77,11 @@ export function compareKeys(a: ItemView, b: ItemView): number {
 export function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
+
+/** "0.1.0 · abc1234+ · 09/12 14:32". */
+export function buildLabel(b: { version: string; commit: string; built_at: number }): string {
+  const d = new Date(b.built_at * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const when = b.built_at ? `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}` : "";
+  return [b.version, b.commit, when].filter(Boolean).join(" · ");
+}

@@ -177,6 +177,8 @@ export interface AppStatus {
   local_path: string;
   config_path: string;
   version: string;
+  /** This build (commit and when it was compiled). */
+  build: BuildInfo;
 }
 
 export interface UpdateResult {
@@ -372,6 +374,8 @@ export type ChatEvent =
       used_giano: boolean;
       /** Revision the Giano tools opened in this answer (closed by the app). */
       chat_revision: number | null;
+      /** Claude built the Giano and asked to restart into the new build (`reiniciar_giano`). */
+      restart: RestartRequest | null;
     };
 
 export interface ChatHistory {
@@ -380,4 +384,40 @@ export interface ChatHistory {
   live: boolean;
   busy: boolean;
   pending: PermissionRequest[];
+}
+
+/** Which build an executable of the Giano is. */
+export interface BuildInfo {
+  version: string;
+  /** Short commit, `+` when built with uncommitted changes. */
+  commit: string;
+  /** Unix seconds. */
+  built_at: number;
+}
+
+export interface RestartRequest {
+  build: BuildInfo;
+  /** Sent to the chat when the new app opens. */
+  message: string | null;
+}
+
+/** How the app was opened (after an update: the project and chat to show). */
+export interface Startup {
+  project_id: number | null;
+  chat_id: number | null;
+  mode: ChatMode | null;
+  message: string | null;
+  updated: boolean;
+}
+
+export interface GianoUpdateInfo {
+  /** The project's repository (on this computer) is the Giano's code. */
+  available: boolean;
+  running: BuildInfo;
+  /** The build in the repository, when newer than the running app. */
+  built: BuildInfo | null;
+  install_path: string;
+  /** The app runs from the build folder: the update installs it in `install_path`. */
+  from_build_dir: boolean;
+  building: boolean;
 }

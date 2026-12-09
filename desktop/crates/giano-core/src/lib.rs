@@ -13,6 +13,7 @@ pub mod error;
 pub mod git;
 pub mod mcp;
 pub mod process;
+pub mod self_update;
 pub mod services;
 
 pub use error::{Error, Result};

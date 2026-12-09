@@ -102,6 +102,9 @@ pub enum ChatEvent {
         used_giano: bool,
         /// Revision the Giano tools opened in this answer (the app closes it).
         chat_revision: Option<i64>,
+        /// Claude built the Giano and asked to restart into the new build (`reiniciar_giano`):
+        /// the app offers it now that the answer ended.
+        restart: Option<crate::self_update::RestartRequest>,
     },
 }
 
@@ -134,6 +137,8 @@ struct Parser {
     giano_calls: std::collections::HashSet<String>,
     /// Revision opened by the Giano tools in this answer, not closed yet.
     chat_revision: Option<i64>,
+    /// `reiniciar_giano` was called in this answer.
+    restart: Option<crate::self_update::RestartRequest>,
 }
 
 impl Parser {
@@ -143,6 +148,9 @@ impl Parser {
 
     /// A result of a Giano tool that changes items: `"revisao": N`, `"revisao_do_chat": true`.
     fn giano_result(&mut self, result: &str) {
+        if let Some(r) = crate::self_update::RestartRequest::from_result(result) {
+            self.restart = Some(r);
+        }
         static NUM: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         static OURS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         let num = NUM.get_or_init(|| regex::Regex::new(r#""revisao":\s*(\d+)"#).unwrap());
@@ -244,6 +252,7 @@ impl Parser {
                 let n = |k: &str| usage[k].as_i64().unwrap_or(0);
                 let used_giano = std::mem::take(&mut self.used_giano);
                 let chat_revision = self.chat_revision.take();
+                let restart = self.restart.take();
                 vec![Out::Event(ChatEvent::Result {
                     is_error,
                     message,
@@ -253,6 +262,7 @@ impl Parser {
                     duration_ms: msg["duration_ms"].as_i64().unwrap_or(0),
                     used_giano,
                     chat_revision,
+                    restart,
                 })]
             }
             _ => vec![],
@@ -995,12 +1005,14 @@ impl Session {
             let Ok(line) = line else { break };
             for out in parser.line(&line) {
                 match out {
-                    Out::Event(ChatEvent::Result { is_error, message, cost_usd, input_tokens, output_tokens, duration_ms, used_giano, chat_revision }) => {
+                    Out::Event(ChatEvent::Result { is_error, message, cost_usd, input_tokens, output_tokens, duration_ms, used_giano, chat_revision, restart }) => {
                         self.busy.store(false, Ordering::SeqCst);
                         self.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
                         let interrupted = self.interrupted.swap(false, Ordering::SeqCst);
                         let message = if interrupted { Some("Resposta interrompida.".to_string()) } else { message };
-                        on_event(ChatEvent::Result { is_error, message, cost_usd, input_tokens, output_tokens, duration_ms, used_giano, chat_revision });
+                        // An interrupted answer does not restart the app.
+                        let restart = if interrupted { None } else { restart };
+                        on_event(ChatEvent::Result { is_error, message, cost_usd, input_tokens, output_tokens, duration_ms, used_giano, chat_revision, restart });
                         if self.close_when_idle.load(Ordering::SeqCst) {
                             self.close();
                         }
@@ -1113,6 +1125,7 @@ mod tests {
                 duration_ms: 900,
                 used_giano: true,
                 chat_revision: None,
+                restart: None,
             }
         );
         assert_eq!(evs.len(), 6);
@@ -1248,5 +1261,40 @@ mod tests {
             o => panic!("{o:?}"),
         }
         assert_eq!(giano_summary(&json!({"codigos": ["MERC-1", "MERC-2"], "status": "concluido"})).unwrap(), "MERC-1, MERC-2 → concluido");
+    }
+
+    #[test]
+    fn restart_requested_by_the_giano_tool_comes_with_the_end_of_the_answer() {
+        let mut p = Parser::new(&cwd());
+        let restart = json!({"mensagem": "Build pronto", "reinicio_giano": {
+            "versao": "0.2.0", "commit": "abc1234+", "compilado_em": 1_800_000_000i64, "mensagem_ao_voltar": "Confira o chat"}});
+        let result = |id: &str, text: &str| {
+            json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": [{"type": "text", "text": text}]}]}}).to_string()
+        };
+        let call = |id: &str, name: &str| {
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": name, "input": {}}]}}).to_string()
+        };
+        let end = r#"{"type":"result","subtype":"success","is_error":false,"usage":{}}"#;
+        // The same text from another tool is ignored.
+        p.line(&call("t1", "Bash"));
+        p.line(&result("t1", &restart.to_string()));
+        match &p.line(end)[0] {
+            Out::Event(ChatEvent::Result { restart, .. }) => assert!(restart.is_none()),
+            o => panic!("{o:?}"),
+        }
+        p.line(&call("t2", "mcp__giano__reiniciar_giano"));
+        p.line(&result("t2", &serde_json::to_string_pretty(&restart).unwrap()));
+        match &p.line(end)[0] {
+            Out::Event(ChatEvent::Result { restart: Some(r), .. }) => {
+                assert_eq!((r.build.version.as_str(), r.build.commit.as_str(), r.build.built_at), ("0.2.0", "abc1234+", 1_800_000_000));
+                assert_eq!(r.message.as_deref(), Some("Confira o chat"));
+            }
+            o => panic!("{o:?}"),
+        }
+        // Only once.
+        match &p.line(end)[0] {
+            Out::Event(ChatEvent::Result { restart, .. }) => assert!(restart.is_none()),
+            o => panic!("{o:?}"),
+        }
     }
 }

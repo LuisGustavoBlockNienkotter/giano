@@ -32,7 +32,7 @@ fn protocol_over_stdio() {
     .join("\n")
         + "\nnão é json\n";
     let mut out = Vec::new();
-    serve(&e.g, p.id, None, input.as_bytes(), &mut out).unwrap();
+    serve(&e.g, p.id, None, None, input.as_bytes(), &mut out).unwrap();
     let replies: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(replies.len(), 4, "{replies:?}"); // the notification gets no answer
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-03-26");

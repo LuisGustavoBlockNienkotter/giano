@@ -2,7 +2,7 @@
 
 import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage } from "./api";
-import { formatDate } from "./format";
+import { buildLabel, formatDate } from "./format";
 import type {
   AppStatus,
   ItemData,
@@ -19,6 +19,9 @@ import type {
   NoteStatusValue,
   ChatEvent,
   ChatMode,
+  BuildInfo,
+  RestartRequest,
+  Startup,
 } from "./types";
 
 export type View = "items" | "notes" | "revisions" | "repo" | "chat" | "settings";
@@ -99,6 +102,13 @@ class Store {
   lastChat = $state<Record<number, number | null>>({});
   /** Items to cite in the chat when its screen shows up ("Citar no chat"). */
   chatCite = $state<number[]>([]);
+  /** Sent to the chat when it opens (the message Claude left for after a Giano update). */
+  chatSendOnOpen = $state<{ chatId: number; text: string } | null>(null);
+
+  /** Claude built the Giano in a chat and asked to restart into it: the chat shows the offer. */
+  restartOffer = $state<{ chatId: number; request: RestartRequest } | null>(null);
+  /** The build of the Giano started by "Compilar e reiniciar" (output lines, error). */
+  gianoBuild = $state<{ projectId: number; running: boolean; lines: string[]; error: string | null } | null>(null);
 
   toasts = $state<Toast[]>([]);
   dialogs = $state<DialogRequest[]>([]);
@@ -136,12 +146,19 @@ class Store {
       const ev = e.payload.event;
       if (ev.type === "result") {
         this.chatBusy = { ...this.chatBusy, [e.payload.chat_id]: false };
+        if (ev.restart) {
+          this.restartOffer = { chatId: e.payload.chat_id, request: ev.restart };
+          if (this.view !== "chat") this.toast("Build novo do Giano pronto: reinicie pelo chat.", "info");
+        }
         // Claude ran `giano`: the list of items may have changed.
         if (ev.used_giano && this.pv) this.loadProject();
       }
     });
     listen<{ chat_id: number }>("chat_exit", (e) => {
       this.chatBusy = { ...this.chatBusy, [e.payload.chat_id]: false };
+    });
+    listen<{ line: string }>("giano_build", (e) => {
+      if (this.gianoBuild?.running) this.gianoBuild = { ...this.gianoBuild, lines: [...this.gianoBuild.lines.slice(-199), e.payload.line] };
     });
     listen<ProgressEvent>("progress", (e) => {
       if (this.busy) {
@@ -150,6 +167,64 @@ class Store {
     });
     this.meta = await api.meta();
     await this.loadStatus();
+    if (this.status?.open) {
+      const startup = await api.startupInfo().catch(() => null);
+      if (startup) await this.applyStartup(startup);
+    }
+  }
+
+  /** Opened by an update: back to the project and the chat (with its mode and message). */
+  private async applyStartup(s: Startup) {
+    if (s.project_id != null && this.projects.some((p) => p.id === s.project_id)) {
+      await this.selectProject(s.project_id);
+      if (s.chat_id != null) {
+        this.lastChat = { ...this.lastChat, [s.project_id]: s.chat_id };
+        if (s.mode) this.chatModes = { ...this.chatModes, [String(s.chat_id)]: s.mode };
+        if (s.message) this.chatSendOnOpen = { chatId: s.chat_id, text: s.message };
+        this.view = "chat";
+      }
+    }
+    if (s.updated && this.status) this.toast(`Giano atualizado: ${buildLabel(this.status.build)}.`);
+  }
+
+  // -- updating the Giano from its own code (GIANO-6) ------------------------
+
+  /** Install the build of the project's repository and reopen in the chat (if any). `ask`:
+   * confirm first (an editor open always asks: its unsaved text would be lost). */
+  async restartGiano(projectId: number, chatId: number | null, build: BuildInfo, message: string | null, ask: boolean) {
+    if (ask || this.editor) {
+      const where = chatId != null ? "e voltar a este chat" : `no projeto ${this.project?.code ?? ""}`;
+      const ok = await this.confirm(
+        `Fechar o Giano e abrir a versão nova (${buildLabel(build)}) ${where}?` +
+          (this.editor ? " O item aberto no editor perde o que não foi salvo." : " O que não foi salvo em outras telas se perde."),
+        { title: "Reiniciar o Giano", confirmLabel: "Reiniciar" },
+      );
+      if (!ok) return;
+    }
+    const mode = chatId != null ? (this.chatModes[String(chatId)] ?? null) : null;
+    this.busy = { title: "Reiniciando o Giano…", task: "Instalando o build novo", done: 0, total: 0 };
+    try {
+      await api.restartGiano(projectId, chatId, mode, message);
+      if (this.restartOffer?.chatId === chatId) this.restartOffer = null;
+    } catch (e) {
+      this.busy = null;
+      this.toast(errorMessage(e), "error");
+    }
+  }
+
+  /** "Compilar e reiniciar": build the Giano from the project's repository, then offer the restart. */
+  async buildGiano(projectId: number) {
+    if (this.gianoBuild?.running) return;
+    this.gianoBuild = { projectId, running: true, lines: [], error: null };
+    try {
+      const build = await api.buildGiano(projectId);
+      this.gianoBuild = { ...this.gianoBuild, running: false };
+      await this.restartGiano(projectId, null, build, null, true);
+    } catch (e) {
+      const message = errorMessage(e);
+      this.gianoBuild = { ...this.gianoBuild!, running: false, error: message === "Cancelado." ? null : message };
+      if (message === "Cancelado.") this.toast("Build cancelado.", "info");
+    }
   }
 
   async loadStatus() {

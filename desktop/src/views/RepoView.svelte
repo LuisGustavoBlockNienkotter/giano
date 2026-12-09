@@ -14,18 +14,43 @@
     ExternalLink,
     FolderGit2,
     Square,
+    Hammer,
+    RotateCw,
   } from "@lucide/svelte";
   import { api, errorMessage } from "../lib/api";
   import { store } from "../lib/state.svelte";
-  import { formatDate } from "../lib/format";
-  import type { RepoCheck } from "../lib/types";
+  import { buildLabel, formatDate } from "../lib/format";
+  import type { GianoUpdateInfo, RepoCheck } from "../lib/types";
 
   let linking = $state(false);
+  /** The repository is the Giano's own code: "Atualizar o Giano" (GIANO-6). */
+  let upd = $state<GianoUpdateInfo | null>(null);
 
   onMount(() => {
     store.loadRepo();
     return store.onRefresh(() => store.loadRepo());
   });
+
+  async function loadUpdate() {
+    const id = store.projectId;
+    if (id == null) return;
+    try {
+      const u = await api.gianoUpdateInfo(id);
+      if (id === store.projectId) upd = u;
+    } catch {
+      upd = null;
+    }
+  }
+
+  // Again when the folder changes and when a build ends.
+  $effect(() => {
+    void store.repoInfo?.path;
+    void store.gianoBuild?.running;
+    loadUpdate();
+  });
+
+  let building = $derived(!!store.gianoBuild?.running);
+  let buildHere = $derived(store.gianoBuild?.projectId === store.projectId ? store.gianoBuild : null);
 
   let project = $derived(store.pv?.project ?? null);
   let info = $derived(store.repoInfo?.project_id === store.projectId ? store.repoInfo : null);
@@ -173,6 +198,53 @@
               </div>
             {/if}
           </div>
+        {/if}
+      </section>
+    {/if}
+
+    {#if upd?.available && project}
+      <section class="card p-5">
+        <div class="flex items-center gap-2">
+          <Hammer size={16} class="text-zinc-400" />
+          <h2 class="flex-1 text-[14px] font-semibold">Atualizar o Giano a partir deste código</h2>
+        </div>
+        <p class="mt-1 text-[12.5px] text-zinc-500">
+          Compila o app (<code class="rounded bg-zinc-100 px-1 dark:bg-zinc-800">npm run tauri build -- --no-bundle</code>), fecha o Giano e abre a versão nova.
+          Pelo chat, peça ao Claude para compilar: quando ele terminar, o chat oferece o reinício.
+        </p>
+        <dl class="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[12.5px]">
+          <dt class="text-zinc-400">Aberto</dt>
+          <dd class="font-mono select-text">{buildLabel(upd.running)}</dd>
+          <dt class="text-zinc-400">Build na pasta</dt>
+          <dd class="font-mono select-text">{upd.built ? buildLabel(upd.built) : "nenhum mais novo"}</dd>
+        </dl>
+        {#if upd.from_build_dir}
+          <p class="mt-2 text-[12px] text-amber-700 dark:text-amber-400">
+            O Giano está rodando da pasta do build. A atualização o instala em <span class="font-mono select-text">{upd.install_path}</span>:
+            abra-o por lá daqui em diante (o build não trava mais o app aberto).
+          </p>
+        {/if}
+        {#if building && buildHere}
+          <div class="mt-3 flex items-center gap-3 rounded-lg bg-accent-50 px-3.5 py-3 text-[13px] text-accent-900 dark:bg-accent-500/10 dark:text-accent-200">
+            <LoaderCircle size={16} class="shrink-0 animate-spin" />
+            <span class="min-w-0 flex-1 truncate font-mono text-[12px]">{buildHere.lines.at(-1) ?? "Compilando…"}</span>
+            <button class="btn-secondary h-7" onclick={() => api.cancelGianoBuild()}><Square size={12} /> Cancelar</button>
+          </div>
+          <p class="mt-2 text-[11.5px] text-zinc-400">O build leva alguns minutos. Dá para continuar usando o Giano enquanto isso.</p>
+        {:else}
+          <div class="mt-4 flex flex-wrap gap-2">
+            <button class="btn-primary" onclick={() => store.buildGiano(project!.id)} disabled={building || upd.building}>
+              <Hammer size={14} /> Compilar e reiniciar
+            </button>
+            {#if upd.built}
+              <button class="btn-secondary" onclick={() => store.restartGiano(project!.id, null, upd!.built!, null, true)}>
+                <RotateCw size={14} /> Reiniciar com o build pronto
+              </button>
+            {/if}
+          </div>
+        {/if}
+        {#if buildHere?.error}
+          <pre class="mt-3 max-h-72 overflow-auto rounded bg-red-50 p-2 font-mono text-[11.5px] whitespace-pre-wrap text-red-800 select-text dark:bg-red-500/10 dark:text-red-300">{buildHere.error}</pre>
         {/if}
       </section>
     {/if}

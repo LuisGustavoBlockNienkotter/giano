@@ -11,6 +11,7 @@ use tauri::Manager;
 
 use giano_core::claude_session::Session;
 use giano_core::config::{resolve_db_target, DbTarget};
+use giano_core::self_update::{self, BuildInfo, Startup};
 use giano_core::{system_clock, Giano};
 
 /// The open database. `None` when it could not be opened (e.g. Turso without internet): the
@@ -25,6 +26,10 @@ pub struct AppState {
     /// When the session file of a chat was last seen by the app (read, or written by its own
     /// process): a later change was made outside the Giano.
     pub chat_seen: Mutex<HashMap<i64, u64>>,
+    /// How the app was opened (project/chat to show after an update), taken once by the interface.
+    pub startup: Mutex<Option<Startup>>,
+    /// Cancel flag of the build of the Giano running ("Atualizar o Giano"), if any.
+    pub giano_build: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 impl AppState {
@@ -47,6 +52,24 @@ impl AppState {
     }
 }
 
+/// This build (`GIANO_COMMIT`/`GIANO_BUILT_AT` come from build.rs).
+pub fn build_info() -> BuildInfo {
+    BuildInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        commit: env!("GIANO_COMMIT").to_string(),
+        built_at: env!("GIANO_BUILT_AT").parse().unwrap_or(0),
+    }
+}
+
+/// `giano-desktop --versao`: print this build as JSON (read before installing a new build).
+pub fn run_version() -> Option<i32> {
+    if !std::env::args().any(|a| a == "--versao") {
+        return None;
+    }
+    println!("{}", build_info().to_json());
+    Some(0)
+}
+
 /// `giano-desktop --mcp --project <id> [--chat <id>]`: serve the Giano tools on stdin/stdout
 /// for Claude Code (see `giano_core::mcp`). None = not this mode (open the app).
 pub fn run_mcp() -> Option<i32> {
@@ -61,7 +84,7 @@ pub fn run_mcp() -> Option<i32> {
     };
     let result = Giano::open(None, system_clock()).and_then(|g| {
         let stdin = std::io::stdin();
-        giano_core::mcp::serve(&g, project_id, value("--chat"), stdin.lock(), std::io::stdout())
+        giano_core::mcp::serve(&g, project_id, value("--chat"), Some(build_info()), stdin.lock(), std::io::stdout())
     });
     match result {
         Ok(()) => Some(0),
@@ -74,6 +97,15 @@ pub fn run_mcp() -> Option<i32> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let args: Vec<String> = std::env::args().collect();
+    let startup = Startup::parse(&args);
+    // Opened by an update: the old app is still closing (its window, its chats).
+    if let Some(pid) = startup.wait_pid {
+        self_update::wait_for_exit(pid, std::time::Duration::from_secs(30));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        std::thread::spawn(move || self_update::delete_leftovers(&exe, "old"));
+    }
     let (giano, error) = AppState::open(None);
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -84,6 +116,8 @@ pub fn run() {
             repo_check: Mutex::new(None),
             chats: Mutex::new(HashMap::new()),
             chat_seen: Mutex::new(HashMap::new()),
+            startup: Mutex::new((startup.project_id.is_some() || startup.updated).then_some(startup)),
+            giano_build: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             commands::app_status,
@@ -156,6 +190,11 @@ pub fn run() {
             commands::chat_sessions,
             commands::link_chats,
             commands::unlink_chat,
+            commands::startup_info,
+            commands::giano_update_info,
+            commands::build_giano,
+            commands::cancel_giano_build,
+            commands::restart_giano,
         ])
         .build(tauri::generate_context!())
         .expect("erro ao iniciar o Giano")

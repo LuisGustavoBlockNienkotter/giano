@@ -25,6 +25,7 @@ use giano_core::services::items::{Archived, PrLinkResult};
 use giano_core::services::markdown;
 use giano_core::services::notes::NoteInput;
 use giano_core::services::search::SearchHit;
+use giano_core::self_update::{self, BuildInfo, Startup};
 use giano_core::{system_clock, Giano};
 
 use crate::AppState;
@@ -116,6 +117,8 @@ pub struct AppStatus {
     local_path: String,
     config_path: String,
     version: &'static str,
+    /// This build (commit and when it was compiled).
+    build: BuildInfo,
 }
 
 fn status(state: &AppState) -> AppStatus {
@@ -132,6 +135,7 @@ fn status(state: &AppState) -> AppStatus {
         local_path: config::default_db_path().display().to_string(),
         config_path: config::config_path().display().to_string(),
         version: env!("CARGO_PKG_VERSION"),
+        build: crate::build_info(),
     }
 }
 
@@ -1241,4 +1245,171 @@ pub fn open_url(app: AppHandle, url: String) -> CmdResult<()> {
 #[tauri::command]
 pub fn reveal_path(app: AppHandle, path: String) -> CmdResult<()> {
     app.opener().reveal_item_in_dir(path).map_err(|e| CmdError::new("validation", e.to_string()))
+}
+
+// ---------------------------------------------------------------------------
+// Updating the Giano from its own code (GIANO-6)
+// ---------------------------------------------------------------------------
+
+/// How the app was opened (after an update: the project and chat to show). Given once.
+#[tauri::command]
+pub fn startup_info(app: AppHandle) -> Option<Startup> {
+    app.state::<AppState>().startup.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+#[derive(Serialize)]
+pub struct GianoUpdateInfo {
+    /// The repository of the project (on this computer) is the Giano's code.
+    available: bool,
+    running: BuildInfo,
+    /// The build in the repository, when it is newer than the running app.
+    built: Option<BuildInfo>,
+    /// Where the new build is installed.
+    install_path: String,
+    /// The app runs from the build folder: the update installs it in `install_path`.
+    from_build_dir: bool,
+    /// A build is running.
+    building: bool,
+}
+
+/// The repository of the project when it is the Giano's code.
+async fn giano_repo(app: &AppHandle, project_id: i64) -> CmdResult<Option<PathBuf>> {
+    let path = run(app, move |g| {
+        let project = g.projects().get(project_id)?.ok_or_else(|| CmdError::new("validation", "Projeto não encontrado."))?;
+        Ok(config::repo_path(&project.code)?)
+    })
+    .await?;
+    Ok(path.filter(|p| self_update::is_giano_source(p)))
+}
+
+async fn require_giano_repo(app: &AppHandle, project_id: i64) -> CmdResult<PathBuf> {
+    giano_repo(app, project_id)
+        .await?
+        .ok_or_else(|| CmdError::new("validation", "O repositório deste projeto (neste computador) não é o código do Giano."))
+}
+
+fn current_exe() -> CmdResult<PathBuf> {
+    std::env::current_exe().map_err(|e| CmdError::new("internal", format!("Executável do Giano: {e}")))
+}
+
+#[tauri::command]
+pub async fn giano_update_info(app: AppHandle, project_id: i64) -> CmdResult<GianoUpdateInfo> {
+    let repo = giano_repo(&app, project_id).await?;
+    let exe = current_exe()?;
+    let running = crate::build_info();
+    let built = match repo.clone() {
+        Some(r) => {
+            let current = running.clone();
+            blocking(move || Ok(self_update::new_build(&r, &current).ok().flatten())).await?
+        }
+        None => None,
+    };
+    Ok(GianoUpdateInfo {
+        available: repo.is_some(),
+        running,
+        built,
+        install_path: self_update::install_path(&exe).display().to_string(),
+        from_build_dir: self_update::in_build_dir(&exe),
+        building: app.state::<AppState>().giano_build.lock().unwrap_or_else(|e| e.into_inner()).is_some(),
+    })
+}
+
+#[derive(Clone, Serialize)]
+struct GianoBuildEvent {
+    line: String,
+}
+
+/// Build the Giano from the project's repository (`npm run tauri build -- --no-bundle`, minutes).
+/// Each output line is a `giano_build` event. Returns the new build (not installed yet).
+#[tauri::command]
+pub async fn build_giano(app: AppHandle, project_id: i64) -> CmdResult<BuildInfo> {
+    let repo = require_giano_repo(&app, project_id).await?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let state = app.state::<AppState>();
+        let mut slot = state.giano_build.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return Err(CmdError::new("validation", "O Giano já está sendo compilado."));
+        }
+        *slot = Some(cancel.clone());
+    }
+    let events = app.clone();
+    let result = blocking(move || {
+        Ok(self_update::build(&repo, Some(&cancel), &mut |line| {
+            let _ = events.emit("giano_build", GianoBuildEvent { line: line.to_string() });
+        })?)
+    })
+    .await;
+    *app.state::<AppState>().giano_build.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    result
+}
+
+#[tauri::command]
+pub fn cancel_giano_build(app: AppHandle) {
+    if let Some(flag) = app.state::<AppState>().giano_build.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        flag.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Install the build of the project's repository and restart into it: the new app waits for
+/// this one to close and opens the project (and the chat, with its permission mode; `message`
+/// is sent to it). The interface asked the user first.
+#[tauri::command]
+pub async fn restart_giano(
+    app: AppHandle,
+    project_id: i64,
+    chat_id: Option<i64>,
+    mode: Option<String>,
+    message: Option<String>,
+) -> CmdResult<()> {
+    // The chat's project (the screen may show another one by now).
+    let project_id = match chat_id {
+        Some(id) => run(&app, move |g| Ok(g.chats().get(id)?.project_id)).await?,
+        None => project_id,
+    };
+    let repo = require_giano_repo(&app, project_id).await?;
+    {
+        let state = app.state::<AppState>();
+        let busy = state.chats.lock().unwrap_or_else(|e| e.into_inner()).values().filter(|s| s.is_busy()).count();
+        if busy > 0 {
+            return Err(CmdError::new(
+                "validation",
+                "Há chat respondendo: espere a resposta terminar (ou pare-a) antes de reiniciar o Giano.",
+            ));
+        }
+        if state.repo_check.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            return Err(CmdError::new("validation", "Há uma verificação do repositório em andamento: espere terminar."));
+        }
+        if state.giano_build.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            return Err(CmdError::new("validation", "O Giano ainda está sendo compilado."));
+        }
+    }
+    let current = current_exe()?;
+    let running = crate::build_info();
+    let (dest, old) = blocking(move || {
+        let new_exe = self_update::built_exe(&repo);
+        let built = self_update::read_build(&new_exe)?;
+        if built == running {
+            return Err(CmdError::new("validation", "O build da pasta é o mesmo que está aberto: compile antes."));
+        }
+        let dest = self_update::install_path(&current);
+        let old = self_update::install(&new_exe, &dest)?;
+        Ok((dest, old))
+    })
+    .await?;
+    let startup = Startup {
+        wait_pid: Some(std::process::id()),
+        project_id: Some(project_id),
+        chat_id,
+        mode,
+        message,
+        updated: true,
+    };
+    if let Err(e) = self_update::launch_detached(&dest, &startup.to_args()) {
+        self_update::undo_install(&dest, old.as_deref());
+        return Err(e.into());
+    }
+    // RunEvent::Exit ends the Claude Code processes of the chats.
+    app.exit(0);
+    Ok(())
 }

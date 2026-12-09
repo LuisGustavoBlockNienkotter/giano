@@ -16,7 +16,9 @@ use std::io::{BufRead, Write};
 use serde_json::{json, Value as Json};
 
 use crate::domain::{parse_choice, ItemData, ItemStatus, ItemType, ItemView, Priority, Project};
+use crate::config;
 use crate::error::{Error, Result};
+use crate::self_update::{self, BuildInfo, RestartRequest};
 use crate::services::formatting::item_preview;
 use crate::services::items::Archived;
 use crate::services::Giano;
@@ -39,11 +41,22 @@ pub struct Server<'g> {
     chat_id: Option<i64>,
     /// The revision this chat opened (closed by the app at the end of the answer).
     opened: Option<i64>,
+    /// The build of the running app (the server is the same executable): with it, a project
+    /// whose repository is the Giano itself gets the tools to build and restart the app.
+    running: Option<BuildInfo>,
 }
 
 /// Serve MCP on `input`/`output` until the input ends.
-pub fn serve(g: &Giano, project_id: i64, chat_id: Option<i64>, input: impl BufRead, mut output: impl Write) -> Result<()> {
+pub fn serve(
+    g: &Giano,
+    project_id: i64,
+    chat_id: Option<i64>,
+    running: Option<BuildInfo>,
+    input: impl BufRead,
+    mut output: impl Write,
+) -> Result<()> {
     let mut server = Server::new(g, project_id, chat_id);
+    server.running = running;
     for line in input.lines() {
         let line = line?;
         if line.trim().is_empty() {
@@ -63,7 +76,22 @@ pub fn serve(g: &Giano, project_id: i64, chat_id: Option<i64>, input: impl BufRe
 
 impl<'g> Server<'g> {
     pub fn new(g: &'g Giano, project_id: i64, chat_id: Option<i64>) -> Self {
-        Server { g, project_id, chat_id, opened: None }
+        Server { g, project_id, chat_id, opened: None, running: None }
+    }
+
+    /// The build of the running app (enables the update tools in the Giano's own repository).
+    pub fn with_build(mut self, running: BuildInfo) -> Self {
+        self.running = Some(running);
+        self
+    }
+
+    /// The local repository of the project when it is the Giano's source code and the build of
+    /// the app is known: the update tools are offered.
+    fn giano_repo(&self) -> Option<std::path::PathBuf> {
+        self.running.as_ref()?;
+        let project = self.project().ok()?;
+        let path = config::repo_path(&project.code).ok()??;
+        self_update::is_giano_source(&path).then_some(path)
     }
 
     /// Answer one JSON-RPC message (None for notifications).
@@ -78,7 +106,13 @@ impl<'g> Server<'g> {
                 "instructions": self.instructions(),
             })),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tools()})),
+            "tools/list" => {
+                let mut list = tools();
+                if self.giano_repo().is_some() {
+                    list.extend(update_tools());
+                }
+                Ok(json!({"tools": list}))
+            }
             "tools/call" => Ok(self.call(params["name"].as_str().unwrap_or(""), &params["arguments"])),
             other => Err(json!({"code": -32601, "message": format!("Método desconhecido: {other}")})),
         };
@@ -90,10 +124,19 @@ impl<'g> Server<'g> {
 
     fn instructions(&self) -> String {
         match self.project() {
-            Ok(p) => format!(
-                "Ferramentas da lista de itens do projeto {} ({}) no Giano. Itens: {}-N; adendos: {}-N.M.",
-                p.code, p.name, p.code, p.code
-            ),
+            Ok(p) => {
+                let mut text = format!(
+                    "Ferramentas da lista de itens do projeto {} ({}) no Giano. Itens: {}-N; adendos: {}-N.M.",
+                    p.code, p.name, p.code, p.code
+                );
+                if self.giano_repo().is_some() {
+                    text.push_str(
+                        " Este repositório é o código do próprio Giano: para o usuário usar um build novo do app, \
+                         chame preparar_build_giano, rode o build que ela indicar e, com o build ok, chame reiniciar_giano.",
+                    );
+                }
+                text
+            }
             Err(e) => e.to_string(),
         }
     }
@@ -275,8 +318,55 @@ impl<'g> Server<'g> {
                 }
                 Ok(changed(format!("{}.", parts.join("; ")), &r.changed))
             }
+            "preparar_build_giano" => {
+                let repo = self.require_giano_repo()?;
+                let freed = self_update::free_build_output(&repo)?;
+                let running = self.running.as_ref().map(BuildInfo::label).unwrap_or_default();
+                let mut msg = format!(
+                    "Rode `{}` na pasta {} (demora vários minutos: rode em segundo plano e espere terminar). \
+                     Se o build falhar, corrija e rode de novo. Com o build ok, chame reiniciar_giano.",
+                    self_update::BUILD_COMMAND,
+                    self_update::desktop_dir(&repo).display()
+                );
+                if freed.is_some() {
+                    msg.push_str(" O executável em uso foi renomeado para o build poder gravar o novo.");
+                }
+                Ok(json!({
+                    "mensagem": msg,
+                    "pasta": self_update::desktop_dir(&repo).display().to_string(),
+                    "comando": self_update::BUILD_COMMAND,
+                    "executavel": self_update::built_exe(&repo).display().to_string(),
+                    "versao_aberta": running,
+                }))
+            }
+            "reiniciar_giano" => {
+                let repo = self.require_giano_repo()?;
+                let running = self.running.clone().unwrap_or(BuildInfo { version: String::new(), commit: String::new(), built_at: 0 });
+                let Some(build) = self_update::new_build(&repo, &running)? else {
+                    return Err(Error::validation(format!(
+                        "Não há build novo em {}: o Giano aberto já é {}. Rode o build antes (preparar_build_giano).",
+                        self_update::built_exe(&repo).display(),
+                        running.label()
+                    )));
+                };
+                let message = args["mensagem_ao_voltar"].as_str().map(str::trim).filter(|m| !m.is_empty()).map(String::from);
+                let request = RestartRequest { build: build.clone(), message };
+                Ok(json!({
+                    "mensagem": format!(
+                        "Build {} pronto. Quando esta resposta terminar, o Giano pergunta ao usuário se fecha e abre a versão nova neste chat: termine a resposta agora.",
+                        build.label()
+                    ),
+                    "reinicio_giano": request.to_json(),
+                }))
+            }
             other => Err(Error::validation(format!("Ferramenta desconhecida: {other}"))),
         }
+    }
+
+    fn require_giano_repo(&self) -> Result<std::path::PathBuf> {
+        self.giano_repo().ok_or_else(|| {
+            Error::validation("Só no projeto cujo repositório (neste computador) é o código do próprio Giano.")
+        })
     }
 }
 
@@ -386,6 +476,24 @@ fn fold(text: &str) -> String {
 // ---------------------------------------------------------------------------
 // Tool definitions
 // ---------------------------------------------------------------------------
+
+/// Only in the project whose repository is the Giano itself.
+fn update_tools() -> Vec<Json> {
+    vec![
+        json!({
+            "name": "preparar_build_giano",
+            "description": "Prepara o build do app desktop do Giano a partir deste repositório: libera o executável em uso e diz o comando e a pasta do build. Use antes de compilar o Giano para o usuário testar.",
+            "inputSchema": {"type": "object", "properties": {}},
+        }),
+        json!({
+            "name": "reiniciar_giano",
+            "description": "Depois de um build ok: pede ao Giano para fechar e abrir a versão nova, voltando a este chat. Não fecha nada na hora: quando a resposta terminar, o app pergunta ao usuário. Termine a resposta logo depois de chamar.",
+            "inputSchema": {"type": "object", "properties": {
+                "mensagem_ao_voltar": {"type": "string", "description": "Opcional: mensagem enviada a você neste chat quando o Giano novo abrir (ex.: o que conferir na versão nova)."},
+            }},
+        }),
+    ]
+}
 
 fn tools() -> Vec<Json> {
     let s = |d: &str| json!({"type": "string", "description": d});
