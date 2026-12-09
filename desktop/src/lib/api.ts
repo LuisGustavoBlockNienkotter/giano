@@ -24,6 +24,7 @@ import type {
   ChatMode,
   ProjectChat,
   SearchHit,
+  SessionChoice,
   SettingsView,
   StatusValue,
   TursoConnected,
@@ -151,6 +152,10 @@ export const api = {
   chatRelease: (chatId: number) => invoke<void>("chat_release", { chatId }),
   renameChat: (chatId: number, title: string) => invoke<ProjectChat>("rename_chat", { chatId, title }),
   unlinkChat: (chatId: number) => invoke<void>("unlink_chat", { chatId }),
+  chatSessions: (projectId: number, allFolders: boolean) =>
+    invoke<SessionChoice[]>("chat_sessions", { projectId, allFolders }),
+  linkChats: (projectId: number, sessionIds: string[]) =>
+    invoke<ProjectChat[]>("link_chats", { projectId, sessionIds }),
 
   openPath: (path: string) => invoke<void>("open_path", { path }),
   openUrl: (url: string) => invoke<void>("open_url", { url }),

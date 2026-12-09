@@ -69,3 +69,12 @@ pub fn delete(db: &Database, id: i64) -> Result<()> {
     db.execute("DELETE FROM project_chats WHERE id = ?", params![id])?;
     Ok(())
 }
+
+/// Every linked session: session id → code of its project (one query).
+pub fn linked_sessions(db: &Database) -> Result<std::collections::HashMap<String, String>> {
+    Ok(db
+        .query("SELECT c.session_id, p.code FROM project_chats c JOIN projects p ON p.id = c.project_id", params![])?
+        .iter()
+        .map(|r| (r.get("session_id"), r.get("code")))
+        .collect())
+}

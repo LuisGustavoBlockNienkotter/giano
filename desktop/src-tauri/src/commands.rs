@@ -1100,6 +1100,43 @@ pub async fn rename_chat(app: AppHandle, chat_id: i64, title: String) -> CmdResu
     run(&app, move |g| Ok(g.chats().rename(chat_id, &title)?)).await
 }
 
+/// Sessions of the most recent files read when choosing chats to link.
+const SESSION_LIMIT: usize = 300;
+
+/// Claude Code sessions of this computer to link to the project: of its repository (and the
+/// folders inside it), or of every folder (`all_folders`). The files are read without
+/// holding the database.
+#[tauri::command]
+pub async fn chat_sessions(
+    app: AppHandle,
+    project_id: i64,
+    all_folders: bool,
+) -> CmdResult<Vec<giano_core::services::chats::SessionChoice>> {
+    let folder = if all_folders {
+        None
+    } else {
+        Some(run(&app, move |g| Ok(g.chats().suggestions_folder(project_id)?)).await?)
+    };
+    let sessions = blocking(move || Ok(claude_session::list_sessions(folder.as_deref(), SESSION_LIMIT))).await?;
+    run(&app, move |g| Ok(g.chats().choices(sessions)?)).await
+}
+
+/// Link existing sessions of this computer to the project (all or nothing).
+#[tauri::command]
+pub async fn link_chats(app: AppHandle, project_id: i64, session_ids: Vec<String>) -> CmdResult<Vec<ProjectChat>> {
+    let sessions = blocking(move || {
+        session_ids
+            .iter()
+            .map(|id| {
+                claude_session::find_session(id)
+                    .ok_or_else(|| CmdError::new("validation", "Sessão do Claude Code não encontrada neste computador."))
+            })
+            .collect::<CmdResult<Vec<_>>>()
+    })
+    .await?;
+    run(&app, move |g| Ok(g.chats().link(project_id, &sessions)?)).await
+}
+
 /// Remove the chat from the project (the Claude Code session is kept).
 #[tauri::command]
 pub async fn unlink_chat(app: AppHandle, chat_id: i64) -> CmdResult<()> {

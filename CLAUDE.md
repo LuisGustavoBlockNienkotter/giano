@@ -106,7 +106,9 @@ desktop/
   stores only the link (session id, computer, cwd); the conversation is Claude Code's own
   session file, read by `claude_session::load_transcript`. The Tauri side keeps one
   `Session` (Claude Code process) per open chat in `AppState.chats`, emits `chat` /
-  `chat_exit` events and kills them on exit. The stream-json protocol lives only in
+  `chat_exit` events and kills them on exit. Linking existing sessions:
+  `claude_session::list_sessions/find_session` read only the head and tail of each `.jsonl`
+  (no DB held), `ChatService::choices/link` add the DB side. The stream-json protocol lives only in
   `claude_session.rs`; Claude changes items through the `giano` CLI (allowed without asking).
 
 ## Revision model (core invariant)

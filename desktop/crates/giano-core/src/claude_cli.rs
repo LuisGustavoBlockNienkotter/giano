@@ -13,6 +13,8 @@ use crate::process;
 
 const TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const MAX_TURNS: &str = "40";
+/// The prompt of a check (the instructions go through stdin).
+pub const PROMPT: &str = "Siga as instruções recebidas pela entrada padrão e responda somente com o JSON pedido.";
 
 /// Tools Claude may use: reading files and the read-only git commands. Everything else is
 /// denied without asking (`dontAsk`); editing tools are removed. On Windows without Git Bash
@@ -69,7 +71,10 @@ pub fn run(exe: &Path, cwd: &Path, prompt: &str, schema: &Json, cancel: Option<&
         let mut cmd = process::command(exe);
         cmd.current_dir(cwd)
             .arg("-p")
-            .arg("Siga as instruções recebidas pela entrada padrão e responda somente com o JSON pedido.")
+            .arg(PROMPT)
+            // A check is not a conversation: no session file (it would show up among the
+            // sessions to link to a project).
+            .arg("--no-session-persistence")
             .args(["--output-format", "json", "--permission-mode", "dontAsk", "--max-turns", MAX_TURNS])
             .args(["--allowedTools", ALLOWED_TOOLS, "--disallowedTools", DISALLOWED_TOOLS]);
         if with_schema {

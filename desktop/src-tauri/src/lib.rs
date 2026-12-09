@@ -128,6 +128,8 @@ pub fn run() {
             commands::chat_set_mode,
             commands::chat_release,
             commands::rename_chat,
+            commands::chat_sessions,
+            commands::link_chats,
             commands::unlink_chat,
         ])
         .build(tauri::generate_context!())

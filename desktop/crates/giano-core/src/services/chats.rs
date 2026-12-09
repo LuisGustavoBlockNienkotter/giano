@@ -7,6 +7,9 @@
 
 use std::path::PathBuf;
 
+use serde::Serialize;
+
+use crate::claude_session::SessionInfo;
 use crate::config;
 use crate::db::{chats as repo, projects as projects_repo};
 use crate::domain::{Project, ProjectChat};
@@ -24,6 +27,15 @@ pub struct ChatService<'g> {
 pub struct NewChatPlan {
     pub project: Project,
     pub cwd: PathBuf,
+}
+
+/// A session of this computer offered to be linked to a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionChoice {
+    #[serde(flatten)]
+    pub session: SessionInfo,
+    /// Code of the project the session is already linked to (it can't join another one).
+    pub linked_to: Option<String>,
 }
 
 impl<'g> ChatService<'g> {
@@ -81,6 +93,53 @@ impl<'g> ChatService<'g> {
             &now,
         )?;
         self.get(id)
+    }
+
+    /// Sessions found on this computer (`claude_session::list_sessions`, read without holding
+    /// the database), each with the project it is already linked to.
+    pub fn choices(&self, sessions: Vec<SessionInfo>) -> Result<Vec<SessionChoice>> {
+        let linked = repo::linked_sessions(&self.g.db)?;
+        Ok(sessions
+            .into_iter()
+            .map(|s| SessionChoice { linked_to: linked.get(&s.session_id).cloned(), session: s })
+            .collect())
+    }
+
+    /// The folder whose sessions are suggested for a project: its repository on this computer.
+    pub fn suggestions_folder(&self, project_id: i64) -> Result<PathBuf> {
+        let project = self.project(project_id)?;
+        self.g.repo().require_path(&project)
+    }
+
+    /// Link existing sessions of this computer to the project, all or nothing. A session
+    /// belongs to one project only. Their last activity is the session's own.
+    pub fn link(&self, project_id: i64, sessions: &[SessionInfo]) -> Result<Vec<ProjectChat>> {
+        let project = self.project(project_id)?;
+        if !project.active {
+            return Err(Error::validation(format!("O projeto {} está arquivado.", project.code)));
+        }
+        if sessions.is_empty() {
+            return Err(Error::validation("Escolha ao menos um chat."));
+        }
+        self.g.db.transaction(|| {
+            let linked = repo::linked_sessions(&self.g.db)?;
+            let computer = config::computer_name();
+            let now = self.g.now_iso();
+            let mut ids = Vec::new();
+            for s in sessions {
+                if let Some(code) = linked.get(&s.session_id) {
+                    return Err(Error::validation(if *code == project.code {
+                        format!("O chat “{}” já está neste projeto.", s.title)
+                    } else {
+                        format!("O chat “{}” já está no projeto {code}.", s.title)
+                    }));
+                }
+                let id = repo::insert(&self.g.db, project_id, &s.session_id, &s.title, &computer, &s.cwd, &now)?;
+                repo::touch(&self.g.db, id, &s.last_activity_at)?;
+                ids.push(id);
+            }
+            ids.iter().map(|&id| self.get(id)).collect()
+        })
     }
 
     /// A message was sent: the chat goes to the top of the list.

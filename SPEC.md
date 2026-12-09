@@ -349,7 +349,16 @@ Claude trabalha no repositório vinculado ao projeto.
    parar, ferramentas recolhidas, permissões, tabela `project_chats` (V7). Vieram junto:
    renomear e desvincular, links nos códigos dos itens e recarregar a lista depois de uma
    resposta que usou o `giano`.
-2. Vincular chats existentes (sugestões da pasta do repositório e "Outras pastas…").
+2. **Feita.** Vincular chats existentes: botão "Adicionar chats" na lista de chats (e no
+   chat vazio). "Do repositório" lista as conversas da pasta do repositório e das pastas
+   dentro dela (um worktree em `.claude/worktrees/...`); "Outras pastas…" lista as de todas
+   as pastas (as 300 mais recentes), com filtro por título, mensagem ou pasta. Cada uma
+   mostra o título que o Claude Code deu (ou o renomeado no app do Claude), a data da última
+   mensagem, o começo da primeira mensagem e a pasta, quando não é a do repositório.
+   Conversas já vinculadas aparecem desabilitadas ("no projeto X"). Ao adicionar, o chat
+   guarda o título e a data da conversa e abre com o histórico. Sessões vazias e as das
+   verificações antigas do "Atualizar e verificar" não aparecem; a verificação agora roda
+   com `--no-session-persistence` (não cria sessão).
 3. Itens no chat: `@`, chips, "Citar no chat".
 4. Servidor MCP do Giano e revisão por chat.
 

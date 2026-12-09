@@ -20,10 +20,12 @@
     Monitor,
     Check,
     X,
+    ListPlus,
   } from "@lucide/svelte";
+  import LinkChatsDialog from "./LinkChatsDialog.svelte";
   import { api, errorMessage, isConflict } from "../lib/api";
   import { store } from "../lib/state.svelte";
-  import { formatDate, relativeDay } from "../lib/format";
+  import { formatDate, relativeTime } from "../lib/format";
   import Markdown from "../lib/components/Markdown.svelte";
   import Menu from "../lib/components/Menu.svelte";
   import { editItem } from "../lib/actions";
@@ -50,6 +52,7 @@
   let repo = $state<RepoInfo | null>(null);
   let open = $state<Record<string, boolean>>({});
   let renaming = $state<string | null>(null);
+  let linking = $state(false);
 
   let scroller: HTMLDivElement | undefined = $state();
   let textarea: HTMLTextAreaElement | undefined = $state();
@@ -118,6 +121,12 @@
     } catch (e) {
       store.toast(errorMessage(e), "error");
     }
+  }
+
+  async function linked(added: ProjectChat[]) {
+    linking = false;
+    await loadChats();
+    if (added.length) await openChat(added[0].id);
   }
 
   async function openChat(id: number | null) {
@@ -341,7 +350,6 @@
 
   /** The tool entry is still running (no result while the chat answers). */
   const running = (e: Shown) => e.kind === "tool" && e.result == null && busy;
-  const time = (iso: string) => iso.slice(11, 16);
 </script>
 
 <div class="flex h-full min-h-0">
@@ -350,6 +358,7 @@
     <div class="flex items-center gap-2 px-3 pt-4 pb-2">
       <MessagesSquare size={16} class="text-zinc-400" />
       <h1 class="font-display flex-1 text-[15px] font-semibold">Chat {store.project ? `de ${store.project.code}` : ""}</h1>
+      <button class="btn-icon h-7 w-7" title="Adicionar chats que já existem" onclick={() => (linking = true)}><ListPlus size={15} /></button>
       <button class="btn-icon h-7 w-7" title="Novo chat" onclick={() => openChat(null)}><Plus size={15} /></button>
     </div>
     <div class="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
@@ -374,12 +383,15 @@
             {#if store.chatBusy[c.id]}<LoaderCircle size={12} class="shrink-0 animate-spin text-accent-500" />{/if}
           </span>
           <span class="flex items-center gap-1 text-[11px] text-zinc-400">
-            {relativeDay(c.last_activity_at)} {time(c.last_activity_at)}
+            {relativeTime(c.last_activity_at)}
             {#if !c.local}<Monitor size={11} class="ml-1" /> {c.computer}{/if}
           </span>
         </button>
       {:else}
-        <p class="px-2 py-2 text-xs text-zinc-400">Nenhum chat ainda.</p>
+        <p class="px-2 py-2 text-xs text-zinc-400">
+          Nenhum chat ainda.
+          <button class="text-accent-600 hover:underline dark:text-accent-400" onclick={() => (linking = true)}>Adicionar um que já existe</button>
+        </p>
       {/each}
     </div>
   </aside>
@@ -438,7 +450,10 @@
               <p class="mt-3 text-[13px] text-zinc-500">
                 O chat roda na pasta do repositório do projeto, e ele não está vinculado {repo.path ? "(a pasta não existe mais)" : ""} neste computador.
               </p>
-              <button class="btn-primary mt-4" onclick={() => (store.view = "repo")}><FolderGit2 size={14} /> Vincular o repositório</button>
+              <div class="mt-4 flex justify-center gap-2">
+                <button class="btn-primary" onclick={() => (store.view = "repo")}><FolderGit2 size={14} /> Vincular o repositório</button>
+                <button class="btn-secondary" onclick={() => (linking = true)}><ListPlus size={14} /> Adicionar chat existente</button>
+              </div>
             {:else if !repo.claude}
               <p class="mx-auto mt-3 max-w-md text-[13px] text-amber-700 dark:text-amber-400">
                 O Claude Code não foi encontrado neste computador. Instale-o, faça login rodando <code>claude</code> uma vez no terminal,
@@ -572,3 +587,7 @@
     </div>
   </section>
 </div>
+
+{#if linking && projectId != null}
+  <LinkChatsDialog {projectId} repoPath={repo?.path ?? null} onclose={() => (linking = false)} onlinked={linked} />
+{/if}

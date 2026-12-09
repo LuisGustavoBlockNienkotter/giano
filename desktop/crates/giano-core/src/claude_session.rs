@@ -476,6 +476,217 @@ pub fn system_prompt(project: &Project) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Sessions of this computer (to link an existing chat to a project)
+// ---------------------------------------------------------------------------
+
+/// Bytes read at the start of a session file (first message, folder) and at its end (the
+/// latest title): enough without reading files of several MB whole.
+const HEAD_BYTES: u64 = 1 << 20;
+const TAIL_BYTES: u64 = 256 << 10;
+const FIRST_MESSAGE_CHARS: usize = 300;
+
+/// A Claude Code session found on this computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionInfo {
+    pub session_id: String,
+    /// The title Claude Code gave it (or the user's rename), else its first message.
+    pub title: String,
+    /// Start of the first message the user typed.
+    pub first_message: String,
+    /// Folder the session runs in (`--resume` must run there).
+    pub cwd: String,
+    /// Last change of the session file (local time, ISO).
+    pub last_activity_at: String,
+}
+
+/// What was read of a session file.
+#[derive(Default)]
+struct Scan {
+    title: Option<String>,
+    first_message: Option<String>,
+    /// Folders seen, in order (message `cwd`, then `relocatedCwd`).
+    cwds: Vec<String>,
+}
+
+impl Scan {
+    fn line(&mut self, line: &str, head: bool) {
+        let custom = line.contains("\"custom-title\"");
+        let relocated = line.contains("\"relocated\"");
+        let user = line.contains("\"type\":\"user\"");
+        if !custom && !relocated && !user {
+            return;
+        }
+        let Ok(msg) = serde_json::from_str::<Json>(line) else { return };
+        match msg["type"].as_str() {
+            Some("custom-title") => {
+                if let Some(t) = msg["customTitle"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+                    self.title = Some(t.to_string());
+                }
+            }
+            Some("relocated") => {
+                if let Some(c) = msg["relocatedCwd"].as_str() {
+                    self.cwds.push(c.to_string());
+                }
+            }
+            Some("user") => {
+                let flag = |k: &str| msg[k].as_bool().unwrap_or(false);
+                if flag("isSidechain") {
+                    return;
+                }
+                if let Some(c) = msg["cwd"].as_str() {
+                    self.cwds.push(c.to_string());
+                }
+                if head
+                    && self.first_message.is_none()
+                    && !flag("isMeta")
+                    && !flag("isCompactSummary")
+                    && tool_results(&msg["message"]).is_empty()
+                {
+                    self.first_message = user_text(&msg["message"]);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The head is complete once it has the first message and a folder.
+    fn head_done(&self) -> bool {
+        self.first_message.is_some() && !self.cwds.is_empty()
+    }
+}
+
+/// Read what the list shows of one session file (None: not a conversation, e.g. empty).
+/// `folder` = name of the folder the file is in (`C--dev-giano`).
+fn session_info(path: &Path, folder: &str) -> Option<SessionInfo> {
+    let session_id = path.file_stem()?.to_str()?.to_string();
+    let meta = fs::metadata(path).ok()?;
+    let mut scan = Scan::default();
+    let mut file = fs::File::open(path).ok()?;
+    let mut head = BufReader::new((&mut file).take(HEAD_BYTES));
+    let mut buf = Vec::new();
+    while head.read_until(b'\n', &mut buf).ok()? > 0 {
+        scan.line(&String::from_utf8_lossy(&buf), true);
+        buf.clear();
+        if scan.head_done() {
+            break;
+        }
+    }
+    drop(head);
+    // The end of the file: the latest title (a rename is appended) and folder.
+    let size = meta.len();
+    let start = size.saturating_sub(TAIL_BYTES);
+    if start > 0 || scan.title.is_none() {
+        use std::io::{Seek, SeekFrom};
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut tail = BufReader::new(file);
+        if start > 0 {
+            tail.read_until(b'\n', &mut buf).ok()?; // a partial line
+            buf.clear();
+        }
+        while tail.read_until(b'\n', &mut buf).ok()? > 0 {
+            scan.line(&String::from_utf8_lossy(&buf), false);
+            buf.clear();
+        }
+    }
+    let first = scan.first_message?;
+    if first.trim() == crate::claude_cli::PROMPT {
+        return None; // a check of "Atualizar e verificar" (older versions kept them)
+    }
+    // `--resume` finds the session in the folder of the cwd: prefer a cwd of this folder.
+    let cwd = scan
+        .cwds
+        .iter()
+        .rev()
+        .find(|c| project_folder_name(c) == folder)
+        .or(scan.cwds.last())?
+        .clone();
+    let modified = meta.modified().ok()?;
+    let local: chrono::DateTime<chrono::Local> = modified.into();
+    Some(SessionInfo {
+        session_id,
+        title: scan.title.unwrap_or_else(|| crate::services::chats::title_from(&first)),
+        first_message: shorten(&first.split_whitespace().collect::<Vec<_>>().join(" "), FIRST_MESSAGE_CHARS),
+        cwd,
+        last_activity_at: crate::services::iso(local.naive_local()),
+    })
+}
+
+fn shorten(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_string();
+    }
+    format!("{}…", text.chars().take(limit).collect::<String>().trim_end())
+}
+
+/// `path` is `folder` or inside it (case-insensitive on Windows).
+pub fn is_inside(path: &str, folder: &str) -> bool {
+    let norm = |p: &str| {
+        let p = p.replace('/', "\\");
+        let p = p.trim_end_matches('\\').to_string();
+        if cfg!(windows) { p.to_lowercase() } else { p }
+    };
+    let (p, f) = (norm(path), norm(folder));
+    !f.is_empty() && (p == f || p.starts_with(&format!("{f}\\")))
+}
+
+/// Session files of this computer (path, folder name, modified), most recent first: of every
+/// folder (`within` = None), or of the folder `within` and the ones inside it (worktrees).
+fn session_files(within: Option<&Path>) -> Vec<(PathBuf, String, std::time::SystemTime)> {
+    let Some(projects) = claude_dir().map(|d| d.join("projects")) else { return Vec::new() };
+    let base = within.map(|w| project_folder_name(&w.to_string_lossy()));
+    let mut files = Vec::new();
+    for dir in fs::read_dir(&projects).into_iter().flatten().flatten() {
+        let name = dir.file_name().to_string_lossy().to_string();
+        if let Some(base) = &base {
+            if name != *base && !name.starts_with(&format!("{base}-")) {
+                continue;
+            }
+        }
+        for f in fs::read_dir(dir.path()).into_iter().flatten().flatten() {
+            let path = f.path();
+            let is_session = path.extension().is_some_and(|e| e == "jsonl")
+                && path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| uuid::Uuid::parse_str(s).is_ok());
+            if !is_session {
+                continue;
+            }
+            if let Ok(modified) = f.metadata().and_then(|m| m.modified()) {
+                files.push((path, name.clone(), modified));
+            }
+        }
+    }
+    files.sort_by_key(|f| std::cmp::Reverse(f.2));
+    files
+}
+
+/// The Claude Code sessions of this computer, most recent first (at most `limit`): of every
+/// folder (`within` = None), or of the folder `within` and the folders inside it (a worktree
+/// of the repository).
+pub fn list_sessions(within: Option<&Path>, limit: usize) -> Vec<SessionInfo> {
+    let folder = within.map(|w| w.to_string_lossy().to_string());
+    let mut out = Vec::new();
+    for (path, name, _) in session_files(within) {
+        if out.len() >= limit {
+            break;
+        }
+        let Some(info) = session_info(&path, &name) else { continue };
+        if folder.as_deref().is_none_or(|f| is_inside(&info.cwd, f)) {
+            out.push(info);
+        }
+    }
+    out
+}
+
+/// One session of this computer, by id (searched in every folder).
+pub fn find_session(session_id: &str) -> Option<SessionInfo> {
+    let projects = claude_dir()?.join("projects");
+    let file = format!("{session_id}.jsonl");
+    fs::read_dir(&projects).ok()?.flatten().find_map(|d| {
+        let path = d.path().join(&file);
+        path.is_file().then(|| session_info(&path, &d.file_name().to_string_lossy())).flatten()
+    })
+}
+
+// ---------------------------------------------------------------------------
 // The process
 // ---------------------------------------------------------------------------
 

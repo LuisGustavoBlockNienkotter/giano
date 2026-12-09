@@ -313,6 +313,18 @@ export interface ProjectChat {
   local: boolean;
 }
 
+/** A Claude Code session of this computer offered to be linked to the project. */
+export interface SessionChoice {
+  session_id: string;
+  /** The title Claude Code gave it (or the user's rename), else its first message. */
+  title: string;
+  first_message: string;
+  cwd: string;
+  last_activity_at: string;
+  /** Code of the project it is already linked to. */
+  linked_to: string | null;
+}
+
 /** Permission modes of Claude Code offered in the chat. */
 export type ChatMode = "default" | "acceptEdits" | "plan";
 
