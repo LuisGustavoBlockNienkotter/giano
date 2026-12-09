@@ -29,6 +29,9 @@ import type {
   StatusValue,
   TursoConnected,
   UpdateResult,
+  BuildInfo,
+  GianoUpdateInfo,
+  Startup,
 } from "./types";
 
 export function errorMessage(e: unknown): string {
@@ -156,6 +159,16 @@ export const api = {
     invoke<SessionChoice[]>("chat_sessions", { projectId, allFolders }),
   linkChats: (projectId: number, sessionIds: string[]) =>
     invoke<ProjectChat[]>("link_chats", { projectId, sessionIds }),
+
+  /** After an update: the project and chat to open (given once). */
+  startupInfo: () => invoke<Startup | null>("startup_info"),
+  gianoUpdateInfo: (projectId: number) => invoke<GianoUpdateInfo>("giano_update_info", { projectId }),
+  /** Minutes; emits `giano_build` events with the output lines. */
+  buildGiano: (projectId: number) => invoke<BuildInfo>("build_giano", { projectId }),
+  cancelGianoBuild: () => invoke<void>("cancel_giano_build"),
+  /** Installs the build of the repository, closes this app and opens the new one. */
+  restartGiano: (projectId: number, chatId: number | null, mode: ChatMode | null, message: string | null) =>
+    invoke<void>("restart_giano", { projectId, chatId, mode, message }),
 
   openPath: (path: string) => invoke<void>("open_path", { path }),
   openUrl: (url: string) => invoke<void>("open_url", { url }),

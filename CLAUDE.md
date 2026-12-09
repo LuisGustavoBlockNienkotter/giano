@@ -119,6 +119,13 @@ desktop/
   the user's open revision); results carry `revisao`/`revisao_do_chat`, the `Parser` turns
   them into `ChatEvent::Result.chat_revision` / `Exit.chat_revision`, and the app closes it
   with `ChatService::close_chat_revision`. The `giano` CLI stays allowed too.
+- Updating the Giano from its own code (desktop only, SPEC "Atualizar o Giano", GIANO-6):
+  `self_update.rs` (build with `npm run tauri build -- --no-bundle`, rename-then-copy swap of
+  the running exe, detached relaunch with `--aguardar-pid/--projeto/--chat/--modo/--mensagem
+  --atualizado`, `Startup`); `src-tauri/build.rs` sets `GIANO_COMMIT`/`GIANO_BUILT_AT`
+  (`build_info()`, `giano-desktop --versao`). In the Giano's own repository the MCP server adds
+  `preparar_build_giano`/`reiniciar_giano`; the latter's `reinicio_giano` result becomes
+  `ChatEvent::Result.restart` and the chat offers the restart when the answer ends.
 
 ## Revision model (core invariant)
 

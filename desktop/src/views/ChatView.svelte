@@ -22,11 +22,12 @@
     X,
     ListPlus,
     AtSign,
+    RotateCw,
   } from "@lucide/svelte";
   import LinkChatsDialog from "./LinkChatsDialog.svelte";
   import { api, errorMessage, isConflict } from "../lib/api";
   import { store } from "../lib/state.svelte";
-  import { formatDate, relativeTime } from "../lib/format";
+  import { buildLabel, formatDate, relativeTime } from "../lib/format";
   import Markdown from "../lib/components/Markdown.svelte";
   import Menu from "../lib/components/Menu.svelte";
   import { editItem } from "../lib/actions";
@@ -74,6 +75,8 @@
   let modeKey = $derived(currentId == null ? "new" : String(currentId));
   let mode = $derived<ChatMode>(store.chatModes[modeKey] ?? "default");
   let canWrite = $derived(current ? current.local : !!repo?.path && repo.path_exists && !!repo.claude);
+  /** Claude built the Giano in this chat and asked to restart into the new build. */
+  let restart = $derived(store.restartOffer && store.restartOffer.chatId === currentId ? store.restartOffer.request : null);
 
   onMount(() => {
     const unlisten = [
@@ -166,6 +169,13 @@
       if (i >= 0) chats[i] = h.chat;
       await scrollToEnd(true);
       focusComposer();
+      // Back from a Giano update: the message Claude left goes now.
+      const auto = store.chatSendOnOpen;
+      if (auto?.chatId === id && !h.busy) {
+        store.chatSendOnOpen = null;
+        draft = auto.text;
+        await send();
+      }
     } catch (e) {
       store.toast(errorMessage(e), "error");
     } finally {
@@ -704,6 +714,19 @@
 
     <!-- Composer -->
     <div class="shrink-0 border-t border-zinc-200/80 px-4 py-3 dark:border-zinc-800">
+      {#if restart && currentId != null && !busy}
+        <div class="mx-auto mb-2 flex max-w-3xl items-center gap-3 rounded-lg bg-accent-50 px-3.5 py-2.5 text-[13px] text-accent-900 dark:bg-accent-500/10 dark:text-accent-200">
+          <RotateCw size={15} class="shrink-0" />
+          <div class="min-w-0 flex-1">
+            <p>Build novo do Giano pronto (<span class="font-mono text-[12px]">{buildLabel(restart.build)}</span>). Fechar e abrir a versão nova neste chat?</p>
+            {#if restart.message}<p class="truncate text-[12px] opacity-75" title={restart.message}>Ao voltar, o chat envia: “{restart.message}”</p>{/if}
+          </div>
+          <button class="btn-primary h-8 shrink-0" onclick={() => store.projectId != null && restart && store.restartGiano(store.projectId, currentId, restart.build, restart.message, false)}>
+            Reiniciar o Giano
+          </button>
+          <button class="btn-secondary h-8 shrink-0" onclick={() => (store.restartOffer = null)}>Agora não</button>
+        </div>
+      {/if}
       {#if cited.length}
         <div class="mx-auto mb-2 flex max-w-3xl flex-wrap gap-1">
           {#each cited as v (v.item_id)}

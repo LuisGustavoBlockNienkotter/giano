@@ -4,6 +4,7 @@
   import { FolderOpen, RotateCcw, Cloud, HardDrive, Upload, Unplug, Sparkles, Save } from "@lucide/svelte";
   import { api, errorMessage } from "../lib/api";
   import { store } from "../lib/state.svelte";
+  import { buildLabel } from "../lib/format";
   import type { SettingsView } from "../lib/types";
 
   let settings = $state<SettingsView | null>(null);
@@ -253,6 +254,8 @@
       <button class="btn-secondary" onclick={demo}><Sparkles size={14} /> Criar</button>
     </section>
 
-    <p class="text-center text-[11px] text-zinc-400">Giano {store.status?.version} · núcleo em Rust, mesmo banco da TUI</p>
+    <p class="text-center text-[11px] text-zinc-400">
+      Giano {store.status ? buildLabel(store.status.build) : ""} · núcleo em Rust, mesmo banco da TUI
+    </p>
   </div>
 </div>

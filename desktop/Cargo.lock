@@ -1401,6 +1401,7 @@ dependencies = [
  "unicode-normalization",
  "ureq",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

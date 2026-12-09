@@ -24,5 +24,9 @@ syntect = { version = "5", default-features = false, features = ["default-fancy"
 minijinja = "2"
 uuid = { version = "1.29.3", features = ["v4"] }
 
+[target.'cfg(windows)'.dependencies]
+# Waiting for the old app to exit after an update (self_update::wait_for_exit).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
 [dev-dependencies]
 tempfile = "3"
