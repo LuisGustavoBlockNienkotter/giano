@@ -161,6 +161,16 @@ impl<'g> ChatService<'g> {
         Ok(out)
     }
 
+    /// Close the revision the Giano tools opened in an answer (`number`), if it is still the
+    /// project's open one (an empty revision is deleted). None when there was nothing to close.
+    pub fn close_chat_revision(&self, project_id: i64, number: i64) -> Result<Option<crate::domain::Revision>> {
+        let items = self.g.items();
+        match items.get_open_revision(project_id)? {
+            Some(open) if open.number == number => items.close_revision(project_id, None),
+            _ => Ok(None),
+        }
+    }
+
     /// A message was sent: the chat goes to the top of the list.
     pub fn touch(&self, chat_id: i64) -> Result<()> {
         repo::touch(&self.g.db, chat_id, &self.g.now_iso())

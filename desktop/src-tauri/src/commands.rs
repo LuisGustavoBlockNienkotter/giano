@@ -952,15 +952,54 @@ pub async fn chat_history(app: AppHandle, chat_id: i64) -> CmdResult<ChatHistory
 }
 
 /// Start the Claude Code process of a chat and the thread that reads it (`chat` events).
-fn start_session(app: &AppHandle, chat_id: i64, opts: StartOptions<'_>) -> CmdResult<Arc<Session>> {
+/// The Giano MCP server of a chat (this executable with `--mcp`): its configuration file for
+/// `--mcp-config`, and the environment that makes it (and `giano`) open the database the app
+/// has open.
+async fn giano_tools(app: &AppHandle, project_id: i64, chat_id: i64) -> CmdResult<(PathBuf, Vec<(String, Option<String>)>)> {
+    let target = run(app, |g| Ok(g.target().cloned())).await?;
+    let internal = |e: std::io::Error| CmdError::new("internal", format!("Ferramentas do Giano para o chat: {e}"));
+    let exe = std::env::current_exe().map_err(internal)?;
+    let dir = std::env::temp_dir().join("giano-mcp");
+    std::fs::create_dir_all(&dir).map_err(internal)?;
+    let path = dir.join(format!("chat-{chat_id}.json"));
+    let config = serde_json::json!({"mcpServers": {"giano": {
+        "type": "stdio",
+        "command": exe.to_string_lossy(),
+        "args": ["--mcp", "--project", project_id.to_string(), "--chat", chat_id.to_string()],
+    }}});
+    std::fs::write(&path, config.to_string()).map_err(internal)?;
+    let mut env = Vec::new();
+    match target {
+        Some(t) if t.auth_token.is_some() => {
+            env.push(("GIANO_DB".to_string(), None));
+            env.push(("GIANO_TURSO_URL".to_string(), Some(t.location.clone())));
+            env.push(("GIANO_TURSO_TOKEN".to_string(), t.auth_token.clone()));
+        }
+        Some(t) => env.push(("GIANO_DB".to_string(), Some(t.location.clone()))),
+        None => {}
+    }
+    Ok((path, env))
+}
+
+fn start_session(app: &AppHandle, project_id: i64, chat_id: i64, opts: StartOptions<'_>) -> CmdResult<Arc<Session>> {
     let (session, streams) = Session::start(opts)?;
     app.state::<AppState>().chats.lock().unwrap_or_else(|e| e.into_inner()).insert(chat_id, session.clone());
     let events = app.clone();
     let reader = session.clone();
+    // The revision the Giano tools opened in an answer is closed when the answer ends.
+    let close_revision = move |app: &AppHandle, number: i64| {
+        let _ = tauri::async_runtime::block_on(run(app, move |g| Ok(g.chats().close_chat_revision(project_id, number)?)));
+    };
     std::thread::spawn(move || {
         let exit = reader.read(streams, &mut |event| {
+            if let ChatEvent::Result { chat_revision: Some(number), .. } = &event {
+                close_revision(&events, *number);
+            }
             let _ = events.emit("chat", ChatEventPayload { chat_id, event });
         });
+        if let Some(number) = exit.chat_revision {
+            close_revision(&events, number);
+        }
         let state = events.state::<AppState>();
         {
             let mut chats = state.chats.lock().unwrap_or_else(|e| e.into_inner());
@@ -1016,12 +1055,24 @@ pub async fn chat_send(
         // Linked first: the chat must exist when the first events arrive.
         let (sid, first, dir) = (session_id.clone(), title_source, cwd.clone());
         let chat = run(&app, move |g| Ok(g.chats().create(project_id, &sid, &first, &dir)?)).await?;
+        let tools = giano_tools(&app, project_id, chat.id).await;
         let started = (|| -> CmdResult<()> {
+            let (config, env) = tools?;
             let prompt = claude_session::system_prompt(&plan.project);
             let session = start_session(
                 &app,
+                project_id,
                 chat.id,
-                StartOptions { exe: &exe, cwd: &plan.cwd, session_id: &session_id, resume: false, mode: &mode, system_prompt: &prompt },
+                StartOptions {
+                    exe: &exe,
+                    cwd: &plan.cwd,
+                    session_id: &session_id,
+                    resume: false,
+                    mode: &mode,
+                    system_prompt: &prompt,
+                    mcp_config: Some(&config),
+                    env,
+                },
             )?;
             session.send(&text)?;
             Ok(())
@@ -1049,10 +1100,21 @@ pub async fn chat_send(
             let exe = claude_exe()?;
             let prompt = claude_session::system_prompt(&project);
             let cwd = PathBuf::from(&chat.cwd);
+            let (config, env) = giano_tools(&app, chat.project_id, chat_id).await?;
             start_session(
                 &app,
+                chat.project_id,
                 chat_id,
-                StartOptions { exe: &exe, cwd: &cwd, session_id: &chat.session_id, resume: true, mode: &mode, system_prompt: &prompt },
+                StartOptions {
+                    exe: &exe,
+                    cwd: &cwd,
+                    session_id: &chat.session_id,
+                    resume: true,
+                    mode: &mode,
+                    system_prompt: &prompt,
+                    mcp_config: Some(&config),
+                    env,
+                },
             )?
         }
     };

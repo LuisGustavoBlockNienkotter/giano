@@ -41,11 +41,13 @@ pub struct Giano {
     pub(crate) clock: Clock,
     /// The `ItemService::batch` in progress, if any (changes go into one revision).
     pub(crate) batch: Mutex<Option<items::BatchState>>,
+    /// Where the database is (None when built from a `Database`, e.g. in tests).
+    target: Option<DbTarget>,
 }
 
 impl Giano {
     pub fn new(db: Database, clock: Clock) -> Self {
-        Giano { db, clock, batch: Mutex::new(None) }
+        Giano { db, clock, batch: Mutex::new(None), target: None }
     }
 
     /// Open a database (`target`) or the configured one (`GIANO_DB`, Turso, the local
@@ -56,7 +58,12 @@ impl Giano {
             None => resolve_db_target()?,
         };
         let db = Database::open(&target.location, target.auth_token.as_deref())?;
-        Ok(Giano::new(db, clock))
+        Ok(Giano { target: Some(target), ..Giano::new(db, clock) })
+    }
+
+    /// Where the database is (to open the same one in another process: the MCP server).
+    pub fn target(&self) -> Option<&DbTarget> {
+        self.target.as_ref()
     }
 
     pub(crate) fn now(&self) -> NaiveDateTime {

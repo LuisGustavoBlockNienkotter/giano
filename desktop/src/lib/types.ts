@@ -370,6 +370,8 @@ export type ChatEvent =
       output_tokens: number;
       duration_ms: number;
       used_giano: boolean;
+      /** Revision the Giano tools opened in this answer (closed by the app). */
+      chat_revision: number | null;
     };
 
 export interface ChatHistory {

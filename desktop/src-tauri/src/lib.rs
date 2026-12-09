@@ -47,6 +47,31 @@ impl AppState {
     }
 }
 
+/// `giano-desktop --mcp --project <id> [--chat <id>]`: serve the Giano tools on stdin/stdout
+/// for Claude Code (see `giano_core::mcp`). None = not this mode (open the app).
+pub fn run_mcp() -> Option<i32> {
+    let args: Vec<String> = std::env::args().collect();
+    if !args.iter().any(|a| a == "--mcp") {
+        return None;
+    }
+    let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).and_then(|v| v.parse::<i64>().ok());
+    let Some(project_id) = value("--project") else {
+        eprintln!("--mcp precisa de --project <id>");
+        return Some(2);
+    };
+    let result = Giano::open(None, system_clock()).and_then(|g| {
+        let stdin = std::io::stdin();
+        giano_core::mcp::serve(&g, project_id, value("--chat"), stdin.lock(), std::io::stdout())
+    });
+    match result {
+        Ok(()) => Some(0),
+        Err(e) => {
+            eprintln!("{e}");
+            Some(1)
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let (giano, error) = AppState::open(None);

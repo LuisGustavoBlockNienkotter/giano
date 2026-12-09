@@ -41,8 +41,9 @@ const MAX_ENTRIES: usize = 800;
 /// Permission modes offered (Claude Code names): Perguntar, Aceitar edições, Planejar.
 pub const MODES: [&str; 3] = ["default", "acceptEdits", "plan"];
 
-/// `giano item ...` / `giano itens` run without asking (the chat manages the list).
-const ALLOWED_TOOLS: &str = "Bash(giano *),PowerShell(giano *)";
+/// The Giano tools (MCP server `giano`) and `giano item ...` / `giano itens` run without
+/// asking (the chat manages the list).
+const ALLOWED_TOOLS: &str = "mcp__giano,Bash(giano *),PowerShell(giano *)";
 /// Questions with options need a dialog of their own: Claude asks in the text instead.
 const DISALLOWED_TOOLS: &str = "AskUserQuestion";
 
@@ -97,8 +98,10 @@ pub enum ChatEvent {
         input_tokens: i64,
         output_tokens: i64,
         duration_ms: i64,
-        /// The answer ran `giano` (the list of items may have changed).
+        /// The answer ran `giano` or changed items with the Giano tools (reload the list).
         used_giano: bool,
+        /// Revision the Giano tools opened in this answer (the app closes it).
+        chat_revision: Option<i64>,
     },
 }
 
@@ -127,11 +130,28 @@ enum Out {
 struct Parser {
     cwd: PathBuf,
     used_giano: bool,
+    /// Calls of the Giano tools waiting for their result (tool_use ids).
+    giano_calls: std::collections::HashSet<String>,
+    /// Revision opened by the Giano tools in this answer, not closed yet.
+    chat_revision: Option<i64>,
 }
 
 impl Parser {
     fn new(cwd: &Path) -> Self {
-        Parser { cwd: cwd.to_path_buf(), used_giano: false }
+        Parser { cwd: cwd.to_path_buf(), ..Default::default() }
+    }
+
+    /// A result of a Giano tool that changes items: `"revisao": N`, `"revisao_do_chat": true`.
+    fn giano_result(&mut self, result: &str) {
+        static NUM: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        static OURS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let num = NUM.get_or_init(|| regex::Regex::new(r#""revisao":\s*(\d+)"#).unwrap());
+        let ours = OURS.get_or_init(|| regex::Regex::new(r#""revisao_do_chat":\s*true"#).unwrap());
+        let Some(n) = num.captures(result).and_then(|c| c[1].parse::<i64>().ok()) else { return };
+        self.used_giano = true;
+        if ours.is_match(result) {
+            self.chat_revision = Some(n);
+        }
     }
 
     fn line(&mut self, line: &str) -> Vec<Out> {
@@ -158,7 +178,11 @@ impl Parser {
             "assistant" if top_level => {
                 for b in msg["message"]["content"].as_array().into_iter().flatten() {
                     if b["type"] == "tool_use" {
-                        self.used_giano |= runs_giano(b["name"].as_str().unwrap_or(""), b["input"]["command"].as_str().unwrap_or(""));
+                        let name = b["name"].as_str().unwrap_or("");
+                        self.used_giano |= runs_giano(name, b["input"]["command"].as_str().unwrap_or(""));
+                        if name.starts_with(crate::mcp::TOOL_PREFIX) {
+                            self.giano_calls.insert(str_of(b, "id"));
+                        }
                     }
                 }
                 assistant_entries(&msg["message"], &self.cwd)
@@ -168,7 +192,12 @@ impl Parser {
             }
             "user" if top_level => tool_results(&msg["message"])
                 .into_iter()
-                .map(|(id, result, is_error)| Out::Event(ChatEvent::ToolResult { id, result, is_error }))
+                .map(|(id, result, is_error)| {
+                    if self.giano_calls.remove(&id) {
+                        self.giano_result(&result);
+                    }
+                    Out::Event(ChatEvent::ToolResult { id, result, is_error })
+                })
                 .collect(),
             "control_request" => {
                 let request_id = str_of(&msg, "request_id");
@@ -214,6 +243,7 @@ impl Parser {
                 let usage = &msg["usage"];
                 let n = |k: &str| usage[k].as_i64().unwrap_or(0);
                 let used_giano = std::mem::take(&mut self.used_giano);
+                let chat_revision = self.chat_revision.take();
                 vec![Out::Event(ChatEvent::Result {
                     is_error,
                     message,
@@ -222,6 +252,7 @@ impl Parser {
                     output_tokens: n("output_tokens"),
                     duration_ms: msg["duration_ms"].as_i64().unwrap_or(0),
                     used_giano,
+                    chat_revision,
                 })]
             }
             _ => vec![],
@@ -393,6 +424,7 @@ pub fn tool_summary(name: &str, input: &Json, cwd: &Path) -> String {
         "Skill" => s("skill").map(String::from),
         "ExitPlanMode" => Some("plano pronto para aprovar".to_string()),
         "TodoWrite" => Some("lista de tarefas".to_string()),
+        n if n.starts_with(crate::mcp::TOOL_PREFIX) => giano_summary(input),
         _ => None,
     }
     .or_else(|| input.as_object()?.values().find_map(|v| v.as_str().map(String::from)))
@@ -400,6 +432,33 @@ pub fn tool_summary(name: &str, input: &Json, cwd: &Path) -> String {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
     let more = text.trim().lines().count() > 1;
     truncate(&format!("{line}{}", if more { " …" } else { "" }), SUMMARY_CHARS)
+}
+
+/// What a call of a Giano tool is about: the items, the title, the new status.
+fn giano_summary(input: &Json) -> Option<String> {
+    let s = |k: &str| input.get(k).and_then(Json::as_str).map(str::trim).filter(|v| !v.is_empty());
+    let codes = match &input["codigos"] {
+        Json::Array(a) => a.iter().filter_map(Json::as_str).collect::<Vec<_>>().join(", "),
+        Json::String(c) => c.clone(),
+        _ => String::new(),
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for v in [s("codigo").map(String::from), Some(codes).filter(|c| !c.is_empty()), s("titulo").map(String::from)]
+        .into_iter()
+        .flatten()
+    {
+        parts.push(v);
+    }
+    if let Some(status) = s("status") {
+        parts.push(format!("→ {status}"));
+    }
+    if let Some(url) = s("url") {
+        parts.push(url.to_string());
+    }
+    if let Some(text) = s("texto").or(s("tag")) {
+        parts.push(format!("“{text}”"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 /// A path inside the folder of the chat, relative to it (`src/a.rs`).
@@ -511,11 +570,13 @@ pub fn system_prompt(project: &Project) -> String {
     format!(
         "Este chat foi aberto no Giano (o gerenciador de melhorias do usuário) e pertence ao projeto {c} \
          ({name}); a pasta atual é o repositório desse projeto. Os itens da lista do projeto têm \
-         códigos {c}-N (adendos: {c}-N.M). Para consultar, criar ou alterar itens use o comando \
-         `giano` (skill giano), com -p {c} ou os códigos {c}-N; nunca abra o banco do Giano \
-         diretamente. Ao citar um item, escreva o código ({c}-12): no Giano ele vira um link. \
-         Quando abrir um pull request para um item, vincule-o com `giano item pr {c}-N URL` \
-         (o item passa para Desenvolvido).",
+         códigos {c}-N (adendos: {c}-N.M). Para consultar, criar ou alterar itens use as \
+         ferramentas do Giano (mcp__giano__listar_itens, ver_item, criar_item, editar_item, \
+         mudar_status, criar_adendo, arquivar, restaurar, vincular_pr), não o comando `giano` \
+         nem a skill giano: as alterações de cada resposta entram numa revisão só. Nunca abra o \
+         banco do Giano diretamente. Ao citar um item, escreva o código ({c}-12): no Giano ele \
+         vira um link. Quando abrir um pull request para um item, vincule-o com vincular_pr (o \
+         item passa para Desenvolvido).",
         name = project.name.replace(['\n', '\r'], " ")
     )
 }
@@ -743,6 +804,11 @@ pub struct StartOptions<'a> {
     pub resume: bool,
     pub mode: &'a str,
     pub system_prompt: &'a str,
+    /// MCP configuration file (`--mcp-config`): the Giano server of the chat.
+    pub mcp_config: Option<&'a Path>,
+    /// Environment of the process (and of what it runs: the Giano MCP server, `giano`):
+    /// `None` removes the variable.
+    pub env: Vec<(String, Option<String>)>,
 }
 
 /// The pipes the reader thread consumes (`Session::read`).
@@ -766,6 +832,8 @@ pub struct Exit {
     pub code: Option<i32>,
     /// What it wrote to stderr, when it failed.
     pub error: Option<String>,
+    /// A revision the Giano tools opened in an answer that never ended (the app closes it).
+    pub chat_revision: Option<i64>,
 }
 
 pub struct Session {
@@ -796,6 +864,15 @@ impl Session {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(config) = opts.mcp_config {
+            cmd.arg("--mcp-config").arg(config);
+        }
+        for (key, value) in &opts.env {
+            match value {
+                Some(v) => cmd.env(key, v),
+                None => cmd.env_remove(key),
+            };
+        }
         let mut child = cmd
             .spawn()
             .map_err(|e| Error::validation(format!("Não foi possível executar o Claude Code ({}): {e}", opts.exe.display())))?;
@@ -918,12 +995,12 @@ impl Session {
             let Ok(line) = line else { break };
             for out in parser.line(&line) {
                 match out {
-                    Out::Event(ChatEvent::Result { is_error, message, cost_usd, input_tokens, output_tokens, duration_ms, used_giano }) => {
+                    Out::Event(ChatEvent::Result { is_error, message, cost_usd, input_tokens, output_tokens, duration_ms, used_giano, chat_revision }) => {
                         self.busy.store(false, Ordering::SeqCst);
                         self.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
                         let interrupted = self.interrupted.swap(false, Ordering::SeqCst);
                         let message = if interrupted { Some("Resposta interrompida.".to_string()) } else { message };
-                        on_event(ChatEvent::Result { is_error, message, cost_usd, input_tokens, output_tokens, duration_ms, used_giano });
+                        on_event(ChatEvent::Result { is_error, message, cost_usd, input_tokens, output_tokens, duration_ms, used_giano, chat_revision });
                         if self.close_when_idle.load(Ordering::SeqCst) {
                             self.close();
                         }
@@ -955,7 +1032,11 @@ impl Session {
         };
         let stderr = errors.join().unwrap_or_default();
         let failed = code.is_some_and(|c| c != 0);
-        Exit { code, error: (failed && !stderr.trim().is_empty()).then(|| truncate(stderr.trim(), 2000)) }
+        Exit {
+            code,
+            error: (failed && !stderr.trim().is_empty()).then(|| truncate(stderr.trim(), 2000)),
+            chat_revision: parser.chat_revision.take(),
+        }
     }
 }
 
@@ -1030,7 +1111,8 @@ mod tests {
                 input_tokens: 12,
                 output_tokens: 7,
                 duration_ms: 900,
-                used_giano: true
+                used_giano: true,
+                chat_revision: None,
             }
         );
         assert_eq!(evs.len(), 6);
@@ -1129,5 +1211,42 @@ mod tests {
         assert!(only.starts_with(CITED_OPEN));
         let message = json!({"role": "user", "content": only});
         assert_eq!(split_cited(&user_text(&message).unwrap()), (String::new(), vec!["MERC-3".to_string()]));
+    }
+
+    #[test]
+    fn giano_tools_report_the_revision_of_the_answer() {
+        let mut p = Parser::new(&cwd());
+        let result = |id: &str, text: &str| {
+            json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": [{"type": "text", "text": text}]}]}}).to_string()
+        };
+        let call = |id: &str, name: &str, input: Json| {
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}}).to_string()
+        };
+        let end = r#"{"type":"result","subtype":"success","is_error":false,"usage":{}}"#;
+
+        let out = p.line(&call("t1", "mcp__giano__listar_itens", json!({"texto": "login"})));
+        match &out[0] {
+            Out::Event(ChatEvent::Entry { entry: ChatEntry::Tool { summary, .. } }) => assert_eq!(summary, "“login”"),
+            o => panic!("{o:?}"),
+        }
+        p.line(&result("t1", "MERC-1 · Login"));
+        p.line(&call("t2", "mcp__giano__mudar_status", json!({"codigos": ["MERC-1", "MERC-2"], "status": "concluido"})));
+        p.line(&result("t2", &json!({"mensagem": "ok", "revisao": 7, "revisao_do_chat": true}).to_string()));
+        // A result of another tool with the same text does not count.
+        p.line(&call("t3", "Bash", json!({"command": "echo"})));
+        p.line(&result("t3", r#"{"revisao": 9, "revisao_do_chat": true}"#));
+        match &p.line(end)[0] {
+            Out::Event(ChatEvent::Result { used_giano, chat_revision, .. }) => assert_eq!((*used_giano, *chat_revision), (true, Some(7))),
+            o => panic!("{o:?}"),
+        }
+
+        // Only reading, or the user's own open revision: nothing to close.
+        p.line(&call("t4", "mcp__giano__editar_item", json!({"codigo": "MERC-1"})));
+        p.line(&result("t4", &json!({"mensagem": "ok", "revisao": 8, "revisao_do_chat": false}).to_string()));
+        match &p.line(end)[0] {
+            Out::Event(ChatEvent::Result { used_giano, chat_revision, .. }) => assert_eq!((*used_giano, *chat_revision), (true, None)),
+            o => panic!("{o:?}"),
+        }
+        assert_eq!(giano_summary(&json!({"codigos": ["MERC-1", "MERC-2"], "status": "concluido"})).unwrap(), "MERC-1, MERC-2 → concluido");
     }
 }

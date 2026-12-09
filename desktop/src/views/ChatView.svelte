@@ -207,8 +207,23 @@
     scrollToEnd();
   }
 
+  /** Tools of the Giano MCP server (`mcp__giano__criar_item`). */
+  const GIANO = "mcp__giano__";
+
+  /** What a Giano tool did ("MERC-12 criado."), from its JSON result. */
+  function gianoMessage(e: Extract<ChatEntry, { kind: "tool" }>): string | null {
+    if (!e.result) return null;
+    try {
+      const r = JSON.parse(e.result);
+      return r.mensagem ?? r.erro ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   function turnInfo(ev: Extract<ChatEvent, { type: "result" }>): string {
     const parts: string[] = [];
+    if (ev.chat_revision != null) parts.push(`alterações na Rev. ${ev.chat_revision}`);
     if (ev.duration_ms) parts.push(`${Math.max(1, Math.round(ev.duration_ms / 1000))} s`);
     if (ev.output_tokens) parts.push(`${ev.output_tokens.toLocaleString("pt-BR")} tokens de saída`);
     if (ev.cost_usd != null) parts.push(`US$ ${ev.cost_usd.toFixed(ev.cost_usd < 0.1 ? 3 : 2).replace(".", ",")}`);
@@ -567,7 +582,7 @@
             {:else}
               <p class="mt-3 text-[13px] text-zinc-500">Um chat novo com o Claude Code na pasta do repositório.</p>
               <p class="mt-1 text-[12px] text-zinc-400">
-                Ele já sabe que é do projeto {store.project?.code} e usa o comando <code>giano</code> para criar e mudar itens.
+                Ele já sabe que é do projeto {store.project?.code} e usa as ferramentas do Giano para criar e mudar itens: as alterações de cada resposta entram numa revisão só.
               </p>
             {/if}
           </div>
@@ -608,8 +623,13 @@
               <button class="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12.5px]" onclick={() => (open[key] = !open[key])}>
                 <ChevronRight size={13} class="shrink-0 text-zinc-400 transition-transform {open[key] ? 'rotate-90' : ''}" />
                 <Wrench size={13} class="shrink-0 text-zinc-400" />
-                <span class="shrink-0 font-medium">{e.name}</span>
-                <span class="min-w-0 flex-1 truncate font-mono text-[11.5px] text-zinc-500">{e.summary}</span>
+                {#if e.name.startsWith(GIANO)}
+                  <span class="shrink-0 font-medium text-accent-700 dark:text-accent-300">Giano · {e.name.slice(GIANO.length).replace(/_/g, " ")}</span>
+                  <span class="min-w-0 flex-1 truncate text-[12px] text-zinc-600 dark:text-zinc-300">{gianoMessage(e) ?? e.summary}</span>
+                {:else}
+                  <span class="shrink-0 font-medium">{e.name}</span>
+                  <span class="min-w-0 flex-1 truncate font-mono text-[11.5px] text-zinc-500">{e.summary}</span>
+                {/if}
                 {#if running(e)}
                   <LoaderCircle size={13} class="shrink-0 animate-spin text-zinc-400" />
                 {:else if e.is_error}

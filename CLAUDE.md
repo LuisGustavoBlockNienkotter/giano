@@ -111,7 +111,13 @@ desktop/
   (no DB held), `ChatService::choices/link` add the DB side. Cited items: `chat_send` takes
   item ids, `ChatService::cited` gives their Markdown, `claude_session::with_cited` appends
   a `<giano-itens>` block and `split_cited` turns it back into chips (`ChatEntry::User.cited`). The stream-json protocol lives only in
-  `claude_session.rs`; Claude changes items through the `giano` CLI (allowed without asking).
+  `claude_session.rs`. Claude changes items through the Giano MCP server (`mcp.rs`: the
+  desktop exe with `--mcp --project <id> --chat <id>`, `src-tauri/src/lib.rs::run_mcp`;
+  scoped to the chat's project; passed with `--mcp-config` plus the app's DB in the env,
+  `commands.rs::giano_tools`). Its first change of an answer opens "Chat: <title>" (or uses
+  the user's open revision); results carry `revisao`/`revisao_do_chat`, the `Parser` turns
+  them into `ChatEvent::Result.chat_revision` / `Exit.chat_revision`, and the app closes it
+  with `ChatService::close_chat_revision`. The `giano` CLI stays allowed too.
 
 ## Revision model (core invariant)
 

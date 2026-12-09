@@ -314,8 +314,9 @@ Claude trabalha no repositório vinculado ao projeto.
 - **Permissões**: quando o Claude pede para usar uma ferramenta, o Giano mostra um diálogo
   "Permitir / Negar / Sempre neste chat". Usa a mensagem de controle de permissão do
   protocolo (`--permission-prompt-tool stdio`). Seletor de modo por chat, como no Claude
-  Code: **Perguntar** (padrão), Aceitar edições ou Planejar. `giano item …` e
-  `giano itens` (via Bash/PowerShell) são liberados sem perguntar.
+  Code: **Perguntar** (padrão), Aceitar edições ou Planejar. As ferramentas do Giano
+  (servidor MCP, abaixo), `giano item …` e `giano itens` (via Bash/PowerShell) são
+  liberados sem perguntar.
 - Detalhes da etapa 1: o processo de um chat fica aberto enquanto ele está na tela; abrir
   outro chat ou sair da tela o encerra (no fim da resposta, se estiver respondendo), e a
   próxima mensagem o retoma com `--resume`. Um chat novo nasce com `--session-id` (o
@@ -336,13 +337,24 @@ Claude trabalha no repositório vinculado ao projeto.
   botão "Citar no chat" leva o item para o chat aberto do projeto.
 - **Links**: todo código de item na conversa (`MERC-33`, `MERC-33.1`) vira link que abre
   o item. Itens arquivados abrem também, marcados como arquivados.
-- **Alterações**: o Claude cria e altera itens pelo `giano` (skill e CLI), como já faz
-  fora do Giano. As mudanças seguem a regra normal de revisões: entram na revisão aberta
-  do projeto, se houver, senão cada uma vira a sua. Ao fim de cada resposta que usou o
-  `giano`, o app recarrega a lista de itens.
-- Depois: um servidor MCP do Giano com ferramentas próprias (listar, criar, atualizar,
-  status, adendo, arquivar). Com ele o app sabe exatamente o que mudou, e as mudanças de
-  um chat podem ir para uma revisão "Chat: <título>".
+- **Alterações**: o Claude lê e altera itens pelas ferramentas do Giano, um servidor MCP
+  que só enxerga o projeto do chat: `listar_itens` (filtros por status, tipo, tag, texto
+  e arquivados), `ver_item`, `criar_item`, `editar_item` (só os campos informados),
+  `mudar_status` (vários itens), `criar_adendo`, `arquivar`, `restaurar` e `vincular_pr`
+  (passa para Desenvolvido). Não há excluir. Valores em português (`em-analise`, `alta`,
+  `ajuste`) ou os guardados; códigos `MERC-12`, `MERC-12.1` ou só `12`. Item de outro
+  projeto é recusado.
+- **Uma revisão por resposta**: a primeira alteração de uma resposta abre a revisão
+  "Chat: <título do chat>"; as seguintes entram nela, e o app a fecha quando a resposta
+  termina (ou quando o processo acaba no meio). Se eu já tinha uma revisão aberta no
+  projeto, as alterações entram nela e ela continua aberta. Uma resposta que não mudou
+  nada não deixa revisão.
+- Na conversa, as chamadas aparecem como "Giano · criar item" com o resultado em uma
+  linha ("MERC-12 criado.", "MERC-3 → Aprovado."); o rodapé da resposta diz em que
+  revisão entraram, e a lista de itens recarrega só quando algo mudou.
+- O `giano` (CLI e skill) continua liberado no chat, mas as instruções do chat mandam o
+  Claude usar as ferramentas. Fora do Giano (Claude Code no terminal), registrar o
+  servidor MCP globalmente fica para depois.
 
 **Etapas**
 1. **Feita.** Chat básico: tela, chat novo na pasta do repositório, retomar, streaming,
@@ -368,10 +380,17 @@ Claude trabalha no repositório vinculado ao projeto.
    `<giano-itens>`; na conversa o bloco não aparece, só chips com os códigos (clicar abre o
    item). Dá para enviar só itens, sem texto. A tela de Chat volta ao último chat aberto
    do projeto.
-4. Servidor MCP do Giano e revisão por chat.
+4. **Feita.** Servidor MCP do Giano e revisão por resposta. O servidor é o próprio
+   executável do app com `--mcp --project <id> --chat <id>` (sem janela, usando o
+   giano-core); o chat o passa ao Claude Code com `--mcp-config` (um arquivo
+   `giano-mcp/chat-<id>.json` na pasta temporária) e libera `mcp__giano`. O processo
+   recebe pelo ambiente o banco que o app está usando (`GIANO_DB`, ou
+   `GIANO_TURSO_URL`/`GIANO_TURSO_TOKEN` com Turso; o token nunca vai na linha de
+   comando). Os resultados das ferramentas que alteram itens dizem a revisão
+   (`revisao`, `revisao_do_chat`); o app lê isso da conversa e fecha a revisão do chat.
 
 - CLI: sem comando novo. A migração V7 vai para os dois lados para o CLI não quebrar no
-  banco compartilhado.
+  banco compartilhado. A etapa 4 não muda o banco.
 
 ## Interface (TUI)
 - Barra lateral com os projetos; área principal com a tabela de itens (ordenável e
