@@ -5,7 +5,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::*;
-use giano_core::db::migrations::{V1, V2};
+use giano_core::db::migrations::script;
 use giano_core::db::Database;
 use giano_core::domain::{ItemData, ItemStatus, ItemType, ItemView, Priority};
 use giano_core::params;
@@ -210,7 +210,7 @@ fn existing_v1_database_gets_archived_column_and_addenda() {
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch(&format!(
-            "{V1}{V2}
+            "{}{}
              CREATE TABLE schema_version (version INTEGER NOT NULL);
              INSERT INTO schema_version VALUES (1), (2);
              INSERT INTO projects (id, code, name, created_at) VALUES (1, 'MERC', 'M', '2026-01-01');
@@ -221,7 +221,9 @@ fn existing_v1_database_gets_archived_column_and_addenda() {
              INSERT INTO revisions (project_id, number, created_at, summary, item_id)
                  VALUES (1, 1, '2026-01-01', 'x', 7);
              INSERT INTO item_versions (item_id, rev_start, title, type, priority, difficulty, status)
-                 VALUES (7, 1, 'Antigo', 'improvement', 'low', 1, 'done');"
+                 VALUES (7, 1, 'Antigo', 'improvement', 'low', 1, 'done');",
+            script(1),
+            script(2)
         ))
         .unwrap();
     }

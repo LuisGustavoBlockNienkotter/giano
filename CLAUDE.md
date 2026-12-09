@@ -13,8 +13,9 @@ The full product spec is in `SPEC.md`.
   `services/` + `db/` it uses): Claude's user-level `giano` skill drives it to file items
   automatically. Keep its commands and output stable; extend it when a desktop feature
   needs to be reachable from automation.
-- Both stacks share the database: a schema change still goes to BOTH migration files with
-  the same version number (see the Desktop section), or the CLI breaks on the shared DB.
+- Both stacks share the database AND the migrations: one `.sql` file per migration in
+  `src/giano/migrations/`, read by Python and embedded in the desktop app by
+  `giano-core/build.rs` (see "Schema changes" under Conventions).
 
 ## Commands
 
@@ -44,7 +45,7 @@ src/giano/
     remote.py        RemoteConnection: libsql driver behind the sqlite3 surface (Row with
                      row["col"], :name -> ?N params, errors -> sqlite3.IntegrityError/OperationalError)
     transfer.py      copy all rows into an empty DB (`giano turso enviar`)
-    migrations.py    MIGRATIONS list + schema_version table (append new versions, never edit)
+    migrations.py    runner: reads src/giano/migrations/NNNN_*.sql, schema_version (version, name)
     projects.py items.py notes.py settings.py search.py   repositories (plain functions)
   services/          business rules; the UI and CLI only call these
     __init__.py      Giano facade (projects, items, notes, settings, search, exports)
@@ -91,8 +92,8 @@ desktop/
 
 - Commands (in `desktop/`): `npm run tauri dev`, `npm run tauri build`,
   `cargo test -p giano-core`, `npm run check`.
-- Same rules as the Python core. Schema changes go to BOTH `db/migrations.py` and
-  `desktop/crates/giano-core/src/db/migrations.rs` with the same version number.
+- Same rules as the Python core. There is no SQL in `db/migrations.rs`: `build.rs` embeds
+  the `src/giano/migrations/*.sql` files (`MIGRATIONS`), so a new file needs no Rust change.
 - Rust SQL uses positional `?` / `?N` params (`params![...]`); `Database::transaction`
   takes a closure (nestable); `Database::session` keeps one Turso stream.
 - The UI never formats domain labels itself: `meta` gives the enum labels; Markdown is
@@ -176,6 +177,12 @@ desktop/
   `ValidationError`: the UI shows it like any refused operation.
 - `settings` in the DB are shared by every computer; per-computer values (export_dir with
   Turso) go to `config.json` (`config.load_config/save_config`).
-- Schema changes: add `(N, sql)` to `MIGRATIONS`; add a test. Migrations run with foreign
-  keys off and are checked with `PRAGMA foreign_key_check` before commit, so a script may
-  rebuild a table (V3 rebuilt `items`).
+- Schema changes: `uv run giano migracao nova "descricao"` creates the next
+  `src/giano/migrations/NNNN_descricao.sql` (4-digit version, no gaps, lowercase
+  `[a-z0-9_]` description); write the SQL there and add a test. Never edit or rename a
+  released file. The single folder is the source for Python (`migrations.MIGRATIONS`,
+  `script(n)`) and Rust (`build.rs` -> `MIGRATIONS`, `script(n)`); tests check both see the
+  same list. `schema_version` keeps `version` (compatible with old DBs) plus `name` (the
+  file; added and back-filled the first time an old DB migrates). Migrations run with
+  foreign keys off and are checked with `PRAGMA foreign_key_check` before commit, so a
+  script may rebuild a table (0003 rebuilt `items`). No `down`: the model is append-only.

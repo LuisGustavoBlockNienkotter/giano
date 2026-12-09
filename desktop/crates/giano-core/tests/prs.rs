@@ -86,9 +86,9 @@ fn v8_keeps_versions_tags_and_search() {
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL)").unwrap();
-        for (version, script) in MIGRATIONS.iter().filter(|(v, _)| *v <= 7) {
-            conn.execute_batch(script).unwrap();
-            conn.execute("INSERT INTO schema_version VALUES (?1)", [version]).unwrap();
+        for m in MIGRATIONS.iter().filter(|m| m.version <= 7) {
+            conn.execute_batch(m.sql).unwrap();
+            conn.execute("INSERT INTO schema_version VALUES (?1)", [m.version]).unwrap();
         }
         conn.execute_batch(
             "INSERT INTO projects (id, code, name, created_at) VALUES (1, 'MERC', 'M', '2026-01-01');

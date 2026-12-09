@@ -8,8 +8,10 @@ implementação em fases. Só comece depois da minha aprovação.
 ## Stack
 - Python 3.12+, gerenciado com **uv** (pyproject.toml, entry point `giano`)
 - **Textual** para a TUI
-- **SQLite** via `sqlite3` da biblioteca padrão (sem ORM), com migrações simples
-  controladas por uma tabela `schema_version`
+- **SQLite** via `sqlite3` da biblioteca padrão (sem ORM), com migrações em arquivos `.sql`
+  (`src/giano/migrations/NNNN_descricao.sql`, as mesmas para o app desktop) controladas
+  por uma tabela `schema_version` (versão e nome do arquivo); `giano migracao nova
+  "descricao"` cria o esqueleto da próxima
 - **markdown-it-py** + **Jinja2** + **Pygments** para gerar HTML
 - **Typer** para os comandos de linha de comando
 - **platformdirs** para a localização do banco (padrão: diretório de dados do usuário;

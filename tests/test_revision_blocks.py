@@ -9,7 +9,7 @@ from typer.testing import CliRunner
 
 from giano.cli import app
 from giano.db import Database
-from giano.db.migrations import V1, V2, V3
+from giano.db.migrations import script
 from giano.domain import ItemStatus, Priority, ValidationError
 from tests.conftest import make
 
@@ -215,7 +215,7 @@ def test_cli_open_and_close_revision(g, project, two):
 def test_v3_database_gets_one_change_line_per_revision(tmp_path):
     path = tmp_path / "v3.db"
     conn = sqlite3.connect(path)
-    conn.executescript(V1 + V2 + V3 + """
+    conn.executescript(script(1) + script(2) + script(3) + """
         CREATE TABLE schema_version (version INTEGER NOT NULL);
         INSERT INTO schema_version VALUES (1), (2), (3);
         INSERT INTO projects (id, code, name, created_at) VALUES (1, 'MERC', 'M', '2026-01-01');

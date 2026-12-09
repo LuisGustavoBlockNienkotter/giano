@@ -128,10 +128,10 @@ def test_v8_keeps_versions_tags_and_search(tmp_path):
     path = tmp_path / "v7.db"
     conn = sqlite3.connect(path)
     conn.execute("CREATE TABLE schema_version (version INTEGER NOT NULL)")
-    for version, script in MIGRATIONS:
+    for version, _name, sql in MIGRATIONS:
         if version > 7:
             break
-        conn.executescript(script)
+        conn.executescript(sql)
         conn.execute("INSERT INTO schema_version VALUES (?)", (version,))
     conn.executescript(
         """

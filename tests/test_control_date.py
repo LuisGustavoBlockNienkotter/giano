@@ -9,7 +9,7 @@ from typer.testing import CliRunner
 
 from giano.cli import app
 from giano.db import Database
-from giano.db.migrations import V1, V2, V3, V4
+from giano.db.migrations import script
 from giano.domain import ItemStatus, ValidationError
 from tests.conftest import make
 
@@ -134,7 +134,7 @@ def test_cli_item_controle_and_ver(g, project, three):
 def test_v4_database_gets_empty_control_dates(tmp_path):
     path = tmp_path / "v4.db"
     conn = sqlite3.connect(path)
-    conn.executescript(V1 + V2 + V3 + V4 + """
+    conn.executescript(script(1) + script(2) + script(3) + script(4) + """
         CREATE TABLE schema_version (version INTEGER NOT NULL);
         INSERT INTO schema_version VALUES (1), (2), (3), (4);
         INSERT INTO projects (id, code, name, created_at) VALUES (1, 'MERC', 'M', '2026-01-01');
