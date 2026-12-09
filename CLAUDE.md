@@ -79,6 +79,8 @@ desktop/
                        pulldown-cmark + syntect for Markdown, minijinja for export.html.j2).
                        Desktop-only: services/repo.rs (project repository + "Atualizar e
                        verificar"), git.rs, claude_cli.rs (`claude -p`, read-only tools),
+                       claude_session.rs (chat: `claude` in stream-json mode, permission
+                       requests, reading the session .jsonl), services/chats.rs,
                        process.rs (PATH lookup, no console window, cancel/timeout)
     tests/             port of the pytest service tests (`cargo test -p giano-core`)
   src-tauri/           Tauri app: commands.rs = thin async commands over giano-core
@@ -100,6 +102,22 @@ desktop/
   is a `repo_checks` row (V6). A check NEVER changes items: `run_repo_check` reads the plan,
   runs pull + Claude WITHOUT holding the database, then stores the result; status changes
   from the check dialog go into one revision ("Pull abc..def") opened/closed by the dialog.
+- Chat of a project (desktop only, SPEC "Chat do Claude por projeto"): `project_chats` (V7)
+  stores only the link (session id, computer, cwd); the conversation is Claude Code's own
+  session file, read by `claude_session::load_transcript`. The Tauri side keeps one
+  `Session` (Claude Code process) per open chat in `AppState.chats`, emits `chat` /
+  `chat_exit` events and kills them on exit. Linking existing sessions:
+  `claude_session::list_sessions/find_session` read only the head and tail of each `.jsonl`
+  (no DB held), `ChatService::choices/link` add the DB side. Cited items: `chat_send` takes
+  item ids, `ChatService::cited` gives their Markdown, `claude_session::with_cited` appends
+  a `<giano-itens>` block and `split_cited` turns it back into chips (`ChatEntry::User.cited`). The stream-json protocol lives only in
+  `claude_session.rs`. Claude changes items through the Giano MCP server (`mcp.rs`: the
+  desktop exe with `--mcp --project <id> --chat <id>`, `src-tauri/src/lib.rs::run_mcp`;
+  scoped to the chat's project; passed with `--mcp-config` plus the app's DB in the env,
+  `commands.rs::giano_tools`). Its first change of an answer opens "Chat: <title>" (or uses
+  the user's open revision); results carry `revisao`/`revisao_do_chat`, the `Parser` turns
+  them into `ChatEvent::Result.chat_revision` / `Exit.chat_revision`, and the app closes it
+  with `ChatService::close_chat_revision`. The `giano` CLI stays allowed too.
 
 ## Revision model (core invariant)
 
@@ -133,6 +151,9 @@ desktop/
   (an addendum of an addendum attaches to the original). Deleting an item that has addenda
   is refused. Item selections (HTML export, `--itens 1,3-5,33.1`) use keys, see
   `domain.parse_item_keys` and `exports.selection_keys`.
+- Pull requests (`item_prs`, V8) are not versioned either (like `control_date`): linking
+  is no revision, but `ItemService.link_pr` moves the items still before "Desenvolvido"
+  (`developed`: done, waiting in a PR, NOT closed) to it in one batch. CLI `giano item pr`.
 - Notes are not versioned. `item_fts` (rowid = version id) is written by the repository;
   `note_fts` is maintained by triggers. Search joins `rev_end IS NULL`.
 

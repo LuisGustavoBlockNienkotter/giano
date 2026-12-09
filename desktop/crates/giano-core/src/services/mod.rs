@@ -3,6 +3,7 @@
 //! [`Giano`] bundles the services over one database; the UI only talks to it, never to SQL:
 //! `g.items().create(...)`, `g.notes().save(...)`, `g.exports().export_html(...)`.
 
+pub mod chats;
 pub mod demo;
 pub mod exports;
 pub mod formatting;
@@ -40,11 +41,13 @@ pub struct Giano {
     pub(crate) clock: Clock,
     /// The `ItemService::batch` in progress, if any (changes go into one revision).
     pub(crate) batch: Mutex<Option<items::BatchState>>,
+    /// Where the database is (None when built from a `Database`, e.g. in tests).
+    target: Option<DbTarget>,
 }
 
 impl Giano {
     pub fn new(db: Database, clock: Clock) -> Self {
-        Giano { db, clock, batch: Mutex::new(None) }
+        Giano { db, clock, batch: Mutex::new(None), target: None }
     }
 
     /// Open a database (`target`) or the configured one (`GIANO_DB`, Turso, the local
@@ -55,7 +58,12 @@ impl Giano {
             None => resolve_db_target()?,
         };
         let db = Database::open(&target.location, target.auth_token.as_deref())?;
-        Ok(Giano::new(db, clock))
+        Ok(Giano { target: Some(target), ..Giano::new(db, clock) })
+    }
+
+    /// Where the database is (to open the same one in another process: the MCP server).
+    pub fn target(&self) -> Option<&DbTarget> {
+        self.target.as_ref()
     }
 
     pub(crate) fn now(&self) -> NaiveDateTime {
@@ -85,6 +93,10 @@ impl Giano {
 
     pub fn repo(&self) -> repo::RepoService<'_> {
         repo::RepoService { g: self }
+    }
+
+    pub fn chats(&self) -> chats::ChatService<'_> {
+        chats::ChatService { g: self }
     }
 
     pub fn items(&self) -> items::ItemService<'_> {

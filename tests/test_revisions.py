@@ -177,6 +177,16 @@ def test_migrations_are_idempotent(tmp_path):
     db.close()
 
 
+def test_project_chats_table(g, project):
+    """V7: chats of the desktop app, shared by the CLI's database (the CLI does not use them)."""
+    g.db.execute(
+        "INSERT INTO project_chats (project_id, session_id, title, computer, cwd, created_at, "
+        "last_activity_at) VALUES (?, 's1', 'Chat', 'PC', 'C:/dev/x', '2026-01-01', '2026-01-01')",
+        (project.id,),
+    )
+    assert g.db.query_one("SELECT title FROM project_chats")["title"] == "Chat"
+
+
 def test_set_status_many_one_revision_for_the_block(g, project):
     a = g.items.create(project.id, make("A"))
     b = g.items.create(project.id, make("B", status=ItemStatus.IN_PROGRESS))

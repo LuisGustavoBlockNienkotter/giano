@@ -27,6 +27,7 @@ from giano.domain import (
     ValidationError,
     parse_choice,
     parse_item_keys,
+    pr_label,
 )
 from giano.services import Giano
 from giano.services import clipboard
@@ -410,7 +411,10 @@ def turso_enviar(
 
 TIPO_HELP = "Tipo: melhoria, discussao ou ajuste."
 PRIORIDADE_HELP = "Prioridade: critica, alta, media ou baixa."
-STATUS_HELP = "Status: aberto, em-analise, aprovado, em-desenvolvimento, concluido ou descartado."
+STATUS_HELP = (
+    "Status: aberto, em-analise, aprovado, em-desenvolvimento, desenvolvido (feito, em PR), "
+    "concluido ou descartado."
+)
 CORPO_HELP = "Corpo em Markdown; use '-' para ler da entrada padrão (stdin)."
 
 
@@ -517,6 +521,8 @@ def item_ver(
     if v.control_date:
         dates += f" · Data de controle: {format_date(v.control_date)}"
     console.print(dates, markup=False, highlight=False)
+    for p in g.items.prs(v.item_id):
+        console.print(f"PR: {p.label} · {p.url}", markup=False, highlight=False)
 
 
 @item_app.command("controle")
@@ -727,6 +733,67 @@ def revisao_ver(
                   markup=False, highlight=False, soft_wrap=True)
     for c in r.changes:
         console.print(f"  • {c.summary}", markup=False, highlight=False, soft_wrap=True)
+
+
+@item_app.command("pr")
+def item_pr(
+    ctx: typer.Context,
+    codigos: Annotated[
+        str, typer.Argument(help="Item(ns) do PR, ex.: MERC-12 ou MERC-12,MERC-14.1.")
+    ],
+    url: Annotated[
+        Optional[str], typer.Argument(help="Endereço do pull request. Sem ele, lista os PRs.")
+    ] = None,
+    remover: Annotated[
+        bool, typer.Option("--remover", help="Desvincula o PR (o status não muda).")
+    ] = False,
+    manter_status: Annotated[
+        bool, typer.Option("--manter-status", help="Só vincula, sem passar para Desenvolvido.")
+    ] = False,
+) -> None:
+    """Vincula um pull request a item(ns). Os que ainda não estavam feitos (aberto, em
+    análise, aprovado, em desenvolvimento) passam para Desenvolvido, numa revisão só."""
+    g = _giano(ctx)
+    try:
+        views = [_item(g, c.strip()) for c in codigos.split(",") if c.strip()]
+        if not views:
+            raise ValidationError("Informe o item, ex.: MERC-12.")
+        if url is None:
+            if remover:
+                raise ValidationError("Informe o endereço do PR a desvincular.")
+            for v in views:
+                prs = g.items.prs(v.item_id)
+                if not prs:
+                    console.print(f"{v.code}: nenhum PR vinculado.", markup=False, highlight=False)
+                for p in prs:
+                    console.print(f"{v.code}: {p.label} · {p.url} · vinculado em "
+                                  f"{format_date(p.created_at)}", markup=False, highlight=False)
+            return
+        if remover:
+            for v in views:
+                g.items.unlink_pr(v.item_id, url)
+                console.print(f"{v.code}: PR desvinculado (o status não muda).",
+                              markup=False, highlight=False)
+            return
+        result = g.items.link_pr([v.item_id for v in views], url, set_developed=not manter_status)
+    except ValidationError as exc:
+        _fail(str(exc))
+        return
+    label = pr_label(result.url)
+    if result.linked:
+        codes = ", ".join(v.code for v in result.linked)
+        console.print(f"PR {label} vinculado a {codes}.", markup=False, highlight=False)
+    if result.already:
+        codes = ", ".join(v.code for v in result.already)
+        console.print(f"Já estava vinculado: {codes}.", markup=False, highlight=False)
+    changed = {v.item_id for v in result.changed}
+    for v in result.changed:
+        console.print(f"{v.code}: status → {v.data.status.label} (Rev. {v.rev_start}).",
+                      markup=False, highlight=False)
+    for v in result.linked:
+        if v.item_id not in changed:
+            console.print(f"{v.code}: status mantido ({v.data.status.label}).",
+                          markup=False, highlight=False)
 
 
 @item_app.command("arquivar")

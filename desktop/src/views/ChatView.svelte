@@ -1,0 +1,767 @@
+<script lang="ts">
+  // Chats of the project with Claude Code (SPEC "Chat do Claude por projeto"): the list of
+  // chats and the conversation. A chat runs in the project's repository; the answers arrive
+  // as `chat` events of the Claude Code process the Rust side keeps open while the chat is
+  // shown (released when another chat is opened or the screen is left).
+  import { onMount, tick, untrack } from "svelte";
+  import { listen } from "@tauri-apps/api/event";
+  import {
+    ArrowUp,
+    Square,
+    Plus,
+    LoaderCircle,
+    Wrench,
+    ChevronRight,
+    CircleAlert,
+    FolderGit2,
+    Pencil,
+    Unlink,
+    MessagesSquare,
+    Monitor,
+    Check,
+    X,
+    ListPlus,
+    AtSign,
+  } from "@lucide/svelte";
+  import LinkChatsDialog from "./LinkChatsDialog.svelte";
+  import { api, errorMessage, isConflict } from "../lib/api";
+  import { store } from "../lib/state.svelte";
+  import { formatDate, relativeTime } from "../lib/format";
+  import Markdown from "../lib/components/Markdown.svelte";
+  import Menu from "../lib/components/Menu.svelte";
+  import { editItem } from "../lib/actions";
+  import Badges from "../lib/components/Badges.svelte";
+  import type { ChatEntry, ChatEvent, ChatMode, ItemView, PermissionRequest, ProjectChat, RepoInfo } from "../lib/types";
+
+  /** Shown entries: the conversation plus what this screen adds (turn info, errors). */
+  type Shown = ChatEntry | { kind: "turn"; text: string } | { kind: "error"; text: string };
+
+  const MODES: { value: ChatMode; label: string; hint: string }[] = [
+    { value: "default", label: "Perguntar", hint: "Pede permissão antes de editar ou rodar comandos" },
+    { value: "acceptEdits", label: "Aceitar edições", hint: "Edita arquivos sem perguntar; comandos ainda perguntam" },
+    { value: "plan", label: "Planejar", hint: "Só lê e propõe um plano para você aprovar" },
+  ];
+
+  let chats = $state<ProjectChat[]>([]);
+  /** null = a new chat (nothing sent yet). */
+  let currentId = $state<number | null>(null);
+  let entries = $state<Shown[]>([]);
+  let streaming = $state("");
+  let pending = $state<PermissionRequest[]>([]);
+  let loading = $state(false);
+  let draft = $state("");
+  let sending = $state(false);
+  let repo = $state<RepoInfo | null>(null);
+  let open = $state<Record<string, boolean>>({});
+  let renaming = $state<string | null>(null);
+  let linking = $state(false);
+  /** Items cited in the message being written (chips); their content goes along. */
+  let cited = $state<ItemView[]>([]);
+  /** The `@...` being typed (autocomplete of items). */
+  let mention = $state<{ start: number; query: string } | null>(null);
+  let mentionIndex = $state(0);
+
+  let scroller: HTMLDivElement | undefined = $state();
+  let textarea: HTMLTextAreaElement | undefined = $state();
+
+  /** Events of a chat being created arrive before its id is known: kept, then replayed. */
+  let creating = false;
+  let early: { chat_id: number; event: ChatEvent }[] = [];
+
+  let projectId = $derived(store.projectId);
+  let current = $derived(chats.find((c) => c.id === currentId) ?? null);
+  let busy = $derived(currentId != null && !!store.chatBusy[currentId]);
+  let modeKey = $derived(currentId == null ? "new" : String(currentId));
+  let mode = $derived<ChatMode>(store.chatModes[modeKey] ?? "default");
+  let canWrite = $derived(current ? current.local : !!repo?.path && repo.path_exists && !!repo.claude);
+
+  onMount(() => {
+    const unlisten = [
+      listen<{ chat_id: number; event: ChatEvent }>("chat", (e) => {
+        if (e.payload.chat_id === currentId) apply(e.payload.event);
+        else if (creating) early.push(e.payload);
+      }),
+      listen<{ chat_id: number; code: number | null; error: string | null }>("chat_exit", (e) => {
+        if (e.payload.chat_id !== currentId) return;
+        streaming = "";
+        pending = [];
+        if (e.payload.error) entries.push({ kind: "error", text: `O Claude Code foi encerrado com erro:\n${e.payload.error}` });
+      }),
+    ];
+    const off = store.onRefresh(() => loadChats());
+    return () => {
+      off();
+      unlisten.forEach((u) => u.then((f) => f()));
+      if (currentId != null) api.chatRelease(currentId);
+    };
+  });
+
+  // Another project: its chats (the chat open here is released).
+  $effect(() => {
+    const id = projectId;
+    untrack(() => {
+      if (currentId != null) api.chatRelease(currentId);
+      currentId = null;
+      entries = [];
+      pending = [];
+      streaming = "";
+      chats = [];
+      repo = null;
+      cited = [];
+      mention = null;
+      if (id == null) return;
+      loadChats(true);
+      api.repoInfo(id).then((r) => (repo = id === store.projectId ? r : repo)).catch(() => (repo = null));
+    });
+  });
+
+  async function loadChats(openFirst = false) {
+    const id = projectId;
+    if (id == null) return;
+    try {
+      const list = await api.listChats(id);
+      if (id !== store.projectId) return;
+      chats = list;
+      if (openFirst) {
+        const last = store.lastChat[id];
+        if (last === null) return focusComposer(); // a new chat was being written
+        const first = list.find((c) => c.id === last && c.local) ?? list.find((c) => c.local);
+        if (first) await openChat(first.id);
+        else focusComposer();
+      }
+    } catch (e) {
+      store.toast(errorMessage(e), "error");
+    }
+  }
+
+  async function linked(added: ProjectChat[]) {
+    linking = false;
+    await loadChats();
+    if (added.length) await openChat(added[0].id);
+  }
+
+  async function openChat(id: number | null) {
+    if (id === currentId && id != null) return;
+    if (projectId != null) store.lastChat = { ...store.lastChat, [projectId]: id };
+    if (currentId != null) api.chatRelease(currentId);
+    currentId = id;
+    entries = [];
+    pending = [];
+    streaming = "";
+    open = {};
+    renaming = null;
+    if (id == null) return focusComposer();
+    await reload(id);
+  }
+
+  async function reload(id: number) {
+    loading = true;
+    try {
+      const h = await api.chatHistory(id);
+      if (id !== currentId) return;
+      entries = h.entries;
+      pending = h.pending;
+      store.chatBusy = { ...store.chatBusy, [id]: h.busy };
+      const i = chats.findIndex((c) => c.id === id);
+      if (i >= 0) chats[i] = h.chat;
+      await scrollToEnd(true);
+      focusComposer();
+    } catch (e) {
+      store.toast(errorMessage(e), "error");
+    } finally {
+      loading = false;
+    }
+  }
+
+  function apply(ev: ChatEvent) {
+    switch (ev.type) {
+      case "delta":
+        streaming += ev.text;
+        break;
+      case "entry":
+        if (ev.entry.kind === "text") streaming = "";
+        entries.push(ev.entry);
+        break;
+      case "tool_result": {
+        const t = [...entries].reverse().find((x) => x.kind === "tool" && x.id === ev.id);
+        if (t && t.kind === "tool") {
+          t.result = ev.result;
+          t.is_error = ev.is_error;
+        }
+        break;
+      }
+      case "permission":
+        pending.push(ev.request);
+        break;
+      case "mode":
+        setModeLocal(ev.mode);
+        break;
+      case "result":
+        streaming = "";
+        pending = [];
+        if (ev.message && ev.message === "Resposta interrompida.") entries.push({ kind: "note", text: ev.message });
+        else if (ev.is_error) entries.push({ kind: "error", text: ev.message || "O Claude Code devolveu um erro." });
+        else entries.push({ kind: "turn", text: turnInfo(ev) });
+        break;
+    }
+    scrollToEnd();
+  }
+
+  /** Tools of the Giano MCP server (`mcp__giano__criar_item`). */
+  const GIANO = "mcp__giano__";
+
+  /** What a Giano tool did ("MERC-12 criado."), from its JSON result. */
+  function gianoMessage(e: Extract<ChatEntry, { kind: "tool" }>): string | null {
+    if (!e.result) return null;
+    try {
+      const r = JSON.parse(e.result);
+      return r.mensagem ?? r.erro ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function turnInfo(ev: Extract<ChatEvent, { type: "result" }>): string {
+    const parts: string[] = [];
+    if (ev.chat_revision != null) parts.push(`alterações na Rev. ${ev.chat_revision}`);
+    if (ev.duration_ms) parts.push(`${Math.max(1, Math.round(ev.duration_ms / 1000))} s`);
+    if (ev.output_tokens) parts.push(`${ev.output_tokens.toLocaleString("pt-BR")} tokens de saída`);
+    if (ev.cost_usd != null) parts.push(`US$ ${ev.cost_usd.toFixed(ev.cost_usd < 0.1 ? 3 : 2).replace(".", ",")}`);
+    if (ev.used_giano) parts.push("lista recarregada");
+    return parts.join(" · ");
+  }
+
+  async function send() {
+    const text = draft.trim();
+    const items = cited;
+    if ((!text && !items.length) || busy || sending || projectId == null) return;
+    const pid = projectId;
+    const id = currentId;
+    sending = true;
+    entries.push({ kind: "user", text, cited: items.map((v) => v.code) });
+    draft = "";
+    cited = [];
+    mention = null;
+    if (id != null) store.chatBusy = { ...store.chatBusy, [id]: true };
+    if (id == null) {
+      creating = true;
+      early = [];
+    }
+    await scrollToEnd(true);
+    try {
+      const chat = await api.chatSend(pid, id, text, items.map((v) => v.item_id), mode);
+      if (id == null) {
+        store.chatModes = { ...store.chatModes, [String(chat.id)]: mode };
+        store.chatBusy = { ...store.chatBusy, [chat.id]: true };
+        currentId = chat.id;
+        store.lastChat = { ...store.lastChat, [pid]: chat.id };
+        for (const e of early.filter((x) => x.chat_id === chat.id)) apply(e.event);
+      }
+      await loadChats();
+    } catch (e) {
+      if (id != null) store.chatBusy = { ...store.chatBusy, [id]: false };
+      entries.pop();
+      draft = text;
+      cited = items;
+      store.toast(errorMessage(e), "error");
+      if (isConflict(e) && id != null) await reload(id);
+    } finally {
+      creating = false;
+      early = [];
+      sending = false;
+    }
+  }
+
+  async function stop() {
+    if (currentId == null) return;
+    try {
+      await api.chatInterrupt(currentId);
+    } catch (e) {
+      store.toast(errorMessage(e), "error");
+    }
+  }
+
+  async function answer(p: PermissionRequest, decision: "allow" | "always" | "deny") {
+    if (currentId == null) return;
+    try {
+      const newMode = await api.chatPermission(currentId, p.request_id, decision);
+      pending = pending.filter((x) => x.request_id !== p.request_id);
+      if (newMode) setModeLocal(newMode);
+    } catch (e) {
+      pending = pending.filter((x) => x.request_id !== p.request_id);
+      store.toast(errorMessage(e), "error");
+    }
+  }
+
+  function setModeLocal(m: ChatMode) {
+    store.chatModes = { ...store.chatModes, [modeKey]: m };
+  }
+
+  async function chooseMode(value: string) {
+    const m = value as ChatMode;
+    setModeLocal(m);
+    if (currentId != null) {
+      try {
+        await api.chatSetMode(currentId, m);
+      } catch (e) {
+        store.toast(errorMessage(e), "error");
+      }
+    }
+  }
+
+  async function saveTitle() {
+    if (renaming == null || !current) return;
+    const title = renaming;
+    renaming = null;
+    if (title.trim() === current.title) return;
+    try {
+      const chat = await api.renameChat(current.id, title);
+      const i = chats.findIndex((c) => c.id === chat.id);
+      if (i >= 0) chats[i] = chat;
+    } catch (e) {
+      store.toast(errorMessage(e), "error");
+    }
+  }
+
+  async function unlink() {
+    if (!current) return;
+    const ok = await store.confirm(
+      `Tirar o chat "${current.title}" do projeto? A conversa continua no Claude Code (dá para retomá-la por lá).`,
+      { title: "Desvincular chat", confirmLabel: "Desvincular" },
+    );
+    if (!ok) return;
+    try {
+      await api.unlinkChat(current.id);
+      currentId = null;
+      entries = [];
+      pending = [];
+      await loadChats();
+    } catch (e) {
+      store.toast(errorMessage(e), "error");
+    }
+  }
+
+  function openItem(code: string) {
+    const item = store.pv?.items.find((i) => i.code === code);
+    if (item) editItem(item);
+    else store.toast(`${code} não está na lista (excluído ou de outro projeto).`, "info");
+  }
+
+  // -- items cited with @ ------------------------------------------------------
+
+  /** Lowercase without accents, for matching titles. */
+  const fold = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+  /** Items offered for the `@` being typed: by number (`@33`, `@33.1`), code or title. */
+  let mentionItems = $derived.by(() => {
+    if (!mention) return [];
+    const all = (store.pv?.items ?? []).filter((v) => !cited.some((c) => c.item_id === v.item_id));
+    const q = fold(mention.query.trim());
+    const key = (v: ItemView) => (v.addendum ? `${v.number}.${v.addendum}` : `${v.number}`);
+    const rank = (v: ItemView): number => {
+      if (!q) return 3;
+      const code = fold(v.code);
+      if (key(v) === q || code === q) return 0;
+      if (key(v).startsWith(q) || code.startsWith(q)) return 1;
+      if (fold(v.data.title).includes(q)) return 2;
+      return -1;
+    };
+    return all
+      .map((v) => ({ v, r: rank(v) }))
+      .filter((x) => x.r >= 0)
+      .sort((a, b) => a.r - b.r || Number(a.v.data.archived) - Number(b.v.data.archived) || b.v.number - a.v.number || a.v.addendum - b.v.addendum)
+      .slice(0, 8)
+      .map((x) => x.v);
+  });
+
+  /** Is the caret right after an `@...`? */
+  function updateMention() {
+    if (!textarea || !canWrite) return (mention = null);
+    const caret = textarea.selectionStart ?? draft.length;
+    const m = /(^|\s)@([^\s@]*)$/.exec(draft.slice(0, caret));
+    const next = m ? { start: caret - m[2].length - 1, query: m[2] } : null;
+    if (next?.start !== mention?.start || next?.query !== mention?.query) mentionIndex = 0;
+    mention = next;
+  }
+
+  /** The `@...` becomes the item's code and the item a chip. */
+  function pick(v: ItemView) {
+    if (!mention || !textarea) return;
+    const caret = textarea.selectionStart ?? draft.length;
+    const before = draft.slice(0, mention.start);
+    const after = draft.slice(caret);
+    const insert = `${v.code}${after.startsWith(" ") ? "" : " "}`;
+    draft = before + insert + after;
+    cite([v]);
+    mention = null;
+    const pos = before.length + insert.length;
+    tick().then(() => {
+      textarea?.focus();
+      textarea?.setSelectionRange(pos, pos);
+    });
+  }
+
+  function cite(items: ItemView[]) {
+    cited = [...cited, ...items.filter((v) => !cited.some((c) => c.item_id === v.item_id))];
+  }
+
+  // "Citar no chat" (item detail / selection): the items come as chips.
+  $effect(() => {
+    const ids = store.chatCite;
+    const items = store.pv?.items;
+    if (!ids.length || !items || store.pv?.project.id !== projectId) return;
+    untrack(() => {
+      cite(ids.map((id) => items.find((v) => v.item_id === id)).filter((v): v is ItemView => !!v));
+      store.chatCite = [];
+      focusComposer();
+    });
+  });
+
+  function keydown(e: KeyboardEvent) {
+    if (mention && mentionItems.length) {
+      const n = mentionItems.length;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        mentionIndex = (mentionIndex + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+        return;
+      }
+      if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        pick(mentionItems[Math.min(mentionIndex, n - 1)]);
+        return;
+      }
+    }
+    if (mention && e.key === "Escape") {
+      e.preventDefault();
+      mention = null;
+      return;
+    }
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      send();
+    } else if (e.key === "Escape" && busy) {
+      e.preventDefault();
+      stop();
+    }
+  }
+
+  function autosize() {
+    if (!textarea) return;
+    textarea.style.height = "auto";
+    textarea.style.height = `${Math.min(textarea.scrollHeight, 240)}px`;
+    textarea.style.overflowY = textarea.scrollHeight > 240 ? "auto" : "hidden";
+  }
+
+  $effect(() => {
+    void draft;
+    tick().then(autosize);
+  });
+
+  function focusComposer() {
+    tick().then(() => textarea?.focus());
+  }
+
+  async function scrollToEnd(force = false) {
+    if (!scroller) return;
+    const near = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160;
+    await tick();
+    if ((force || near) && scroller) scroller.scrollTop = scroller.scrollHeight;
+  }
+
+  /** The tool entry is still running (no result while the chat answers). */
+  const running = (e: Shown) => e.kind === "tool" && e.result == null && busy;
+</script>
+
+<div class="flex h-full min-h-0">
+  <!-- Chats of the project -->
+  <aside class="flex w-64 shrink-0 flex-col border-r border-zinc-200/80 dark:border-zinc-800">
+    <div class="flex items-center gap-2 px-3 pt-4 pb-2">
+      <MessagesSquare size={16} class="text-zinc-400" />
+      <h1 class="font-display flex-1 text-[15px] font-semibold">Chat {store.project ? `de ${store.project.code}` : ""}</h1>
+      <button class="btn-icon h-7 w-7" title="Adicionar chats que já existem" onclick={() => (linking = true)}><ListPlus size={15} /></button>
+      <button class="btn-icon h-7 w-7" title="Novo chat" onclick={() => openChat(null)}><Plus size={15} /></button>
+    </div>
+    <div class="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+      <button
+        class="mb-1 flex h-8 w-full items-center gap-2 rounded-md px-2 text-[13px] {currentId == null
+          ? 'bg-white font-medium shadow-xs ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:ring-zinc-700'
+          : 'text-zinc-500 hover:bg-zinc-200/60 dark:hover:bg-zinc-800/70'}"
+        onclick={() => openChat(null)}
+      >
+        <Plus size={14} /> Novo chat
+      </button>
+      {#each chats as c (c.id)}
+        <button
+          class="flex w-full flex-col items-start rounded-md px-2 py-1.5 text-left {c.id === currentId
+            ? 'bg-white shadow-xs ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:ring-zinc-700'
+            : 'hover:bg-zinc-200/60 dark:hover:bg-zinc-800/70'} {c.local ? '' : 'opacity-60'}"
+          onclick={() => openChat(c.id)}
+          title={c.local ? c.cwd : `Chat do computador ${c.computer}: a conversa só existe lá.`}
+        >
+          <span class="flex w-full items-center gap-1.5">
+            <span class="min-w-0 flex-1 truncate text-[13px] {c.id === currentId ? 'font-medium' : ''}">{c.title}</span>
+            {#if store.chatBusy[c.id]}<LoaderCircle size={12} class="shrink-0 animate-spin text-accent-500" />{/if}
+          </span>
+          <span class="flex items-center gap-1 text-[11px] text-zinc-400">
+            {relativeTime(c.last_activity_at)}
+            {#if !c.local}<Monitor size={11} class="ml-1" /> {c.computer}{/if}
+          </span>
+        </button>
+      {:else}
+        <p class="px-2 py-2 text-xs text-zinc-400">
+          Nenhum chat ainda.
+          <button class="text-accent-600 hover:underline dark:text-accent-400" onclick={() => (linking = true)}>Adicionar um que já existe</button>
+        </p>
+      {/each}
+    </div>
+  </aside>
+
+  <!-- Conversation -->
+  <section class="flex min-w-0 flex-1 flex-col">
+    <header class="flex h-12 shrink-0 items-center gap-2 border-b border-zinc-200/80 px-4 dark:border-zinc-800">
+      {#if current}
+        {#if renaming != null}
+          <!-- svelte-ignore a11y_autofocus -->
+          <input
+            class="input h-7 max-w-md flex-1"
+            bind:value={renaming}
+            autofocus
+            onkeydown={(e) => {
+              if (e.key === "Enter") saveTitle();
+              if (e.key === "Escape") renaming = null;
+            }}
+            onblur={saveTitle}
+          />
+        {:else}
+          <h2 class="min-w-0 truncate text-[14px] font-semibold" title={current.title}>{current.title}</h2>
+          <button class="btn-icon h-7 w-7 shrink-0" title="Renomear" onclick={() => (renaming = current?.title ?? "")}><Pencil size={13} /></button>
+        {/if}
+        <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-400" title={current.cwd}>{current.cwd}</span>
+        <button class="btn-icon h-7 w-7 shrink-0" title="Desvincular do projeto" onclick={unlink}><Unlink size={13} /></button>
+      {:else}
+        <h2 class="text-[14px] font-semibold">Novo chat</h2>
+        <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-400">{repo?.path ?? ""}</span>
+      {/if}
+      <Menu
+        items={MODES.map((m) => ({ value: m.value, label: m.label, hint: m.hint, current: m.value === mode }))}
+        onselect={chooseMode}
+        align="right"
+        class="btn-ghost h-7 px-2 text-[12px]"
+        title="Modo de permissão"
+        disabled={current != null && !current.local}
+      >
+        {#snippet trigger()}{MODES.find((m) => m.value === mode)?.label}{/snippet}
+      </Menu>
+    </header>
+
+    <div class="min-h-0 flex-1 overflow-y-auto" bind:this={scroller}>
+      <div class="mx-auto max-w-3xl space-y-3 px-6 py-5">
+        {#if current && !current.local}
+          <div class="card flex items-start gap-2 p-4 text-[13px] text-zinc-600 dark:text-zinc-300">
+            <Monitor size={16} class="mt-0.5 shrink-0 text-zinc-400" />
+            <span>Este chat é do computador <b>{current.computer}</b> ({current.cwd}). A conversa fica no Claude Code de lá: abra-o naquele computador.</span>
+          </div>
+        {:else if currentId == null && entries.length === 0}
+          <div class="py-10 text-center">
+            <MessagesSquare size={28} class="mx-auto text-zinc-300 dark:text-zinc-600" />
+            {#if !repo}
+              <p class="mt-3 text-sm text-zinc-400">Carregando…</p>
+            {:else if !repo.path || !repo.path_exists}
+              <p class="mt-3 text-[13px] text-zinc-500">
+                O chat roda na pasta do repositório do projeto, e ele não está vinculado {repo.path ? "(a pasta não existe mais)" : ""} neste computador.
+              </p>
+              <div class="mt-4 flex justify-center gap-2">
+                <button class="btn-primary" onclick={() => (store.view = "repo")}><FolderGit2 size={14} /> Vincular o repositório</button>
+                <button class="btn-secondary" onclick={() => (linking = true)}><ListPlus size={14} /> Adicionar chat existente</button>
+              </div>
+            {:else if !repo.claude}
+              <p class="mx-auto mt-3 max-w-md text-[13px] text-amber-700 dark:text-amber-400">
+                O Claude Code não foi encontrado neste computador. Instale-o, faça login rodando <code>claude</code> uma vez no terminal,
+                ou informe o caminho em <button class="underline" onclick={() => (store.view = "settings")}>Configurações</button>.
+              </p>
+            {:else}
+              <p class="mt-3 text-[13px] text-zinc-500">Um chat novo com o Claude Code na pasta do repositório.</p>
+              <p class="mt-1 text-[12px] text-zinc-400">
+                Ele já sabe que é do projeto {store.project?.code} e usa as ferramentas do Giano para criar e mudar itens: as alterações de cada resposta entram numa revisão só.
+              </p>
+            {/if}
+          </div>
+        {/if}
+
+        {#if loading}
+          <p class="text-center text-sm text-zinc-400">Carregando a conversa…</p>
+        {/if}
+
+        {#each entries as e, i (i)}
+          {#if e.kind === "user"}
+            <div class="flex flex-col items-end gap-1 pt-2">
+              {#if e.text}
+                <div class="max-w-[85%] rounded-2xl rounded-br-md bg-accent-50 px-3.5 py-2 text-[13.5px] whitespace-pre-wrap text-zinc-900 select-text dark:bg-accent-500/15 dark:text-zinc-100">{e.text}</div>
+              {/if}
+              {#if e.cited?.length}
+                <div class="flex max-w-[85%] flex-wrap justify-end gap-1">
+                  {#each e.cited as code (code)}
+                    {@const v = store.pv?.items.find((x) => x.code === code)}
+                    <button
+                      class="chip gap-1 bg-white text-zinc-600 ring-1 ring-zinc-200 ring-inset hover:text-accent-600 dark:bg-zinc-900 dark:text-zinc-300 dark:ring-zinc-700"
+                      title="Item citado (o conteúdo foi junto com a mensagem)"
+                      onclick={() => openItem(code)}
+                    >
+                      <AtSign size={11} /> <span class="code">{code}</span>{#if v}<span class="max-w-48 truncate">{v.data.title}</span>{/if}
+                    </button>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          {:else if e.kind === "text"}
+            <div class="select-text">
+              <Markdown source={e.text} onitem={openItem} />
+            </div>
+          {:else if e.kind === "tool"}
+            {@const key = `${i}:${e.id}`}
+            <div class="rounded-lg border border-zinc-200/80 dark:border-zinc-800">
+              <button class="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12.5px]" onclick={() => (open[key] = !open[key])}>
+                <ChevronRight size={13} class="shrink-0 text-zinc-400 transition-transform {open[key] ? 'rotate-90' : ''}" />
+                <Wrench size={13} class="shrink-0 text-zinc-400" />
+                {#if e.name.startsWith(GIANO)}
+                  <span class="shrink-0 font-medium text-accent-700 dark:text-accent-300">Giano · {e.name.slice(GIANO.length).replace(/_/g, " ")}</span>
+                  <span class="min-w-0 flex-1 truncate text-[12px] text-zinc-600 dark:text-zinc-300">{gianoMessage(e) ?? e.summary}</span>
+                {:else}
+                  <span class="shrink-0 font-medium">{e.name}</span>
+                  <span class="min-w-0 flex-1 truncate font-mono text-[11.5px] text-zinc-500">{e.summary}</span>
+                {/if}
+                {#if running(e)}
+                  <LoaderCircle size={13} class="shrink-0 animate-spin text-zinc-400" />
+                {:else if e.is_error}
+                  <X size={13} class="shrink-0 text-red-500" />
+                {:else if e.result != null}
+                  <Check size={13} class="shrink-0 text-emerald-500" />
+                {/if}
+              </button>
+              {#if open[key]}
+                <div class="space-y-2 border-t border-zinc-100 px-3 py-2 dark:border-zinc-800">
+                  <pre class="max-h-64 overflow-auto rounded bg-zinc-50 p-2 font-mono text-[11.5px] whitespace-pre-wrap select-text dark:bg-zinc-900">{e.input}</pre>
+                  {#if e.result != null}
+                    <pre class="max-h-80 overflow-auto rounded p-2 font-mono text-[11.5px] whitespace-pre-wrap select-text {e.is_error
+                        ? 'bg-red-50 text-red-800 dark:bg-red-500/10 dark:text-red-300'
+                        : 'bg-zinc-50 dark:bg-zinc-900'}">{e.result || "(sem saída)"}</pre>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {:else if e.kind === "note"}
+            <p class="text-center text-[12px] text-zinc-400 italic">{e.text}</p>
+          {:else if e.kind === "turn"}
+            {#if e.text}<p class="text-right text-[11px] text-zinc-400">{e.text}</p>{/if}
+          {:else if e.kind === "error"}
+            <div class="flex items-start gap-2 rounded-lg bg-red-50 px-3 py-2 text-[12.5px] whitespace-pre-wrap text-red-800 select-text dark:bg-red-500/10 dark:text-red-300">
+              <CircleAlert size={14} class="mt-0.5 shrink-0" />
+              <span class="min-w-0">{e.text}</span>
+            </div>
+          {/if}
+        {/each}
+
+        {#if streaming}
+          <div class="text-[13.5px] leading-relaxed whitespace-pre-wrap text-zinc-800 dark:text-zinc-200">{streaming}</div>
+        {/if}
+
+        {#if busy && !streaming && pending.length === 0}
+          <p class="flex items-center gap-2 text-[12.5px] text-zinc-400"><LoaderCircle size={13} class="animate-spin" /> Claude está trabalhando…</p>
+        {/if}
+
+        {#each pending as p (p.request_id)}
+          <div class="card border-amber-300 p-3.5 dark:border-amber-500/40">
+            {#if p.plan != null}
+              <p class="mb-2 text-[13px] font-semibold">O Claude terminou o plano. Aprovar e começar?</p>
+              <div class="max-h-96 overflow-y-auto rounded-lg bg-zinc-50 px-3 py-2 dark:bg-zinc-900">
+                <Markdown source={p.plan} onitem={openItem} />
+              </div>
+              <div class="mt-3 flex gap-2">
+                <button class="btn-primary" onclick={() => answer(p, "allow")}>Aprovar o plano</button>
+                <button class="btn-secondary" onclick={() => answer(p, "deny")}>Continuar planejando</button>
+              </div>
+            {:else}
+              <p class="text-[13px]">O Claude quer usar <b>{p.tool}</b>{p.description && p.description !== p.summary ? `: ${p.description}` : ""}</p>
+              {#if p.summary}
+                <pre class="mt-1.5 max-h-40 overflow-auto rounded bg-zinc-50 p-2 font-mono text-[12px] whitespace-pre-wrap select-text dark:bg-zinc-900">{p.summary}</pre>
+              {/if}
+              <details class="mt-1.5 text-[12px] text-zinc-500">
+                <summary class="cursor-pointer select-none">Detalhes</summary>
+                <pre class="mt-1 max-h-64 overflow-auto rounded bg-zinc-50 p-2 font-mono text-[11.5px] whitespace-pre-wrap select-text dark:bg-zinc-900">{p.input}</pre>
+              </details>
+              <div class="mt-3 flex flex-wrap gap-2">
+                <button class="btn-primary" onclick={() => answer(p, "allow")}>Permitir</button>
+                {#if p.can_always}
+                  <button class="btn-secondary" onclick={() => answer(p, "always")} title="Segue a sugestão do Claude Code (uma regra ou um modo) até o fim deste chat">Sempre neste chat</button>
+                {/if}
+                <button class="btn-secondary" onclick={() => answer(p, "deny")}>Negar</button>
+              </div>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    </div>
+
+    <!-- Composer -->
+    <div class="shrink-0 border-t border-zinc-200/80 px-4 py-3 dark:border-zinc-800">
+      {#if cited.length}
+        <div class="mx-auto mb-2 flex max-w-3xl flex-wrap gap-1">
+          {#each cited as v (v.item_id)}
+            <span class="chip gap-1 bg-accent-50 pr-1 text-accent-800 dark:bg-accent-500/15 dark:text-accent-200" title="O conteúdo atual do item vai junto com a mensagem">
+              <AtSign size={11} /> <span class="code">{v.code}</span>
+              <span class="max-w-56 truncate">{v.data.title}</span>
+              <button class="rounded p-0.5 hover:bg-accent-100 dark:hover:bg-accent-500/25" title="Tirar" onclick={() => (cited = cited.filter((c) => c.item_id !== v.item_id))}><X size={11} /></button>
+            </span>
+          {/each}
+        </div>
+      {/if}
+      <div class="relative mx-auto flex max-w-3xl items-end gap-2">
+        {#if mention && mentionItems.length}
+          <div class="card absolute right-11 bottom-full left-0 z-20 mb-1 overflow-hidden py-1 shadow-lg ring-1 ring-black/5" role="listbox">
+            {#each mentionItems as v, i (v.item_id)}
+              <button
+                class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] {i === mentionIndex ? 'bg-accent-50 dark:bg-accent-500/15' : ''}"
+                role="option"
+                aria-selected={i === mentionIndex}
+                onmousedown={(e) => e.preventDefault()}
+                onmouseenter={() => (mentionIndex = i)}
+                onclick={() => pick(v)}
+              >
+                <span class="code w-20 shrink-0">{v.code}</span>
+                <span class="min-w-0 flex-1 truncate">{v.data.title}</span>
+                {#if v.data.archived}<span class="text-[11px] text-zinc-400">arquivado</span>{/if}
+                <Badges status={v.data.status} />
+              </button>
+            {/each}
+          </div>
+        {/if}
+        <textarea
+          bind:this={textarea}
+          bind:value={draft}
+          rows="1"
+          class="input min-h-9 flex-1 resize-none"
+          placeholder={canWrite ? "Escreva para o Claude… (@ cita um item · Enter envia · Shift+Enter quebra a linha)" : "Este chat não pode ser continuado aqui."}
+          disabled={!canWrite}
+          onkeydown={keydown}
+          oninput={updateMention}
+          onclick={updateMention}
+          onblur={() => (mention = null)}
+        ></textarea>
+        {#if busy}
+          <button class="btn-secondary h-9" onclick={stop} title="Parar a resposta (Esc)"><Square size={13} /> Parar</button>
+        {:else}
+          <button class="btn-primary h-9 w-9 justify-center px-0" onclick={send} disabled={!canWrite || (!draft.trim() && !cited.length) || sending} title="Enviar (Enter)">
+            {#if sending}<LoaderCircle size={15} class="animate-spin" />{:else}<ArrowUp size={16} />{/if}
+          </button>
+        {/if}
+      </div>
+      {#if current}
+        <p class="mx-auto mt-1 max-w-3xl text-[11px] text-zinc-400">Criado em {formatDate(current.created_at)} · sessão {current.session_id.slice(0, 8)}</p>
+      {/if}
+    </div>
+  </section>
+</div>
+
+{#if linking && projectId != null}
+  <LinkChatsDialog {projectId} repoPath={repo?.path ?? null} onclose={() => (linking = false)} onlinked={linked} />
+{/if}

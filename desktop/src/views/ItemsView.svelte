@@ -35,18 +35,20 @@
     ListChecks,
     Archive,
     FolderOpen,
+    GitPullRequest,
+    MessageSquareQuote,
   } from "@lucide/svelte";
   import { store } from "../lib/state.svelte";
   import { api } from "../lib/api";
   import { parseRanges, CLOSED, plural, shortDate, formatDate } from "../lib/format";
-  import { newItem, editItem, newAddendum, deleteItem, toggleArchive, setStatus } from "../lib/actions";
+  import { newItem, editItem, newAddendum, deleteItem, toggleArchive, setStatus, citeInChat } from "../lib/actions";
   import Badges, { PRIORITY_DOT, STATUS_DOT } from "../lib/components/Badges.svelte";
   import Menu from "../lib/components/Menu.svelte";
   import ItemDetail from "./ItemDetail.svelte";
   import type { StatusValue } from "../lib/types";
 
   const PRIORITY_RANK = { critical: 0, high: 1, medium: 2, low: 3 } as const;
-  const STATUS_RANK = { open: 0, analysis: 1, approved: 2, in_progress: 3, done: 4, discarded: 5 } as const;
+  const STATUS_RANK = { open: 0, analysis: 1, approved: 2, in_progress: 3, developed: 4, done: 5, discarded: 6 } as const;
 
   let marked = new SvelteSet<number>();
   let anchorId: number | null = null;
@@ -432,6 +434,9 @@
                 <FileCode2 size={13} /> Gerar HTML <span class="kbd">Shift X</span>
               </button>
             {/if}
+            <button class="btn-ghost h-7 px-2" onclick={() => citeInChat(markedItems)} title="Levar os itens para o chat do projeto">
+              <MessageSquareQuote size={13} /> Citar no chat
+            </button>
             <button class="btn-ghost h-7 px-2" onclick={() => marked.clear()}>Limpar <span class="kbd">Esc</span></button>
           </div>
         {/if}
@@ -514,7 +519,14 @@
                   >
                     {#if v.control_date}{shortDate(v.control_date)}{:else}<span class="text-zinc-300 dark:text-zinc-700">—</span>{/if}
                   </td>
-                  <td class="border-b border-zinc-100 px-2 py-2 dark:border-zinc-900"><Badges status={v.data.status} /></td>
+                  <td class="border-b border-zinc-100 px-2 py-2 dark:border-zinc-900">
+                    <span class="flex items-center gap-1">
+                      <Badges status={v.data.status} />
+                      {#if store.pv?.prs[v.item_id]?.length}
+                        <span title={store.pv.prs[v.item_id].map((p) => p.label).join(", ")}><GitPullRequest size={12} class="text-cyan-600 dark:text-cyan-400" /></span>
+                      {/if}
+                    </span>
+                  </td>
                 </tr>
               {:else}
                 <tr>

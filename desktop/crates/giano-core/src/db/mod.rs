@@ -8,10 +8,12 @@
 //!
 //! Parameters are positional (`?`, or `?N` to reuse one); both drivers accept them.
 
+pub mod chats;
 pub mod items;
 pub mod migrations;
 pub mod notes;
 pub mod projects;
+pub mod prs;
 pub mod remote;
 pub mod repo_checks;
 pub mod search;

@@ -11,11 +11,15 @@
     Eye,
     CalendarPlus,
     CalendarCheck,
+    GitPullRequest,
+    X,
+    MessageSquareQuote,
   } from "@lucide/svelte";
   import Markdown from "../lib/components/Markdown.svelte";
   import Badges from "../lib/components/Badges.svelte";
   import { store } from "../lib/state.svelte";
-  import { editItem, newAddendum, toggleArchive, deleteItem, copyItemMarkdown, readOnlyReason, setControlDate } from "../lib/actions";
+  import { editItem, newAddendum, toggleArchive, deleteItem, copyItemMarkdown, readOnlyReason, setControlDate, linkPr, unlinkPr, citeInChat } from "../lib/actions";
+  import { api, errorMessage } from "../lib/api";
   import { formatDate, todayIso } from "../lib/format";
   import type { ItemView } from "../lib/types";
 
@@ -29,6 +33,30 @@
   // The control date is not versioned: it can be changed at any revision, only an archived
   // project is read-only.
   let controlEditable = $derived(!!store.pv?.project.active);
+
+  let prs = $derived(store.pv?.prs[item.item_id] ?? []);
+  let prUrl = $state("");
+  let prBusy = $state(false);
+  // Linking may change the status (a versioned change): same rule as editing the item.
+  let prs_editable = $derived(editable);
+
+  async function addPr(e: SubmitEvent) {
+    e.preventDefault();
+    if (!prUrl.trim() || prBusy) return;
+    prBusy = true;
+    if (await linkPr([item], prUrl.trim())) prUrl = "";
+    prBusy = false;
+  }
+
+  async function removePr(url: string, label: string) {
+    const ok = await store.confirm(`Desvincular o PR ${label} de ${item.code}?
+
+O status do item não muda.`, {
+      title: "Desvincular PR",
+      confirmLabel: "Desvincular",
+    });
+    if (ok) await unlinkPr(item, url);
+  }
 
   function go(v: ItemView) {
     store.showArchive = v.data.archived;
@@ -104,6 +132,9 @@
       <button class="btn-ghost h-7 px-2.5" onclick={() => copyItemMarkdown(item)} title="Copiar como Markdown">
         <Copy size={13} /> Copiar
       </button>
+      <button class="btn-ghost h-7 px-2.5" onclick={() => citeInChat([item])} title="Levar o item para o chat do projeto (o conteúdo vai junto com a mensagem)">
+        <MessageSquareQuote size={13} /> Citar no chat
+      </button>
       {#if listEditable}
         <button class="btn-ghost h-7 px-2.5 hover:text-red-600" onclick={() => deleteItem(item)} title="Excluir (Del)">
           <Trash2 size={13} />
@@ -140,6 +171,42 @@
             {#if a.data.archived}<span class="text-[11px] text-zinc-400">arquivado</span>{/if}
           </button>
         {/each}
+      </div>
+    {/if}
+
+    {#if prs.length || prs_editable}
+      <div class="mb-5 rounded-lg border border-zinc-200 px-3.5 py-2.5 dark:border-zinc-800">
+        <div class="mb-1 flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">
+          <GitPullRequest size={12} /> Pull requests
+        </div>
+        {#each prs as p (p.id)}
+          <div class="group flex items-center gap-2 py-0.5 text-[13px]">
+            <button class="code min-w-0 truncate text-left text-accent-600 hover:underline dark:text-accent-400" title={p.url} onclick={() => api.openUrl(p.url).catch((e) => store.toast(errorMessage(e), "error"))}>
+              {p.label}
+            </button>
+            <span class="text-[11px] text-zinc-400">vinculado em {formatDate(p.created_at)}</span>
+            <span class="flex-1"></span>
+            {#if controlEditable}
+              <button class="btn-ghost h-6 px-1 opacity-0 group-hover:opacity-100 hover:text-red-600" title="Desvincular" onclick={() => removePr(p.url, p.label)}>
+                <X size={13} />
+              </button>
+            {/if}
+          </div>
+        {/each}
+        {#if prs_editable}
+          <form class="mt-1.5 flex gap-1.5" onsubmit={addPr}>
+            <input
+              class="input h-7 min-w-0 flex-1 text-[12.5px]"
+              placeholder="https://github.com/.../pull/12"
+              bind:value={prUrl}
+              disabled={prBusy}
+            />
+            <button class="btn-secondary h-7 px-2.5" type="submit" disabled={prBusy || !prUrl.trim()}>Vincular</button>
+          </form>
+          {#if !prs.length}
+            <p class="mt-1 text-[11.5px] text-zinc-400">Ao vincular um PR, o item passa para Desenvolvido (se ainda não estava feito).</p>
+          {/if}
+        {/if}
       </div>
     {/if}
 

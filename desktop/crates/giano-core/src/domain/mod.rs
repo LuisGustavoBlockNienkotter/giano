@@ -6,11 +6,13 @@
 //! One file per entity; everything is re-exported here, so callers keep using
 //! `crate::domain::X`.
 
+mod chat;
 mod choice;
 mod field;
 mod field_change;
 mod item_change;
 mod item_data;
+mod item_pr;
 mod item_key;
 mod item_status;
 mod item_type;
@@ -25,11 +27,13 @@ mod revision;
 mod revision_diff;
 mod text;
 
+pub use chat::ProjectChat;
 pub use choice::{parse_choice, Choice};
 pub use field::{display_value, Field, FieldValue};
 pub use field_change::{compare_items, FieldChange};
 pub use item_change::ItemChange;
 pub use item_data::{ItemData, DIFFICULTY_MAX, DIFFICULTY_MIN};
+pub use item_pr::{normalize_pr_url, pr_label, ItemPr};
 pub use item_key::{format_item_key, item_code, parse_item_keys, ItemKey};
 pub use item_status::ItemStatus;
 pub use item_type::ItemType;

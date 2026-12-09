@@ -26,6 +26,12 @@ export function relativeDay(isoDate: string): string {
   return formatDate(isoDate);
 }
 
+/** Date and time for lists: "hoje 13:06", "ontem 09:10", "04/12/2026 08:32". */
+export function relativeTime(iso: string): string {
+  const day = relativeDay(iso);
+  return day === "hoje" || day === "ontem" ? `${day} ${iso.slice(11, 16)}` : day;
+}
+
 export function todayIso(): string {
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");

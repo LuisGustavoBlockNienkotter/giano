@@ -169,6 +169,16 @@ pub fn config_value(key: &str) -> Result<Option<String>> {
     Ok(load_config()?.get(key).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
 }
 
+/// Name of this computer (chats of the project are stored with it: their sessions only
+/// exist where they ran). `GIANO_COMPUTER` overrides it (tests).
+pub fn computer_name() -> String {
+    ["GIANO_COMPUTER", "COMPUTERNAME", "HOSTNAME"]
+        .iter()
+        .find_map(|v| non_empty_env(v))
+        .map(|n| n.trim().to_string())
+        .unwrap_or_else(|| "este computador".to_string())
+}
+
 // ---------------------------------------------------------------------------
 // Database location
 // ---------------------------------------------------------------------------

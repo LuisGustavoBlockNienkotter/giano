@@ -45,9 +45,11 @@ from datetime import date, datetime
 from giano.db import Database
 from giano.db import items as repo
 from giano.db import projects as projects_repo
+from giano.db import prs as prs_repo
 from giano.domain import (
     ItemChange,
     ItemData,
+    ItemPr,
     ItemStatus,
     ItemView,
     Priority,
@@ -56,6 +58,13 @@ from giano.domain import (
     RevisionDiff,
     ValidationError,
     compare_items,
+    normalize_pr_url,
+    pr_label,
+)
+
+# Statuses that linking a pull request moves to "Desenvolvido" (it was not done before).
+BEFORE_DEVELOPED = frozenset(
+    {ItemStatus.OPEN, ItemStatus.ANALYSIS, ItemStatus.APPROVED, ItemStatus.IN_PROGRESS}
 )
 
 
@@ -83,6 +92,17 @@ def _summary(text: str, lines: list[str]) -> str:
     if text:
         return text
     return lines[0] if len(lines) == 1 else f"{len(lines)} itens alterados"
+
+
+@dataclass
+class PrLinkResult:
+    """What ``link_pr`` did: items linked now, items that already had the PR, and the new
+    views of the items whose status changed to "Desenvolvido"."""
+
+    url: str
+    linked: list[ItemView] = field(default_factory=list)
+    already: list[ItemView] = field(default_factory=list)
+    changed: list[ItemView] = field(default_factory=list)
 
 
 class ItemService:
@@ -393,6 +413,55 @@ class ItemService:
                 if not self._project(project_id).active:
                     raise ValidationError("Projeto arquivado: somente leitura.")
             repo.set_control_date(self.db, list(item_ids), day)
+
+    # -- pull requests (not versioned) --------------------------------------
+
+    def prs(self, item_id: int) -> list[ItemPr]:
+        return prs_repo.for_item(self.db, item_id)
+
+    def prs_by_item(self, project_id: int) -> dict[int, list[ItemPr]]:
+        """The PRs of every item of a project, by item id (one query)."""
+        return prs_repo.for_project(self.db, project_id)
+
+    def link_pr(
+        self, item_ids: list[int], url: str, set_developed: bool = True
+    ) -> PrLinkResult:
+        """Link a pull request to these items. The ones still before "Desenvolvido" (open,
+        in analysis, approved, in progress) move to it, all in ONE revision (or into the
+        open one); done/discarded items keep their status. The link itself is not
+        versioned. All or nothing."""
+        url = normalize_pr_url(url)
+        ids = list(dict.fromkeys(item_ids))
+        if not ids:
+            raise ValidationError("Informe ao menos um item.")
+        result = PrLinkResult(url)
+        with self.batch(f"PR {pr_label(url)}"):
+            for item_id in ids:
+                current = self._require(item_id)
+                if not self._project(current.project_id).active:
+                    raise ValidationError("Projeto arquivado: somente leitura.")
+                if current.data.archived:
+                    raise ValidationError(
+                        f"{current.code} está arquivado: restaure-o antes de vincular um PR."
+                    )
+                if any(p.url == url for p in prs_repo.for_item(self.db, item_id)):
+                    result.already.append(current)
+                    continue
+                prs_repo.insert(self.db, item_id, url, self._now())
+                result.linked.append(current)
+                if set_developed and current.data.status in BEFORE_DEVELOPED:
+                    new = self.update(item_id, replace(current.data, status=ItemStatus.DEVELOPED))
+                    if new is not None:
+                        result.changed.append(new)
+        return result
+
+    def unlink_pr(self, item_id: int, url: str) -> None:
+        """Remove a pull request from an item (the status does not change)."""
+        current = self._require(item_id)
+        if not self._project(current.project_id).active:
+            raise ValidationError("Projeto arquivado: somente leitura.")
+        if prs_repo.delete(self.db, item_id, normalize_pr_url(url, validate=False)) == 0:
+            raise ValidationError(f"Esse PR não está vinculado a {current.code}.")
 
     def set_status(self, item_id: int, status: ItemStatus) -> ItemView | None:
         current = self._require(item_id)

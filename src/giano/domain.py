@@ -60,6 +60,8 @@ class ItemStatus(StrEnum):
     ANALYSIS = "analysis"
     APPROVED = "approved"
     IN_PROGRESS = "in_progress"
+    # Done and waiting in a pull request: it may still come back with adjustments.
+    DEVELOPED = "developed"
     DONE = "done"
     DISCARDED = "discarded"
 
@@ -70,6 +72,7 @@ class ItemStatus(StrEnum):
             ItemStatus.ANALYSIS: "Em análise",
             ItemStatus.APPROVED: "Aprovado",
             ItemStatus.IN_PROGRESS: "Em desenvolvimento",
+            ItemStatus.DEVELOPED: "Desenvolvido",
             ItemStatus.DONE: "Concluído",
             ItemStatus.DISCARDED: "Descartado",
         }[self]
@@ -343,6 +346,47 @@ class ItemView:
     def parent_code(self) -> str | None:
         """Code of the original item of an addendum (``MERC-33`` for ``MERC-33.1``)."""
         return f"{self.project_code}-{self.number}" if self.addendum else None
+
+
+# A pull/merge request page: GitHub (/pull/12), GitLab (/-/merge_requests/12), Bitbucket
+# (/pull-requests/12), Azure DevOps (/pullrequest/12). Group 0 = the canonical URL.
+_PR_RE = re.compile(
+    r"^https?://[^/\s]+/(.+?)/(?:-/)?(?:pull|pulls|merge_requests|pull-requests|pullrequest)/(\d+)",
+    re.IGNORECASE,
+)
+
+
+def normalize_pr_url(url: str, validate: bool = True) -> str:
+    """The URL of a pull request as it is stored: a known PR page is cut after its number
+    (``.../pull/12/files`` → ``.../pull/12``); any other http(s) URL is kept."""
+    url = url.strip().rstrip("/")
+    m = _PR_RE.match(url)
+    if m:
+        return m.group(0)
+    if validate and not re.match(r"^https?://\S+$", url, re.IGNORECASE):
+        raise ValidationError("Informe o endereço do PR (https://...).")
+    return url
+
+
+def pr_label(url: str) -> str:
+    """``owner/repo#12`` for a known PR page; the URL otherwise."""
+    m = _PR_RE.match(url.strip())
+    return f"{m.group(1).replace('/_git/', '/')}#{m.group(2)}" if m else url.strip()
+
+
+@dataclass(frozen=True)
+class ItemPr:
+    """A pull request linked to an item. Not versioned (like the control date): the same
+    at every revision. Linking one moves the item to "Desenvolvido" (a versioned change)."""
+
+    id: int
+    item_id: int
+    url: str
+    created_at: str
+
+    @property
+    def label(self) -> str:
+        return pr_label(self.url)
 
 
 @dataclass(frozen=True)

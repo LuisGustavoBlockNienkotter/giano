@@ -136,6 +136,49 @@ export async function setControlDate(item: ItemView, day: string | null): Promis
   }
 }
 
+/** Link a pull request to items. The ones not done yet move to "Desenvolvido" (one revision),
+ * so the list is reloaded. */
+export async function linkPr(items: ItemView[], url: string): Promise<boolean> {
+  if (!items.length || items.some((v) => refuse(v))) return false;
+  try {
+    const r = await api.linkPr(items.map((v) => v.item_id), url);
+    const parts: string[] = [];
+    if (r.linked.length) parts.push(`PR ${r.label} vinculado a ${r.linked.map((v) => v.code).join(", ")}`);
+    if (r.changed.length) parts.push(`${r.changed.map((v) => v.code).join(", ")} → Desenvolvido`);
+    if (r.already.length && !r.linked.length) parts.push(`Esse PR já estava vinculado`);
+    store.toast(parts.join(" · ") + ".");
+    await reload(items.length === 1 ? items[0].item_id : store.selectedItemId);
+    return true;
+  } catch (e) {
+    store.toast(errorMessage(e), "error");
+    return false;
+  }
+}
+
+/** Remove a pull request from an item (the status does not change; no revision). */
+export async function unlinkPr(item: ItemView, url: string): Promise<void> {
+  if (!store.pv?.project.active) {
+    store.toast("Projeto arquivado: somente leitura.", "info");
+    return;
+  }
+  try {
+    await api.unlinkPr(item.item_id, url);
+    if (store.pv) {
+      const left = (store.pv.prs[item.item_id] ?? []).filter((p) => p.url !== url);
+      store.pv.prs = { ...store.pv.prs, [item.item_id]: left };
+    }
+  } catch (e) {
+    store.toast(errorMessage(e), "error");
+  }
+}
+
+/** Take items to the project's chat (the chat last open there), as cited items. */
+export function citeInChat(items: ItemView[]) {
+  if (!items.length) return;
+  store.chatCite = items.map((v) => v.item_id);
+  store.view = "chat";
+}
+
 export async function copyItemMarkdown(item: ItemView) {
   try {
     const md = await api.itemMarkdown(item.item_id, store.pv?.rev === store.pv?.latest_rev ? null : (store.pv?.rev ?? null));
