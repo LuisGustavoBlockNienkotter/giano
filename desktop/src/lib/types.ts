@@ -328,7 +328,7 @@ export interface SessionChoice {
 }
 
 /** Permission modes of Claude Code offered in the chat. */
-export type ChatMode = "default" | "acceptEdits" | "plan";
+export type ChatMode = "auto" | "default" | "acceptEdits" | "plan";
 
 /** One line of the conversation; consecutive text/tool entries are one answer. */
 export type ChatEntry =

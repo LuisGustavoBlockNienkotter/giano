@@ -38,8 +38,11 @@ const SUMMARY_CHARS: usize = 160;
 /// Entries shown of a long transcript (the most recent ones).
 const MAX_ENTRIES: usize = 800;
 
-/// Permission modes offered (Claude Code names): Perguntar, Aceitar edições, Planejar.
-pub const MODES: [&str; 3] = ["default", "acceptEdits", "plan"];
+/// Permission modes offered (Claude Code names): Auto, Perguntar, Aceitar edições, Planejar.
+/// `auto` = Claude Code's auto mode (a classifier decides each action, no prompt).
+pub const MODES: [&str; 4] = ["auto", "default", "acceptEdits", "plan"];
+/// The mode of a new chat, of an unknown mode and after a plan is approved.
+pub const DEFAULT_MODE: &str = "auto";
 
 /// The Giano tools (MCP server `giano`) and `giano item ...` / `giano itens` run without
 /// asking (the chat manages the list).
@@ -858,7 +861,7 @@ pub struct Session {
 }
 
 pub fn valid_mode(mode: &str) -> &str {
-    MODES.iter().copied().find(|m| *m == mode).unwrap_or("default")
+    MODES.iter().copied().find(|m| *m == mode).unwrap_or(DEFAULT_MODE)
 }
 
 impl Session {
@@ -1066,8 +1069,8 @@ fn permission_response(p: &Pending, decision: Decision) -> (Json, Option<String>
         Decision::Allow | Decision::Always => {
             let mut updates: Vec<Json> = if decision == Decision::Always { p.suggestions.clone() } else { vec![] };
             if p.tool == "ExitPlanMode" {
-                // Approving the plan leaves plan mode (to ask before each change).
-                updates = vec![json!({ "type": "setMode", "mode": "default", "destination": "session" })];
+                // Approving the plan leaves plan mode (back to the default mode, Auto).
+                updates = vec![json!({ "type": "setMode", "mode": DEFAULT_MODE, "destination": "session" })];
             }
             let mode = updates.iter().rev().find(|u| u["type"] == "setMode").map(|u| str_of(u, "mode"));
             let mut body = json!({ "behavior": "allow", "updatedInput": p.input });
@@ -1162,8 +1165,8 @@ mod tests {
         assert_eq!(p.request.plan.as_deref(), Some("## Plano"));
         assert!(!p.request.can_always);
         let (body, mode) = permission_response(p, Decision::Allow);
-        assert_eq!(body["updatedPermissions"][0]["mode"], "default");
-        assert_eq!(mode.as_deref(), Some("default"));
+        assert_eq!(body["updatedPermissions"][0]["mode"], "auto");
+        assert_eq!(mode.as_deref(), Some("auto"));
     }
 
     #[test]
@@ -1205,7 +1208,12 @@ mod tests {
         assert!(!runs_giano("Read", "giano"));
         assert_eq!(relative(r"C:\DEV\proj\src\x.rs", &cwd()), "src/x.rs");
         assert_eq!(relative(r"D:\other\x.rs", &cwd()), "D:/other/x.rs");
-        assert_eq!(valid_mode("bypassPermissions"), "default");
+        assert_eq!(valid_mode("bypassPermissions"), "auto");
+        assert_eq!(valid_mode("dontAsk"), "auto");
+        assert_eq!(valid_mode(""), "auto");
+        for m in MODES {
+            assert_eq!(valid_mode(m), m);
+        }
     }
 
     #[test]
