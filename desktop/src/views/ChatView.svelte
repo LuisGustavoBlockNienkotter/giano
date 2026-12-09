@@ -536,12 +536,34 @@
     tick().then(() => textarea?.focus());
   }
 
+  /** The conversation is at (or near) its end: content that grows keeps it there. Updated
+   *  only by scrolling, so it says where the reader was BEFORE the content changed. */
+  let atEnd = true;
+  const isNearEnd = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+
+  function onScroll() {
+    if (scroller) atEnd = isNearEnd(scroller);
+  }
+
   async function scrollToEnd(force = false) {
     if (!scroller) return;
-    const near = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160;
+    if (force) atEnd = true;
     await tick();
-    if ((force || near) && scroller) scroller.scrollTop = scroller.scrollHeight;
+    if (atEnd && scroller) scroller.scrollTop = scroller.scrollHeight;
   }
+
+  // Content that changes height after it is shown (Markdown rendered later, code blocks,
+  // images) keeps the conversation at its end, unless the reader scrolled up: opening a
+  // chat shows the last message even when the transcript finishes rendering afterwards.
+  let content: HTMLDivElement | undefined = $state();
+  $effect(() => {
+    if (!content) return;
+    const observer = new ResizeObserver(() => {
+      if (atEnd && scroller) scroller.scrollTop = scroller.scrollHeight;
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  });
 
   /** The tool entry is still running (no result while the chat answers, or a background
    *  task without its end notice). */
@@ -630,8 +652,8 @@
       </Menu>
     </header>
 
-    <div class="min-h-0 flex-1 overflow-y-auto" bind:this={scroller}>
-      <div class="mx-auto max-w-3xl space-y-3 px-6 py-5">
+    <div class="min-h-0 flex-1 overflow-y-auto" bind:this={scroller} onscroll={onScroll}>
+      <div class="mx-auto max-w-3xl space-y-3 px-6 py-5" bind:this={content}>
         {#if current && !current.local}
           <div class="card flex items-start gap-2 p-4 text-[13px] text-zinc-600 dark:text-zinc-300">
             <Monitor size={16} class="mt-0.5 shrink-0 text-zinc-400" />
