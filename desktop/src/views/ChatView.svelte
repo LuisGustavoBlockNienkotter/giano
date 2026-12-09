@@ -254,6 +254,7 @@
     const e = entries[index];
     if (e?.kind === "tool") open[`${index}:${e.id}`] = true;
     flash = index;
+    atEnd = false; // the reader is going to that call: content that grows must not pull back
     await tick();
     scroller?.querySelector(`[data-entry="${index}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
     setTimeout(() => {
@@ -536,12 +537,44 @@
     tick().then(() => textarea?.focus());
   }
 
+  /** The conversation is kept at its end: content that grows keeps it there. Only the
+   *  reader leaves it (wheel, keys, scrollbar, touch): a scroll event can arrive after the
+   *  content grew again (Markdown rendered one by one), and must not unpin it by itself. */
+  let atEnd = true;
+  let userScrollAt = 0;
+  const isNearEnd = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+
+  function onUserScroll() {
+    userScrollAt = Date.now();
+  }
+
+  function onScroll() {
+    if (!scroller) return;
+    if (isNearEnd(scroller)) atEnd = true;
+    else if (Date.now() - userScrollAt < 1000) atEnd = false;
+  }
+
   async function scrollToEnd(force = false) {
     if (!scroller) return;
-    const near = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160;
+    if (force) atEnd = true;
     await tick();
-    if ((force || near) && scroller) scroller.scrollTop = scroller.scrollHeight;
+    if (atEnd && scroller) scroller.scrollTop = scroller.scrollHeight;
   }
+
+  // Content that changes height after it is shown (Markdown rendered later, code blocks,
+  // images) keeps the conversation at its end, unless the reader scrolled up: opening a
+  // chat shows the last message even when the transcript finishes rendering afterwards.
+  let content: HTMLDivElement | undefined = $state();
+  $effect(() => {
+    if (!content) return;
+    const observer = new ResizeObserver(() => {
+      if (atEnd && scroller) scroller.scrollTop = scroller.scrollHeight;
+    });
+    observer.observe(content);
+    // The composer growing makes the visible area shorter.
+    if (scroller) observer.observe(scroller);
+    return () => observer.disconnect();
+  });
 
   /** The tool entry is still running (no result while the chat answers, or a background
    *  task without its end notice). */
@@ -630,8 +663,17 @@
       </Menu>
     </header>
 
-    <div class="min-h-0 flex-1 overflow-y-auto" bind:this={scroller}>
-      <div class="mx-auto max-w-3xl space-y-3 px-6 py-5">
+    <!-- svelte-ignore a11y_no_static_element_interactions (only notes that the reader scrolled) -->
+    <div
+      class="min-h-0 flex-1 overflow-y-auto"
+      bind:this={scroller}
+      onscroll={onScroll}
+      onwheel={onUserScroll}
+      onkeydown={onUserScroll}
+      onpointerdown={onUserScroll}
+      ontouchmove={onUserScroll}
+    >
+      <div class="mx-auto max-w-3xl space-y-3 px-6 py-5" bind:this={content}>
         {#if current && !current.local}
           <div class="card flex items-start gap-2 p-4 text-[13px] text-zinc-600 dark:text-zinc-300">
             <Monitor size={16} class="mt-0.5 shrink-0 text-zinc-400" />
