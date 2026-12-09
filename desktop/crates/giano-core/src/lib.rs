@@ -11,6 +11,7 @@ pub mod db;
 pub mod domain;
 pub mod error;
 pub mod git;
+pub mod github;
 pub mod mcp;
 pub mod process;
 pub mod self_update;

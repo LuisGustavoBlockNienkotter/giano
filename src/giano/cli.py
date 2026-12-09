@@ -20,6 +20,7 @@ from giano import config as cfg
 from giano.config import DbTarget, normalize_turso_url, resolve_db_target
 from giano.domain import (
     ItemData,
+    ItemPr,
     ItemStatus,
     ItemType,
     ItemView,
@@ -28,6 +29,7 @@ from giano.domain import (
     parse_choice,
     parse_item_keys,
     pr_label,
+    pr_summary,
 )
 from giano.services import Giano
 from giano.services import clipboard
@@ -437,12 +439,23 @@ def _item(g: Giano, code: str) -> ItemView:
     return view
 
 
-def _item_line(v: ItemView) -> str:
+def _item_line(v: ItemView, prs: list[ItemPr] | None = None) -> str:
     d = v.data
     tags = ", ".join(d.tags) or "—"
     of = f" · adendo de {v.parent_code}" if v.is_addendum else ""
+    summary = pr_summary(prs or [])
+    pr = f" · {summary.label}" if summary else ""
     return (f"{v.code} · {d.title} · {d.type.label} · {d.priority.label} · "
-            f"dif. {d.difficulty}/5 · {d.status.label} · tags: {tags}{of}")
+            f"dif. {d.difficulty}/5 · {d.status.label} · tags: {tags}{of}{pr}")
+
+
+def _pr_state(p: ItemPr) -> str:
+    """`` · Mergeado em 03/12/2026`` (the status last read from GitHub), or nothing."""
+    if p.state is None:
+        return ""
+    if p.merged_at:
+        return f" · {p.state.label} em {format_date(p.merged_at)}"
+    return f" · {p.state.label}"
 
 
 @app.command()
@@ -459,13 +472,15 @@ def itens(
     try:
         p = g.projects.require(projeto)
         views = g.items.list_items(p.id, rev, archived=arquivados)
+        prs = g.items.prs_by_item(p.id)
     except ValidationError as exc:
         _fail(str(exc))
         return
     if not views:
         console.print("Nenhum item arquivado." if arquivados else "Nenhum item.")
     for v in views:
-        console.print(_item_line(v), markup=False, highlight=False, soft_wrap=True)
+        console.print(_item_line(v, prs.get(v.item_id)), markup=False, highlight=False,
+                      soft_wrap=True)
 
 
 @item_app.command("novo")
@@ -522,7 +537,8 @@ def item_ver(
         dates += f" · Data de controle: {format_date(v.control_date)}"
     console.print(dates, markup=False, highlight=False)
     for p in g.items.prs(v.item_id):
-        console.print(f"PR: {p.label} · {p.url}", markup=False, highlight=False)
+        console.print(f"PR: {p.label} · {p.url}{_pr_state(p)}", markup=False, highlight=False,
+                      soft_wrap=True)
 
 
 @item_app.command("controle")
@@ -767,7 +783,8 @@ def item_pr(
                     console.print(f"{v.code}: nenhum PR vinculado.", markup=False, highlight=False)
                 for p in prs:
                     console.print(f"{v.code}: {p.label} · {p.url} · vinculado em "
-                                  f"{format_date(p.created_at)}", markup=False, highlight=False)
+                                  f"{format_date(p.created_at)}{_pr_state(p)}",
+                                  markup=False, highlight=False, soft_wrap=True)
             return
         if remover:
             for v in views:

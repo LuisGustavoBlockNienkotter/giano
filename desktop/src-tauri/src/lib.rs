@@ -143,6 +143,7 @@ pub fn run() {
             commands::set_control_date,
             commands::link_pr,
             commands::unlink_pr,
+            commands::check_prs,
             commands::list_revisions,
             commands::open_revision,
             commands::close_revision,

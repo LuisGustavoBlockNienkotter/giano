@@ -15,7 +15,7 @@ use std::io::{BufRead, Write};
 
 use serde_json::{json, Value as Json};
 
-use crate::domain::{parse_choice, ItemData, ItemStatus, ItemType, ItemView, Priority, Project};
+use crate::domain::{parse_choice, pr_summary, ItemData, ItemPr, ItemStatus, ItemType, ItemView, Priority, Project};
 use crate::config;
 use crate::error::{Error, Result};
 use crate::self_update::{self, BuildInfo, RestartRequest};
@@ -228,6 +228,7 @@ impl<'g> Server<'g> {
                 let kind = opt_choice::<ItemType>(&args["tipo"])?;
                 let tag = args["tag"].as_str().map(|t| t.trim().trim_start_matches('#').to_lowercase());
                 let text = args["texto"].as_str().map(fold).filter(|t| !t.is_empty());
+                let prs = items.prs_by_item(self.project_id)?;
                 let list: Vec<String> = items
                     .list_items(self.project_id, None, archived)?
                     .iter()
@@ -239,7 +240,7 @@ impl<'g> Server<'g> {
                             fold(&format!("{} {} {}", v.data.title, v.data.body, v.data.tags.join(" "))).contains(t.as_str())
                         })
                     })
-                    .map(item_line)
+                    .map(|v| item_line(v, prs.get(&v.item_id).map(Vec::as_slice).unwrap_or_default()))
                     .collect();
                 Ok(Json::String(if list.is_empty() { "Nenhum item.".into() } else { list.join("\n") }))
             }
@@ -250,6 +251,12 @@ impl<'g> Server<'g> {
                 let mut text = item_preview(&v, None, original.as_ref(), &addenda);
                 for pr in items.prs(v.item_id)? {
                     text.push_str(&format!("\n\nPR: {} · {}", pr.label, pr.url));
+                    if let Some(state) = pr.state {
+                        text.push_str(&format!(" · {}", state.label()));
+                        if let Some(at) = &pr.merged_at {
+                            text.push_str(&format!(" em {at}"));
+                        }
+                    }
                 }
                 Ok(Json::String(text))
             }
@@ -445,7 +452,7 @@ fn codes_of(items: &[ItemView]) -> String {
 }
 
 /// One line of the list, like `giano itens`.
-fn item_line(v: &ItemView) -> String {
+fn item_line(v: &ItemView, prs: &[ItemPr]) -> String {
     let d = &v.data;
     let mut line = format!(
         "{} · {} · {} · {} · dif. {}/5 · {}",
@@ -464,6 +471,9 @@ fn item_line(v: &ItemView) -> String {
     }
     if d.archived {
         line.push_str(" · arquivado");
+    }
+    if let Some(s) = pr_summary(prs) {
+        line.push_str(&format!(" · {}", s.label));
     }
     line
 }
