@@ -339,11 +339,35 @@ export type ChatEntry =
       id: string;
       name: string;
       summary: string;
+      /** What the call is for, in Claude's words (`description` of a shell command). */
+      description: string;
       input: string;
       result: string | null;
       is_error: boolean;
+      /** Asked to run in the background (`run_in_background`). */
+      background: boolean;
+      /** The background task it started (it ends after the result, maybe after the answer). */
+      task: BackgroundTask | null;
+      /** When it was called / its result came (ms). From the session file; live, the chat
+       *  screen stamps them as the events arrive. */
+      started_at: number | null;
+      ended_at: number | null;
     }
   | { kind: "note"; text: string };
+
+/** A task Claude Code runs in the background (a shell command, an agent). */
+export interface BackgroundTask {
+  id: string;
+  /** "running", Claude Code's end states ("completed", "failed", "killed"...) or "unknown"
+   *  (no notice and the process is gone). */
+  status: string;
+  /** Claude Code's line about it ("Background command "x" completed (exit code 0)"). */
+  summary: string;
+  /** Its output file (read with `chatTaskOutput`). */
+  output_file: string | null;
+  duration_ms: number | null;
+  ended_at: number | null;
+}
 
 export interface PermissionRequest {
   request_id: string;
@@ -360,7 +384,9 @@ export type ChatEvent =
   | { type: "init"; session_id: string; model: string; permission_mode: string }
   | { type: "delta"; text: string }
   | { type: "entry"; entry: ChatEntry }
-  | { type: "tool_result"; id: string; result: string; is_error: boolean }
+  | { type: "tool_result"; id: string; result: string; is_error: boolean; task: BackgroundTask | null }
+  /** A background task started or ended (may come after the end of the answer). */
+  | { type: "task"; tool_id: string; task: BackgroundTask }
   | { type: "permission"; request: PermissionRequest }
   | { type: "mode"; mode: ChatMode }
   | {

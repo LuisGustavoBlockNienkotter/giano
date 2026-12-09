@@ -25,6 +25,7 @@
     RotateCw,
   } from "@lucide/svelte";
   import LinkChatsDialog from "./LinkChatsDialog.svelte";
+  import ChatCommands from "./ChatCommands.svelte";
   import { api, errorMessage, isConflict } from "../lib/api";
   import { store } from "../lib/state.svelte";
   import { buildLabel, formatDate, relativeTime } from "../lib/format";
@@ -32,7 +33,7 @@
   import Menu from "../lib/components/Menu.svelte";
   import { editItem } from "../lib/actions";
   import Badges from "../lib/components/Badges.svelte";
-  import type { ChatEntry, ChatEvent, ChatMode, ItemView, PermissionRequest, ProjectChat, RepoInfo } from "../lib/types";
+  import type { BackgroundTask, ChatEntry, ChatEvent, ChatMode, ItemView, PermissionRequest, ProjectChat, RepoInfo } from "../lib/types";
 
   /** Shown entries: the conversation plus what this screen adds (turn info, errors). */
   type Shown = ChatEntry | { kind: "turn"; text: string } | { kind: "error"; text: string };
@@ -55,6 +56,8 @@
   let sending = $state(false);
   let repo = $state<RepoInfo | null>(null);
   let open = $state<Record<string, boolean>>({});
+  /** Entry shown from the commands panel (highlighted for a moment). */
+  let flash = $state<number | null>(null);
   let renaming = $state<string | null>(null);
   let linking = $state(false);
   /** Items cited in the message being written (chips); their content goes along. */
@@ -89,6 +92,8 @@
         if (e.payload.chat_id !== currentId) return;
         streaming = "";
         pending = [];
+        // The process is gone: no notice will come for a background task still "running".
+        for (const t of entries) if (t.kind === "tool" && t.task?.status === "running") t.task.status = "unknown";
         if (e.payload.error) entries.push({ kind: "error", text: `O Claude Code foi encerrado com erro:\n${e.payload.error}` });
       }),
     ];
@@ -191,13 +196,25 @@
         break;
       case "entry":
         if (ev.entry.kind === "text") streaming = "";
+        if (ev.entry.kind === "tool") ev.entry.started_at ??= Date.now();
         entries.push(ev.entry);
         break;
       case "tool_result": {
-        const t = [...entries].reverse().find((x) => x.kind === "tool" && x.id === ev.id);
-        if (t && t.kind === "tool") {
+        const t = toolEntry(ev.id);
+        if (t) {
           t.result = ev.result;
           t.is_error = ev.is_error;
+          t.ended_at = Date.now();
+          if (ev.task) t.task = mergeTask(t.task, ev.task);
+        }
+        break;
+      }
+      case "task": {
+        const t = toolEntry(ev.tool_id);
+        if (t) {
+          const task = { ...ev.task };
+          if (task.status !== "running") task.ended_at ??= Date.now();
+          t.task = mergeTask(t.task, task);
         }
         break;
       }
@@ -216,6 +233,31 @@
         break;
     }
     scrollToEnd();
+  }
+
+  function toolEntry(id: string): Extract<ChatEntry, { kind: "tool" }> | undefined {
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const x = entries[i];
+      if (x.kind === "tool" && x.id === id) return x;
+    }
+  }
+
+  /** Newer information about a background task (an end notice keeps the output file). */
+  function mergeTask(old: BackgroundTask | null, newer: BackgroundTask): BackgroundTask {
+    if (!old) return newer;
+    return { ...newer, output_file: newer.output_file ?? old.output_file, summary: newer.summary || old.summary };
+  }
+
+  /** From the commands panel: the call in the conversation, open and highlighted. */
+  async function jumpTo(index: number) {
+    const e = entries[index];
+    if (e?.kind === "tool") open[`${index}:${e.id}`] = true;
+    flash = index;
+    await tick();
+    scroller?.querySelector(`[data-entry="${index}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+    setTimeout(() => {
+      if (flash === index) flash = null;
+    }, 1600);
   }
 
   /** Tools of the Giano MCP server (`mcp__giano__criar_item`). */
@@ -479,8 +521,9 @@
     if ((force || near) && scroller) scroller.scrollTop = scroller.scrollHeight;
   }
 
-  /** The tool entry is still running (no result while the chat answers). */
-  const running = (e: Shown) => e.kind === "tool" && e.result == null && busy;
+  /** The tool entry is still running (no result while the chat answers, or a background
+   *  task without its end notice). */
+  const running = (e: Shown) => e.kind === "tool" && ((e.result == null && busy) || e.task?.status === "running");
 </script>
 
 <div class="flex h-full min-h-0">
@@ -630,7 +673,7 @@
             </div>
           {:else if e.kind === "tool"}
             {@const key = `${i}:${e.id}`}
-            <div class="rounded-lg border border-zinc-200/80 dark:border-zinc-800">
+            <div data-entry={i} class="rounded-lg border transition-shadow {flash === i ? 'border-accent-400 ring-2 ring-accent-300/60 dark:ring-accent-500/40' : 'border-zinc-200/80 dark:border-zinc-800'}">
               <button class="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12.5px]" onclick={() => (open[key] = !open[key])}>
                 <ChevronRight size={13} class="shrink-0 text-zinc-400 transition-transform {open[key] ? 'rotate-90' : ''}" />
                 <Wrench size={13} class="shrink-0 text-zinc-400" />
@@ -641,6 +684,7 @@
                   <span class="shrink-0 font-medium">{e.name}</span>
                   <span class="min-w-0 flex-1 truncate font-mono text-[11.5px] text-zinc-500">{e.summary}</span>
                 {/if}
+                {#if e.background}<span class="shrink-0 rounded bg-zinc-100 px-1 text-[10px] text-zinc-500 dark:bg-zinc-800">2º plano</span>{/if}
                 {#if running(e)}
                   <LoaderCircle size={13} class="shrink-0 animate-spin text-zinc-400" />
                 {:else if e.is_error}
@@ -784,6 +828,10 @@
       {/if}
     </div>
   </section>
+
+  {#if !current || current.local}
+    <ChatCommands {entries} {busy} onjump={jumpTo} />
+  {/if}
 </div>
 
 {#if linking && projectId != null}

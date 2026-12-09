@@ -186,6 +186,7 @@ pub fn run() {
             commands::chat_interrupt,
             commands::chat_set_mode,
             commands::chat_release,
+            commands::chat_task_output,
             commands::rename_chat,
             commands::chat_sessions,
             commands::link_chats,

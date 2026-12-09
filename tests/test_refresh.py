@@ -136,8 +136,17 @@ def test_f5_notes_unsaved_typing_is_never_lost(g, project, other):
             await pilot.press("a")
             await pilot.pause()
             screen = app.screen
+            # Let the editor settle first (as in the test above): typed before it mounts,
+            # the text would be taken as the saved one, and F5 would show the external one.
+            editor = screen.query_one(NoteEditor)
+            for _ in range(40):
+                await pilot.pause(0.05)
+                if editor.is_mounted and not editor.dirty:
+                    break
+            assert not editor.dirty
             screen.query_one("#note-body", TextArea).load_text("digitado aqui")
             await pilot.pause(0.1)  # before the autosave delay
+            assert editor.dirty
             other.notes.save(n.id, name="Reunião", note_date=n.note_date, project_id=project.id,
                              body="mudado fora", status=n.status)
             await pilot.press("f5")
