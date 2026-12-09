@@ -3,9 +3,13 @@
 
 mod commands;
 
+use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+use tauri::Manager;
+
+use giano_core::claude_session::Session;
 use giano_core::config::{resolve_db_target, DbTarget};
 use giano_core::{system_clock, Giano};
 
@@ -16,6 +20,11 @@ pub struct AppState {
     pub error: Mutex<Option<String>>,
     /// Cancel flag of the repository check running (pull + Claude), if any.
     pub repo_check: Mutex<Option<Arc<AtomicBool>>>,
+    /// Claude Code processes of the open chats, by chat id.
+    pub chats: Mutex<HashMap<i64, Arc<Session>>>,
+    /// When the session file of a chat was last seen by the app (read, or written by its own
+    /// process): a later change was made outside the Giano.
+    pub chat_seen: Mutex<HashMap<i64, u64>>,
 }
 
 impl AppState {
@@ -44,7 +53,13 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .manage(AppState { giano: Mutex::new(giano), error: Mutex::new(error), repo_check: Mutex::new(None) })
+        .manage(AppState {
+            giano: Mutex::new(giano),
+            error: Mutex::new(error),
+            repo_check: Mutex::new(None),
+            chats: Mutex::new(HashMap::new()),
+            chat_seen: Mutex::new(HashMap::new()),
+        })
         .invoke_handler(tauri::generate_handler![
             commands::app_status,
             commands::reconnect,
@@ -67,6 +82,8 @@ pub fn run() {
             commands::set_archived_many,
             commands::set_status_many,
             commands::set_control_date,
+            commands::link_pr,
+            commands::unlink_pr,
             commands::list_revisions,
             commands::open_revision,
             commands::close_revision,
@@ -101,8 +118,28 @@ pub fn run() {
             commands::open_repo_file,
             commands::set_local_setting,
             commands::open_path,
+            commands::open_url,
             commands::reveal_path,
+            commands::list_chats,
+            commands::chat_history,
+            commands::chat_send,
+            commands::chat_permission,
+            commands::chat_interrupt,
+            commands::chat_set_mode,
+            commands::chat_release,
+            commands::rename_chat,
+            commands::unlink_chat,
         ])
-        .run(tauri::generate_context!())
-        .expect("erro ao iniciar o Giano");
+        .build(tauri::generate_context!())
+        .expect("erro ao iniciar o Giano")
+        .run(|app, event| {
+            // A Claude Code process does not end with the app on Windows: end them.
+            if let tauri::RunEvent::Exit = event {
+                let state = app.state::<AppState>();
+                let sessions: Vec<_> = state.chats.lock().unwrap_or_else(|e| e.into_inner()).drain().collect();
+                for (_, s) in sessions {
+                    s.kill();
+                }
+            }
+        });
 }

@@ -1,0 +1,574 @@
+<script lang="ts">
+  // Chats of the project with Claude Code (SPEC "Chat do Claude por projeto"): the list of
+  // chats and the conversation. A chat runs in the project's repository; the answers arrive
+  // as `chat` events of the Claude Code process the Rust side keeps open while the chat is
+  // shown (released when another chat is opened or the screen is left).
+  import { onMount, tick, untrack } from "svelte";
+  import { listen } from "@tauri-apps/api/event";
+  import {
+    ArrowUp,
+    Square,
+    Plus,
+    LoaderCircle,
+    Wrench,
+    ChevronRight,
+    CircleAlert,
+    FolderGit2,
+    Pencil,
+    Unlink,
+    MessagesSquare,
+    Monitor,
+    Check,
+    X,
+  } from "@lucide/svelte";
+  import { api, errorMessage, isConflict } from "../lib/api";
+  import { store } from "../lib/state.svelte";
+  import { formatDate, relativeDay } from "../lib/format";
+  import Markdown from "../lib/components/Markdown.svelte";
+  import Menu from "../lib/components/Menu.svelte";
+  import { editItem } from "../lib/actions";
+  import type { ChatEntry, ChatEvent, ChatMode, PermissionRequest, ProjectChat, RepoInfo } from "../lib/types";
+
+  /** Shown entries: the conversation plus what this screen adds (turn info, errors). */
+  type Shown = ChatEntry | { kind: "turn"; text: string } | { kind: "error"; text: string };
+
+  const MODES: { value: ChatMode; label: string; hint: string }[] = [
+    { value: "default", label: "Perguntar", hint: "Pede permissão antes de editar ou rodar comandos" },
+    { value: "acceptEdits", label: "Aceitar edições", hint: "Edita arquivos sem perguntar; comandos ainda perguntam" },
+    { value: "plan", label: "Planejar", hint: "Só lê e propõe um plano para você aprovar" },
+  ];
+
+  let chats = $state<ProjectChat[]>([]);
+  /** null = a new chat (nothing sent yet). */
+  let currentId = $state<number | null>(null);
+  let entries = $state<Shown[]>([]);
+  let streaming = $state("");
+  let pending = $state<PermissionRequest[]>([]);
+  let loading = $state(false);
+  let draft = $state("");
+  let sending = $state(false);
+  let repo = $state<RepoInfo | null>(null);
+  let open = $state<Record<string, boolean>>({});
+  let renaming = $state<string | null>(null);
+
+  let scroller: HTMLDivElement | undefined = $state();
+  let textarea: HTMLTextAreaElement | undefined = $state();
+
+  /** Events of a chat being created arrive before its id is known: kept, then replayed. */
+  let creating = false;
+  let early: { chat_id: number; event: ChatEvent }[] = [];
+
+  let projectId = $derived(store.projectId);
+  let current = $derived(chats.find((c) => c.id === currentId) ?? null);
+  let busy = $derived(currentId != null && !!store.chatBusy[currentId]);
+  let modeKey = $derived(currentId == null ? "new" : String(currentId));
+  let mode = $derived<ChatMode>(store.chatModes[modeKey] ?? "default");
+  let canWrite = $derived(current ? current.local : !!repo?.path && repo.path_exists && !!repo.claude);
+
+  onMount(() => {
+    const unlisten = [
+      listen<{ chat_id: number; event: ChatEvent }>("chat", (e) => {
+        if (e.payload.chat_id === currentId) apply(e.payload.event);
+        else if (creating) early.push(e.payload);
+      }),
+      listen<{ chat_id: number; code: number | null; error: string | null }>("chat_exit", (e) => {
+        if (e.payload.chat_id !== currentId) return;
+        streaming = "";
+        pending = [];
+        if (e.payload.error) entries.push({ kind: "error", text: `O Claude Code foi encerrado com erro:\n${e.payload.error}` });
+      }),
+    ];
+    const off = store.onRefresh(() => loadChats());
+    return () => {
+      off();
+      unlisten.forEach((u) => u.then((f) => f()));
+      if (currentId != null) api.chatRelease(currentId);
+    };
+  });
+
+  // Another project: its chats (the chat open here is released).
+  $effect(() => {
+    const id = projectId;
+    untrack(() => {
+      if (currentId != null) api.chatRelease(currentId);
+      currentId = null;
+      entries = [];
+      pending = [];
+      streaming = "";
+      chats = [];
+      repo = null;
+      if (id == null) return;
+      loadChats(true);
+      api.repoInfo(id).then((r) => (repo = id === store.projectId ? r : repo)).catch(() => (repo = null));
+    });
+  });
+
+  async function loadChats(openFirst = false) {
+    const id = projectId;
+    if (id == null) return;
+    try {
+      const list = await api.listChats(id);
+      if (id !== store.projectId) return;
+      chats = list;
+      if (openFirst) {
+        const first = list.find((c) => c.local);
+        if (first) await openChat(first.id);
+        else focusComposer();
+      }
+    } catch (e) {
+      store.toast(errorMessage(e), "error");
+    }
+  }
+
+  async function openChat(id: number | null) {
+    if (id === currentId && id != null) return;
+    if (currentId != null) api.chatRelease(currentId);
+    currentId = id;
+    entries = [];
+    pending = [];
+    streaming = "";
+    open = {};
+    renaming = null;
+    if (id == null) return focusComposer();
+    await reload(id);
+  }
+
+  async function reload(id: number) {
+    loading = true;
+    try {
+      const h = await api.chatHistory(id);
+      if (id !== currentId) return;
+      entries = h.entries;
+      pending = h.pending;
+      store.chatBusy = { ...store.chatBusy, [id]: h.busy };
+      const i = chats.findIndex((c) => c.id === id);
+      if (i >= 0) chats[i] = h.chat;
+      await scrollToEnd(true);
+      focusComposer();
+    } catch (e) {
+      store.toast(errorMessage(e), "error");
+    } finally {
+      loading = false;
+    }
+  }
+
+  function apply(ev: ChatEvent) {
+    switch (ev.type) {
+      case "delta":
+        streaming += ev.text;
+        break;
+      case "entry":
+        if (ev.entry.kind === "text") streaming = "";
+        entries.push(ev.entry);
+        break;
+      case "tool_result": {
+        const t = [...entries].reverse().find((x) => x.kind === "tool" && x.id === ev.id);
+        if (t && t.kind === "tool") {
+          t.result = ev.result;
+          t.is_error = ev.is_error;
+        }
+        break;
+      }
+      case "permission":
+        pending.push(ev.request);
+        break;
+      case "mode":
+        setModeLocal(ev.mode);
+        break;
+      case "result":
+        streaming = "";
+        pending = [];
+        if (ev.message && ev.message === "Resposta interrompida.") entries.push({ kind: "note", text: ev.message });
+        else if (ev.is_error) entries.push({ kind: "error", text: ev.message || "O Claude Code devolveu um erro." });
+        else entries.push({ kind: "turn", text: turnInfo(ev) });
+        break;
+    }
+    scrollToEnd();
+  }
+
+  function turnInfo(ev: Extract<ChatEvent, { type: "result" }>): string {
+    const parts: string[] = [];
+    if (ev.duration_ms) parts.push(`${Math.max(1, Math.round(ev.duration_ms / 1000))} s`);
+    if (ev.output_tokens) parts.push(`${ev.output_tokens.toLocaleString("pt-BR")} tokens de saída`);
+    if (ev.cost_usd != null) parts.push(`US$ ${ev.cost_usd.toFixed(ev.cost_usd < 0.1 ? 3 : 2).replace(".", ",")}`);
+    if (ev.used_giano) parts.push("lista recarregada");
+    return parts.join(" · ");
+  }
+
+  async function send() {
+    const text = draft.trim();
+    if (!text || busy || sending || projectId == null) return;
+    const pid = projectId;
+    const id = currentId;
+    sending = true;
+    entries.push({ kind: "user", text });
+    draft = "";
+    if (id != null) store.chatBusy = { ...store.chatBusy, [id]: true };
+    if (id == null) {
+      creating = true;
+      early = [];
+    }
+    await scrollToEnd(true);
+    try {
+      const chat = await api.chatSend(pid, id, text, mode);
+      if (id == null) {
+        store.chatModes = { ...store.chatModes, [String(chat.id)]: mode };
+        store.chatBusy = { ...store.chatBusy, [chat.id]: true };
+        currentId = chat.id;
+        for (const e of early.filter((x) => x.chat_id === chat.id)) apply(e.event);
+      }
+      await loadChats();
+    } catch (e) {
+      if (id != null) store.chatBusy = { ...store.chatBusy, [id]: false };
+      entries.pop();
+      draft = text;
+      store.toast(errorMessage(e), "error");
+      if (isConflict(e) && id != null) await reload(id);
+    } finally {
+      creating = false;
+      early = [];
+      sending = false;
+    }
+  }
+
+  async function stop() {
+    if (currentId == null) return;
+    try {
+      await api.chatInterrupt(currentId);
+    } catch (e) {
+      store.toast(errorMessage(e), "error");
+    }
+  }
+
+  async function answer(p: PermissionRequest, decision: "allow" | "always" | "deny") {
+    if (currentId == null) return;
+    try {
+      const newMode = await api.chatPermission(currentId, p.request_id, decision);
+      pending = pending.filter((x) => x.request_id !== p.request_id);
+      if (newMode) setModeLocal(newMode);
+    } catch (e) {
+      pending = pending.filter((x) => x.request_id !== p.request_id);
+      store.toast(errorMessage(e), "error");
+    }
+  }
+
+  function setModeLocal(m: ChatMode) {
+    store.chatModes = { ...store.chatModes, [modeKey]: m };
+  }
+
+  async function chooseMode(value: string) {
+    const m = value as ChatMode;
+    setModeLocal(m);
+    if (currentId != null) {
+      try {
+        await api.chatSetMode(currentId, m);
+      } catch (e) {
+        store.toast(errorMessage(e), "error");
+      }
+    }
+  }
+
+  async function saveTitle() {
+    if (renaming == null || !current) return;
+    const title = renaming;
+    renaming = null;
+    if (title.trim() === current.title) return;
+    try {
+      const chat = await api.renameChat(current.id, title);
+      const i = chats.findIndex((c) => c.id === chat.id);
+      if (i >= 0) chats[i] = chat;
+    } catch (e) {
+      store.toast(errorMessage(e), "error");
+    }
+  }
+
+  async function unlink() {
+    if (!current) return;
+    const ok = await store.confirm(
+      `Tirar o chat "${current.title}" do projeto? A conversa continua no Claude Code (dá para retomá-la por lá).`,
+      { title: "Desvincular chat", confirmLabel: "Desvincular" },
+    );
+    if (!ok) return;
+    try {
+      await api.unlinkChat(current.id);
+      currentId = null;
+      entries = [];
+      pending = [];
+      await loadChats();
+    } catch (e) {
+      store.toast(errorMessage(e), "error");
+    }
+  }
+
+  function openItem(code: string) {
+    const item = store.pv?.items.find((i) => i.code === code);
+    if (item) editItem(item);
+    else store.toast(`${code} não está na lista (excluído ou de outro projeto).`, "info");
+  }
+
+  function keydown(e: KeyboardEvent) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      send();
+    } else if (e.key === "Escape" && busy) {
+      e.preventDefault();
+      stop();
+    }
+  }
+
+  function autosize() {
+    if (!textarea) return;
+    textarea.style.height = "auto";
+    textarea.style.height = `${Math.min(textarea.scrollHeight, 240)}px`;
+    textarea.style.overflowY = textarea.scrollHeight > 240 ? "auto" : "hidden";
+  }
+
+  $effect(() => {
+    void draft;
+    tick().then(autosize);
+  });
+
+  function focusComposer() {
+    tick().then(() => textarea?.focus());
+  }
+
+  async function scrollToEnd(force = false) {
+    if (!scroller) return;
+    const near = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160;
+    await tick();
+    if ((force || near) && scroller) scroller.scrollTop = scroller.scrollHeight;
+  }
+
+  /** The tool entry is still running (no result while the chat answers). */
+  const running = (e: Shown) => e.kind === "tool" && e.result == null && busy;
+  const time = (iso: string) => iso.slice(11, 16);
+</script>
+
+<div class="flex h-full min-h-0">
+  <!-- Chats of the project -->
+  <aside class="flex w-64 shrink-0 flex-col border-r border-zinc-200/80 dark:border-zinc-800">
+    <div class="flex items-center gap-2 px-3 pt-4 pb-2">
+      <MessagesSquare size={16} class="text-zinc-400" />
+      <h1 class="font-display flex-1 text-[15px] font-semibold">Chat {store.project ? `de ${store.project.code}` : ""}</h1>
+      <button class="btn-icon h-7 w-7" title="Novo chat" onclick={() => openChat(null)}><Plus size={15} /></button>
+    </div>
+    <div class="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+      <button
+        class="mb-1 flex h-8 w-full items-center gap-2 rounded-md px-2 text-[13px] {currentId == null
+          ? 'bg-white font-medium shadow-xs ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:ring-zinc-700'
+          : 'text-zinc-500 hover:bg-zinc-200/60 dark:hover:bg-zinc-800/70'}"
+        onclick={() => openChat(null)}
+      >
+        <Plus size={14} /> Novo chat
+      </button>
+      {#each chats as c (c.id)}
+        <button
+          class="flex w-full flex-col items-start rounded-md px-2 py-1.5 text-left {c.id === currentId
+            ? 'bg-white shadow-xs ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:ring-zinc-700'
+            : 'hover:bg-zinc-200/60 dark:hover:bg-zinc-800/70'} {c.local ? '' : 'opacity-60'}"
+          onclick={() => openChat(c.id)}
+          title={c.local ? c.cwd : `Chat do computador ${c.computer}: a conversa só existe lá.`}
+        >
+          <span class="flex w-full items-center gap-1.5">
+            <span class="min-w-0 flex-1 truncate text-[13px] {c.id === currentId ? 'font-medium' : ''}">{c.title}</span>
+            {#if store.chatBusy[c.id]}<LoaderCircle size={12} class="shrink-0 animate-spin text-accent-500" />{/if}
+          </span>
+          <span class="flex items-center gap-1 text-[11px] text-zinc-400">
+            {relativeDay(c.last_activity_at)} {time(c.last_activity_at)}
+            {#if !c.local}<Monitor size={11} class="ml-1" /> {c.computer}{/if}
+          </span>
+        </button>
+      {:else}
+        <p class="px-2 py-2 text-xs text-zinc-400">Nenhum chat ainda.</p>
+      {/each}
+    </div>
+  </aside>
+
+  <!-- Conversation -->
+  <section class="flex min-w-0 flex-1 flex-col">
+    <header class="flex h-12 shrink-0 items-center gap-2 border-b border-zinc-200/80 px-4 dark:border-zinc-800">
+      {#if current}
+        {#if renaming != null}
+          <!-- svelte-ignore a11y_autofocus -->
+          <input
+            class="input h-7 max-w-md flex-1"
+            bind:value={renaming}
+            autofocus
+            onkeydown={(e) => {
+              if (e.key === "Enter") saveTitle();
+              if (e.key === "Escape") renaming = null;
+            }}
+            onblur={saveTitle}
+          />
+        {:else}
+          <h2 class="min-w-0 truncate text-[14px] font-semibold" title={current.title}>{current.title}</h2>
+          <button class="btn-icon h-7 w-7 shrink-0" title="Renomear" onclick={() => (renaming = current?.title ?? "")}><Pencil size={13} /></button>
+        {/if}
+        <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-400" title={current.cwd}>{current.cwd}</span>
+        <button class="btn-icon h-7 w-7 shrink-0" title="Desvincular do projeto" onclick={unlink}><Unlink size={13} /></button>
+      {:else}
+        <h2 class="text-[14px] font-semibold">Novo chat</h2>
+        <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-400">{repo?.path ?? ""}</span>
+      {/if}
+      <Menu
+        items={MODES.map((m) => ({ value: m.value, label: m.label, hint: m.hint, current: m.value === mode }))}
+        onselect={chooseMode}
+        align="right"
+        class="btn-ghost h-7 px-2 text-[12px]"
+        title="Modo de permissão"
+        disabled={current != null && !current.local}
+      >
+        {#snippet trigger()}{MODES.find((m) => m.value === mode)?.label}{/snippet}
+      </Menu>
+    </header>
+
+    <div class="min-h-0 flex-1 overflow-y-auto" bind:this={scroller}>
+      <div class="mx-auto max-w-3xl space-y-3 px-6 py-5">
+        {#if current && !current.local}
+          <div class="card flex items-start gap-2 p-4 text-[13px] text-zinc-600 dark:text-zinc-300">
+            <Monitor size={16} class="mt-0.5 shrink-0 text-zinc-400" />
+            <span>Este chat é do computador <b>{current.computer}</b> ({current.cwd}). A conversa fica no Claude Code de lá: abra-o naquele computador.</span>
+          </div>
+        {:else if currentId == null && entries.length === 0}
+          <div class="py-10 text-center">
+            <MessagesSquare size={28} class="mx-auto text-zinc-300 dark:text-zinc-600" />
+            {#if !repo}
+              <p class="mt-3 text-sm text-zinc-400">Carregando…</p>
+            {:else if !repo.path || !repo.path_exists}
+              <p class="mt-3 text-[13px] text-zinc-500">
+                O chat roda na pasta do repositório do projeto, e ele não está vinculado {repo.path ? "(a pasta não existe mais)" : ""} neste computador.
+              </p>
+              <button class="btn-primary mt-4" onclick={() => (store.view = "repo")}><FolderGit2 size={14} /> Vincular o repositório</button>
+            {:else if !repo.claude}
+              <p class="mx-auto mt-3 max-w-md text-[13px] text-amber-700 dark:text-amber-400">
+                O Claude Code não foi encontrado neste computador. Instale-o, faça login rodando <code>claude</code> uma vez no terminal,
+                ou informe o caminho em <button class="underline" onclick={() => (store.view = "settings")}>Configurações</button>.
+              </p>
+            {:else}
+              <p class="mt-3 text-[13px] text-zinc-500">Um chat novo com o Claude Code na pasta do repositório.</p>
+              <p class="mt-1 text-[12px] text-zinc-400">
+                Ele já sabe que é do projeto {store.project?.code} e usa o comando <code>giano</code> para criar e mudar itens.
+              </p>
+            {/if}
+          </div>
+        {/if}
+
+        {#if loading}
+          <p class="text-center text-sm text-zinc-400">Carregando a conversa…</p>
+        {/if}
+
+        {#each entries as e, i (i)}
+          {#if e.kind === "user"}
+            <div class="flex justify-end pt-2">
+              <div class="max-w-[85%] rounded-2xl rounded-br-md bg-accent-50 px-3.5 py-2 text-[13.5px] whitespace-pre-wrap text-zinc-900 select-text dark:bg-accent-500/15 dark:text-zinc-100">{e.text}</div>
+            </div>
+          {:else if e.kind === "text"}
+            <div class="select-text">
+              <Markdown source={e.text} onitem={openItem} />
+            </div>
+          {:else if e.kind === "tool"}
+            {@const key = `${i}:${e.id}`}
+            <div class="rounded-lg border border-zinc-200/80 dark:border-zinc-800">
+              <button class="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12.5px]" onclick={() => (open[key] = !open[key])}>
+                <ChevronRight size={13} class="shrink-0 text-zinc-400 transition-transform {open[key] ? 'rotate-90' : ''}" />
+                <Wrench size={13} class="shrink-0 text-zinc-400" />
+                <span class="shrink-0 font-medium">{e.name}</span>
+                <span class="min-w-0 flex-1 truncate font-mono text-[11.5px] text-zinc-500">{e.summary}</span>
+                {#if running(e)}
+                  <LoaderCircle size={13} class="shrink-0 animate-spin text-zinc-400" />
+                {:else if e.is_error}
+                  <X size={13} class="shrink-0 text-red-500" />
+                {:else if e.result != null}
+                  <Check size={13} class="shrink-0 text-emerald-500" />
+                {/if}
+              </button>
+              {#if open[key]}
+                <div class="space-y-2 border-t border-zinc-100 px-3 py-2 dark:border-zinc-800">
+                  <pre class="max-h-64 overflow-auto rounded bg-zinc-50 p-2 font-mono text-[11.5px] whitespace-pre-wrap select-text dark:bg-zinc-900">{e.input}</pre>
+                  {#if e.result != null}
+                    <pre class="max-h-80 overflow-auto rounded p-2 font-mono text-[11.5px] whitespace-pre-wrap select-text {e.is_error
+                        ? 'bg-red-50 text-red-800 dark:bg-red-500/10 dark:text-red-300'
+                        : 'bg-zinc-50 dark:bg-zinc-900'}">{e.result || "(sem saída)"}</pre>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {:else if e.kind === "note"}
+            <p class="text-center text-[12px] text-zinc-400 italic">{e.text}</p>
+          {:else if e.kind === "turn"}
+            {#if e.text}<p class="text-right text-[11px] text-zinc-400">{e.text}</p>{/if}
+          {:else if e.kind === "error"}
+            <div class="flex items-start gap-2 rounded-lg bg-red-50 px-3 py-2 text-[12.5px] whitespace-pre-wrap text-red-800 select-text dark:bg-red-500/10 dark:text-red-300">
+              <CircleAlert size={14} class="mt-0.5 shrink-0" />
+              <span class="min-w-0">{e.text}</span>
+            </div>
+          {/if}
+        {/each}
+
+        {#if streaming}
+          <div class="text-[13.5px] leading-relaxed whitespace-pre-wrap text-zinc-800 dark:text-zinc-200">{streaming}</div>
+        {/if}
+
+        {#if busy && !streaming && pending.length === 0}
+          <p class="flex items-center gap-2 text-[12.5px] text-zinc-400"><LoaderCircle size={13} class="animate-spin" /> Claude está trabalhando…</p>
+        {/if}
+
+        {#each pending as p (p.request_id)}
+          <div class="card border-amber-300 p-3.5 dark:border-amber-500/40">
+            {#if p.plan != null}
+              <p class="mb-2 text-[13px] font-semibold">O Claude terminou o plano. Aprovar e começar?</p>
+              <div class="max-h-96 overflow-y-auto rounded-lg bg-zinc-50 px-3 py-2 dark:bg-zinc-900">
+                <Markdown source={p.plan} onitem={openItem} />
+              </div>
+              <div class="mt-3 flex gap-2">
+                <button class="btn-primary" onclick={() => answer(p, "allow")}>Aprovar o plano</button>
+                <button class="btn-secondary" onclick={() => answer(p, "deny")}>Continuar planejando</button>
+              </div>
+            {:else}
+              <p class="text-[13px]">O Claude quer usar <b>{p.tool}</b>{p.description && p.description !== p.summary ? `: ${p.description}` : ""}</p>
+              {#if p.summary}
+                <pre class="mt-1.5 max-h-40 overflow-auto rounded bg-zinc-50 p-2 font-mono text-[12px] whitespace-pre-wrap select-text dark:bg-zinc-900">{p.summary}</pre>
+              {/if}
+              <details class="mt-1.5 text-[12px] text-zinc-500">
+                <summary class="cursor-pointer select-none">Detalhes</summary>
+                <pre class="mt-1 max-h-64 overflow-auto rounded bg-zinc-50 p-2 font-mono text-[11.5px] whitespace-pre-wrap select-text dark:bg-zinc-900">{p.input}</pre>
+              </details>
+              <div class="mt-3 flex flex-wrap gap-2">
+                <button class="btn-primary" onclick={() => answer(p, "allow")}>Permitir</button>
+                {#if p.can_always}
+                  <button class="btn-secondary" onclick={() => answer(p, "always")} title="Segue a sugestão do Claude Code (uma regra ou um modo) até o fim deste chat">Sempre neste chat</button>
+                {/if}
+                <button class="btn-secondary" onclick={() => answer(p, "deny")}>Negar</button>
+              </div>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    </div>
+
+    <!-- Composer -->
+    <div class="shrink-0 border-t border-zinc-200/80 px-4 py-3 dark:border-zinc-800">
+      <div class="mx-auto flex max-w-3xl items-end gap-2">
+        <textarea
+          bind:this={textarea}
+          bind:value={draft}
+          rows="1"
+          class="input min-h-9 flex-1 resize-none"
+          placeholder={canWrite ? "Escreva para o Claude… (Enter envia, Shift+Enter quebra a linha)" : "Este chat não pode ser continuado aqui."}
+          disabled={!canWrite}
+          onkeydown={keydown}
+        ></textarea>
+        {#if busy}
+          <button class="btn-secondary h-9" onclick={stop} title="Parar a resposta (Esc)"><Square size={13} /> Parar</button>
+        {:else}
+          <button class="btn-primary h-9 w-9 justify-center px-0" onclick={send} disabled={!canWrite || !draft.trim() || sending} title="Enviar (Enter)">
+            {#if sending}<LoaderCircle size={15} class="animate-spin" />{:else}<ArrowUp size={16} />{/if}
+          </button>
+        {/if}
+      </div>
+      {#if current}
+        <p class="mx-auto mt-1 max-w-3xl text-[11px] text-zinc-400">Criado em {formatDate(current.created_at)} · sessão {current.session_id.slice(0, 8)}</p>
+      {/if}
+    </div>
+  </section>
+</div>

@@ -10,6 +10,7 @@ import type {
   ItemData,
   ItemView,
   Meta,
+  PrLinkResult,
   Note,
   NoteInput,
   NoteStatusValue,
@@ -19,6 +20,9 @@ import type {
   RepoCheck,
   RepoInfo,
   CheckOutcome,
+  ChatHistory,
+  ChatMode,
+  ProjectChat,
   SearchHit,
   SettingsView,
   StatusValue,
@@ -65,6 +69,9 @@ export const api = {
     invoke<ItemView[]>("set_archived_many", { itemIds, archived }),
   /** Not versioned: no revision. `day` = `YYYY-MM-DD`, or null to clear. */
   setControlDate: (itemIds: number[], day: string | null) => invoke<ItemView[]>("set_control_date", { itemIds, day }),
+  linkPr: (itemIds: number[], url: string, setDeveloped = true) =>
+    invoke<PrLinkResult>("link_pr", { itemIds, url, setDeveloped }),
+  unlinkPr: (itemId: number, url: string) => invoke<void>("unlink_pr", { itemId, url }),
   setStatusMany: (itemIds: number[], status: StatusValue) =>
     invoke<ItemView[]>("set_status_many", { itemIds, status }),
 
@@ -130,6 +137,22 @@ export const api = {
   openRepoFile: (projectId: number, path: string, line: number | null) =>
     invoke<void>("open_repo_file", { projectId, path, line }),
 
+  listChats: (projectId: number) => invoke<ProjectChat[]>("list_chats", { projectId }),
+  chatHistory: (chatId: number) => invoke<ChatHistory>("chat_history", { chatId }),
+  /** Without `chatId`: a new chat in the project's repository. Answers arrive as `chat` events. */
+  chatSend: (projectId: number, chatId: number | null, text: string, mode: ChatMode) =>
+    invoke<ProjectChat>("chat_send", { projectId, chatId, text, mode }),
+  /** Returns the new permission mode when the answer changed it. */
+  chatPermission: (chatId: number, requestId: string, decision: "allow" | "always" | "deny") =>
+    invoke<ChatMode | null>("chat_permission", { chatId, requestId, decision }),
+  chatInterrupt: (chatId: number) => invoke<void>("chat_interrupt", { chatId }),
+  chatSetMode: (chatId: number, mode: ChatMode) => invoke<void>("chat_set_mode", { chatId, mode }),
+  /** The chat left the screen: its Claude Code process ends (after the answer, if busy). */
+  chatRelease: (chatId: number) => invoke<void>("chat_release", { chatId }),
+  renameChat: (chatId: number, title: string) => invoke<ProjectChat>("rename_chat", { chatId, title }),
+  unlinkChat: (chatId: number) => invoke<void>("unlink_chat", { chatId }),
+
   openPath: (path: string) => invoke<void>("open_path", { path }),
+  openUrl: (url: string) => invoke<void>("open_url", { url }),
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),
 };

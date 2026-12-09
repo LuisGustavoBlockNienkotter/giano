@@ -32,7 +32,10 @@ Cada projeto tem a sua lista. Cada item tem:
 - tipo: Melhoria / Discussão / Ajuste
 - prioridade: Crítica / Alta / Média / Baixa
 - dificuldade: 1 a 5
-- status: Aberto / Em análise / Aprovado / Em desenvolvimento / Concluído / Descartado
+- status: Aberto / Em análise / Aprovado / Em desenvolvimento / Desenvolvido / Concluído /
+  Descartado. **Desenvolvido** = feito e esperando num pull request: ainda não é Concluído,
+  porque o PR pode voltar com ajustes (não conta como fechado: continua na lista com
+  "ocultar concluídos").
 - tags livres (várias por item, com autocompletar das tags já existentes)
 - corpo em **Markdown**, que é a única fonte de verdade. O HTML nunca é guardado no
   banco: é sempre gerado a partir do Markdown.
@@ -43,6 +46,27 @@ Cada projeto tem a sua lista. Cada item tem:
   de hoje nos itens exportados; também posso defini-la à mão no detalhe do item ou com
   `giano item controle`. **Não é versionada**: não gera revisão e vale para todas as
   revisões (é a mesma ao ver uma revisão antiga).
+
+### Pull requests do item
+- Posso vincular um ou mais **pull requests** (o endereço do PR: GitHub, GitLab, Bitbucket,
+  Azure DevOps ou qualquer `https://`) a um item ou a vários de uma vez (um PR que resolve
+  vários itens). O endereço é guardado sem o resto do caminho (`.../pull/12/files` →
+  `.../pull/12`) e aparece como `dono/repo#12`.
+- Ao vincular, os itens que ainda não estavam feitos (Aberto, Em análise, Aprovado, Em
+  desenvolvimento) passam **automaticamente para Desenvolvido**, numa revisão só ("PR
+  dono/repo#12…", ou dentro da revisão aberta). Concluídos e descartados ficam como estão.
+  Dá para só vincular sem mudar o status (CLI `--manter-status`).
+- O vínculo em si **não é versionado** (como a data de controle): não gera revisão e vale
+  para todas as revisões. Desvincular não muda o status. Item arquivado não recebe PR.
+- App desktop: seção "Pull requests" no detalhe do item (abre o PR no navegador, vincula
+  colando o endereço, desvincula) e um ícone de PR na lista. CLI: `giano item pr MERC-12
+  URL` (ou `MERC-12,MERC-14 URL`), `giano item pr MERC-12` lista, `--remover` desvincula;
+  `giano item ver` mostra os PRs.
+- Quando o Claude (no chat do projeto ou em qualquer pasta, pela skill `giano`) abre um PR
+  para um item, ele vincula o PR com `giano item pr`, e o item vai para Desenvolvido.
+- Banco: tabela `item_prs` (V8). A V8 também reconstrói `item_versions` para aceitar o
+  status `developed` (os ids das versões não mudam). CLI e app de versões anteriores não
+  entendem esse status: atualizar os dois em todos os computadores.
 
 ### Arquivo de itens
 - Um item pode ser **arquivado manualmente** (nunca automaticamente): sai da lista normal
@@ -237,6 +261,100 @@ Só no app desktop (a TUI está congelada). Tela "Repositório" de cada projeto,
   remote (GitHub, GitLab ou Bitbucket) só serve para abrir os commits no site, sem API.
 - CLI: sem comando novo por enquanto; a migração V6 vai para os dois lados para o CLI não
   quebrar no banco compartilhado.
+
+### Chat do Claude por projeto (app desktop)
+Só no app desktop. Hoje eu saio do Giano e vou para o Claude para criar e mexer em itens.
+Com o chat dentro do Giano, faço isso dentro do projeto, citando os itens diretamente, e o
+Claude trabalha no repositório vinculado ao projeto.
+
+**O que é um chat**
+- Um chat é uma **sessão do Claude Code**, identificada pelo `session_id`. O Claude Code
+  guarda cada sessão em `~/.claude/projects/<pasta codificada>/<session_id>.jsonl`. Isso
+  vale para o CLI e para a aba Code do app do Claude, e qualquer sessão pode ser retomada
+  com `claude --resume <id>`. As conversas do claude.ai (web) não ficam no computador e
+  não entram.
+- O Giano não copia a conversa para o banco. O conteúdo é lido do `.jsonl`, só as
+  mensagens de usuário e de assistente e as chamadas de ferramenta. O formato é interno
+  do Claude Code: o resto é ignorado e uma linha que não se entende não derruba a tela.
+
+**Chats do projeto**
+- Cada projeto tem a sua lista de chats. Só entram os que eu digo: chats de outros
+  projetos não aparecem.
+- **Chat novo pelo Giano**: roda na pasta do repositório do projeto (`repo.<SIGLA>` do
+  `config.json`) e já nasce vinculado. Sem repositório vinculado neste computador, o
+  botão pede para vincular primeiro. O Claude recebe uma instrução extra
+  (`--append-system-prompt`): o projeto (sigla e nome), que os itens são `SIGLA-n` /
+  `SIGLA-n.m`, e que ele gerencia os itens pelo `giano` (skill `giano` / CLI).
+- **Vincular um chat que já existe**: "Adicionar chat" lista como sugestão as sessões da
+  pasta do repositório que ainda não estão em nenhum projeto (título, data da última
+  mensagem, primeira mensagem). Eu marco as que entram. "Outras pastas…" mostra as
+  sessões de todas as pastas, para casos fora do repositório (ex.: um worktree).
+- Um chat pertence a um projeto só. Desvincular tira o chat da lista e não apaga a sessão
+  do Claude Code. Renomear muda só o título no Giano.
+- **Onde fica o vínculo**: no banco (compartilhado), tabela `project_chats` (migração V7
+  em `migrations.py` e `migrations.rs`): projeto, `session_id`, título, computador,
+  pasta, criado em, última atividade. Num banco Turso, outro computador vê que o chat
+  existe ("Chat de <computador>"), mas não pode abrir nem continuar: a conversa só existe
+  no computador onde foi feita.
+
+**A conversa**
+- Tela "Chat" do projeto, na barra lateral, com a lista de chats (mais recente primeiro)
+  e a conversa ao lado.
+- Chamada: o Claude Code CLI em modo streaming, na pasta do chat:
+  `claude -p --input-format stream-json --output-format stream-json --verbose
+  [--resume <id>] --append-system-prompt …`. É o mesmo protocolo do Agent SDK. Usa a
+  minha assinatura do Claude Code e as mesmas ferramentas, skills e configurações que eu
+  uso fora do Giano. O processo fica aberto enquanto o chat está aberto, é encerrado ao
+  fechar o chat ou o app, e é retomado com `--resume` na próxima mensagem. Fica num
+  módulo próprio (`claude_session.rs`), separado do `claude_cli.rs` da verificação.
+- A resposta aparece enquanto é escrita. O Markdown é desenhado pelo `render_markdown`.
+  As chamadas de ferramenta ficam recolhidas (nome e resumo; abrir mostra entrada e
+  resultado). Botão "Parar" interrompe a resposta. Mostra o custo e os tokens do turno
+  quando o CLI informa.
+- **Permissões**: quando o Claude pede para usar uma ferramenta, o Giano mostra um diálogo
+  "Permitir / Negar / Sempre neste chat". Usa a mensagem de controle de permissão do
+  protocolo (`--permission-prompt-tool stdio`). Seletor de modo por chat, como no Claude
+  Code: **Perguntar** (padrão), Aceitar edições ou Planejar. `giano item …` e
+  `giano itens` (via Bash/PowerShell) são liberados sem perguntar.
+- Detalhes da etapa 1: o processo de um chat fica aberto enquanto ele está na tela; abrir
+  outro chat ou sair da tela o encerra (no fim da resposta, se estiver respondendo), e a
+  próxima mensagem o retoma com `--resume`. Um chat novo nasce com `--session-id` (o
+  vínculo é gravado antes da resposta). `AskUserQuestion` fica desligada (o Claude pergunta
+  no texto). "Sempre neste chat" segue a sugestão do Claude Code (uma regra para o comando
+  ou o modo Aceitar edições). Aprovar um plano volta o modo para Perguntar.
+- **A mesma sessão em dois lugares** (no Giano e no app do Claude ao mesmo tempo) pode
+  embaralhar a conversa. Se o `.jsonl` mudou por fora desde a última leitura, o Giano
+  recarrega e avisa antes de enviar.
+- Se o Claude Code não está instalado, mostra a mesma mensagem da verificação
+  (`claude_path` em Configurações).
+
+**Itens no chat**
+- **Citar**: no campo da mensagem, `@` abre um autocomplete dos itens do projeto (código e
+  título; aceita `@33`, `@MERC-33.1` ou parte do título). O item citado vira um chip. Ao
+  enviar, o Giano coloca o conteúdo atual do item (código, tipo, status, prioridade, tags
+  e texto) junto da mensagem, para o Claude não precisar buscar. No detalhe do item, o
+  botão "Citar no chat" leva o item para o chat aberto do projeto.
+- **Links**: todo código de item na conversa (`MERC-33`, `MERC-33.1`) vira link que abre
+  o item. Itens arquivados abrem também, marcados como arquivados.
+- **Alterações**: o Claude cria e altera itens pelo `giano` (skill e CLI), como já faz
+  fora do Giano. As mudanças seguem a regra normal de revisões: entram na revisão aberta
+  do projeto, se houver, senão cada uma vira a sua. Ao fim de cada resposta que usou o
+  `giano`, o app recarrega a lista de itens.
+- Depois: um servidor MCP do Giano com ferramentas próprias (listar, criar, atualizar,
+  status, adendo, arquivar). Com ele o app sabe exatamente o que mudou, e as mudanças de
+  um chat podem ir para uma revisão "Chat: <título>".
+
+**Etapas**
+1. **Feita.** Chat básico: tela, chat novo na pasta do repositório, retomar, streaming,
+   parar, ferramentas recolhidas, permissões, tabela `project_chats` (V7). Vieram junto:
+   renomear e desvincular, links nos códigos dos itens e recarregar a lista depois de uma
+   resposta que usou o `giano`.
+2. Vincular chats existentes (sugestões da pasta do repositório e "Outras pastas…").
+3. Itens no chat: `@`, chips, "Citar no chat".
+4. Servidor MCP do Giano e revisão por chat.
+
+- CLI: sem comando novo. A migração V7 vai para os dois lados para o CLI não quebrar no
+  banco compartilhado.
 
 ## Interface (TUI)
 - Barra lateral com os projetos; área principal com a tabela de itens (ordenável e

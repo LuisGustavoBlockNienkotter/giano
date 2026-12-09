@@ -1,0 +1,859 @@
+//! A chat with Claude Code in streaming mode: the process stays open while the chat is open
+//! and messages go in and out as JSON lines (the protocol of the Agent SDK):
+//!
+//! `claude -p --input-format stream-json --output-format stream-json --verbose
+//!  --include-partial-messages --permission-prompt-tool stdio ...`
+//!
+//! - In: `{"type":"user",...}` messages and `control_request`s (initialize, interrupt,
+//!   set_permission_mode); answers (`control_response`) to the permission requests.
+//! - Out: `system/init`, `stream_event` (text as it is written), `assistant` and `user`
+//!   (tool results) messages, `control_request` `can_use_tool` (ask the user) and `result`
+//!   (end of the turn).
+//!
+//! The conversation is kept by Claude Code in its session file
+//! (`~/.claude/projects/<folder>/<session_id>.jsonl`); `load_transcript` reads it back. That
+//! format is internal to Claude Code: only user/assistant messages and tool calls are read,
+//! anything else is ignored. The protocol is isolated here (see `claude_cli` for the
+//! one-shot print mode of "Atualizar e verificar").
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, UNIX_EPOCH};
+
+use serde::Serialize;
+use serde_json::{json, Value as Json};
+
+use crate::domain::Project;
+use crate::error::{Error, Result};
+use crate::process;
+
+/// Characters kept of a tool input or result (the conversation shows them collapsed).
+const DETAIL_CHARS: usize = 4000;
+const SUMMARY_CHARS: usize = 160;
+/// Entries shown of a long transcript (the most recent ones).
+const MAX_ENTRIES: usize = 800;
+
+/// Permission modes offered (Claude Code names): Perguntar, Aceitar edições, Planejar.
+pub const MODES: [&str; 3] = ["default", "acceptEdits", "plan"];
+
+/// `giano item ...` / `giano itens` run without asking (the chat manages the list).
+const ALLOWED_TOOLS: &str = "Bash(giano *),PowerShell(giano *)";
+/// Questions with options need a dialog of their own: Claude asks in the text instead.
+const DISALLOWED_TOOLS: &str = "AskUserQuestion";
+
+// ---------------------------------------------------------------------------
+// What the interface shows
+// ---------------------------------------------------------------------------
+
+/// One line of the conversation. Consecutive `Text`/`Tool` entries are one answer.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChatEntry {
+    User { text: String },
+    Text { text: String },
+    Tool { id: String, name: String, summary: String, input: String, result: Option<String>, is_error: bool },
+    /// Something about the conversation itself ("Resposta interrompida.").
+    Note { text: String },
+}
+
+/// Claude asks to use a tool; the user allows or denies it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PermissionRequest {
+    pub request_id: String,
+    pub tool: String,
+    pub summary: String,
+    /// Claude Code's own description of the call, when it gives one.
+    pub description: String,
+    pub input: String,
+    /// `ExitPlanMode`: the plan to approve (Markdown).
+    pub plan: Option<String>,
+    /// "Sempre neste chat" is possible (Claude Code suggested a rule or a mode).
+    pub can_always: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ChatEvent {
+    Init { session_id: String, model: String, permission_mode: String },
+    /// Text of the answer as it is written (replaced by the `Text` entry when it ends).
+    Delta { text: String },
+    Entry { entry: ChatEntry },
+    ToolResult { id: String, result: String, is_error: bool },
+    Permission { request: PermissionRequest },
+    /// The permission mode changed (approved plan, "Sempre" with a mode).
+    Mode { mode: String },
+    /// End of the turn.
+    Result {
+        is_error: bool,
+        message: Option<String>,
+        cost_usd: Option<f64>,
+        input_tokens: i64,
+        output_tokens: i64,
+        duration_ms: i64,
+        /// The answer ran `giano` (the list of items may have changed).
+        used_giano: bool,
+    },
+}
+
+// ---------------------------------------------------------------------------
+// Parsing the output (pure, tested)
+// ---------------------------------------------------------------------------
+
+/// A permission request as it came (the answer needs the input and the suggestions).
+#[derive(Debug, Clone)]
+struct Pending {
+    request: PermissionRequest,
+    tool: String,
+    input: Json,
+    suggestions: Vec<Json>,
+}
+
+#[derive(Debug)]
+enum Out {
+    Event(ChatEvent),
+    Permission(Pending),
+    /// A control request this app does not handle: answered with an error.
+    Unsupported(String),
+}
+
+#[derive(Debug, Default)]
+struct Parser {
+    cwd: PathBuf,
+    used_giano: bool,
+}
+
+impl Parser {
+    fn new(cwd: &Path) -> Self {
+        Parser { cwd: cwd.to_path_buf(), used_giano: false }
+    }
+
+    fn line(&mut self, line: &str) -> Vec<Out> {
+        let Ok(msg) = serde_json::from_str::<Json>(line.trim()) else {
+            return vec![];
+        };
+        let top_level = msg.get("parent_tool_use_id").is_none_or(Json::is_null);
+        match msg.get("type").and_then(Json::as_str).unwrap_or("") {
+            "system" if msg["subtype"] == "init" => vec![Out::Event(ChatEvent::Init {
+                session_id: str_of(&msg, "session_id"),
+                model: str_of(&msg, "model"),
+                permission_mode: str_of(&msg, "permissionMode"),
+            })],
+            "stream_event" if top_level => {
+                let ev = &msg["event"];
+                if ev["type"] == "content_block_delta" && ev["delta"]["type"] == "text_delta" {
+                    let text = ev["delta"]["text"].as_str().unwrap_or("").to_string();
+                    if !text.is_empty() {
+                        return vec![Out::Event(ChatEvent::Delta { text })];
+                    }
+                }
+                vec![]
+            }
+            "assistant" if top_level => {
+                for b in msg["message"]["content"].as_array().into_iter().flatten() {
+                    if b["type"] == "tool_use" {
+                        self.used_giano |= runs_giano(b["name"].as_str().unwrap_or(""), b["input"]["command"].as_str().unwrap_or(""));
+                    }
+                }
+                assistant_entries(&msg["message"], &self.cwd)
+                    .into_iter()
+                    .map(|entry| Out::Event(ChatEvent::Entry { entry }))
+                    .collect()
+            }
+            "user" if top_level => tool_results(&msg["message"])
+                .into_iter()
+                .map(|(id, result, is_error)| Out::Event(ChatEvent::ToolResult { id, result, is_error }))
+                .collect(),
+            "control_request" => {
+                let request_id = str_of(&msg, "request_id");
+                let req = &msg["request"];
+                if req["subtype"] != "can_use_tool" {
+                    return vec![Out::Unsupported(request_id)];
+                }
+                let tool = str_of(req, "tool_name");
+                let input = req.get("input").cloned().unwrap_or(json!({}));
+                let suggestions = req["permission_suggestions"].as_array().cloned().unwrap_or_default();
+                let plan = (tool == "ExitPlanMode").then(|| str_of(&input, "plan")).filter(|p| !p.is_empty());
+                vec![Out::Permission(Pending {
+                    request: PermissionRequest {
+                        request_id,
+                        summary: tool_summary(&tool, &input, &self.cwd),
+                        description: str_of(req, "description"),
+                        input: detail(&pretty(&input)),
+                        can_always: !suggestions.is_empty() && tool != "ExitPlanMode",
+                        plan,
+                        tool: Some(str_of(req, "display_name")).filter(|d| !d.is_empty()).unwrap_or_else(|| tool.clone()),
+                    },
+                    tool,
+                    input,
+                    suggestions,
+                })]
+            }
+            "result" => {
+                let is_error = msg["is_error"].as_bool().unwrap_or(false) || msg["subtype"] != "success";
+                let message = is_error.then(|| {
+                    let text = str_of(&msg, "result");
+                    let errors: Vec<String> = msg["errors"]
+                        .as_array()
+                        .map(|a| a.iter().filter_map(|e| e.as_str().map(String::from)).collect())
+                        .unwrap_or_default();
+                    if !text.trim().is_empty() {
+                        text
+                    } else if !errors.is_empty() {
+                        errors.join("\n")
+                    } else {
+                        str_of(&msg, "subtype")
+                    }
+                });
+                let usage = &msg["usage"];
+                let n = |k: &str| usage[k].as_i64().unwrap_or(0);
+                let used_giano = std::mem::take(&mut self.used_giano);
+                vec![Out::Event(ChatEvent::Result {
+                    is_error,
+                    message,
+                    cost_usd: msg["total_cost_usd"].as_f64(),
+                    input_tokens: n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens"),
+                    output_tokens: n("output_tokens"),
+                    duration_ms: msg["duration_ms"].as_i64().unwrap_or(0),
+                    used_giano,
+                })]
+            }
+            _ => vec![],
+        }
+    }
+}
+
+fn str_of(v: &Json, key: &str) -> String {
+    v.get(key).and_then(Json::as_str).unwrap_or("").to_string()
+}
+
+fn pretty(v: &Json) -> String {
+    serde_json::to_string_pretty(v).unwrap_or_default()
+}
+
+fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut t: String = text.chars().take(max).collect();
+    t.push('…');
+    t
+}
+
+fn detail(text: &str) -> String {
+    truncate(text, DETAIL_CHARS)
+}
+
+/// The text/tool entries of an assistant message (thinking is not shown).
+fn assistant_entries(message: &Json, cwd: &Path) -> Vec<ChatEntry> {
+    let Some(blocks) = message["content"].as_array() else {
+        return match message["content"].as_str() {
+            Some(t) if !t.trim().is_empty() => vec![ChatEntry::Text { text: t.to_string() }],
+            _ => vec![],
+        };
+    };
+    blocks
+        .iter()
+        .filter_map(|b| match b["type"].as_str()? {
+            "text" => {
+                let text = b["text"].as_str().unwrap_or("");
+                (!text.trim().is_empty()).then(|| ChatEntry::Text { text: text.to_string() })
+            }
+            "tool_use" => {
+                let name = str_of(b, "name");
+                let input = b.get("input").cloned().unwrap_or(json!({}));
+                Some(ChatEntry::Tool {
+                    id: str_of(b, "id"),
+                    summary: tool_summary(&name, &input, cwd),
+                    input: detail(&pretty(&input)),
+                    name,
+                    result: None,
+                    is_error: false,
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `(tool_use_id, text, is_error)` of the tool results in a user message.
+fn tool_results(message: &Json) -> Vec<(String, String, bool)> {
+    let Some(blocks) = message["content"].as_array() else {
+        return vec![];
+    };
+    blocks
+        .iter()
+        .filter(|b| b["type"] == "tool_result")
+        .map(|b| {
+            let text = match &b["content"] {
+                Json::String(s) => s.clone(),
+                Json::Array(parts) => parts
+                    .iter()
+                    .filter_map(|p| match p["type"].as_str() {
+                        Some("text") => p["text"].as_str().map(String::from),
+                        Some("image") => Some("[imagem]".to_string()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => String::new(),
+            };
+            (str_of(b, "tool_use_id"), detail(&text), b["is_error"].as_bool().unwrap_or(false))
+        })
+        .collect()
+}
+
+/// The text the user wrote in a user message (None = not something the user typed).
+fn user_text(message: &Json) -> Option<String> {
+    let text = match &message["content"] {
+        Json::String(s) => s.clone(),
+        Json::Array(parts) => parts
+            .iter()
+            .filter(|p| p["type"] == "text")
+            .filter_map(|p| p["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    let trimmed = text.trim();
+    // Commands, their output and reminders are written by Claude Code, not typed.
+    (!trimmed.is_empty() && !trimmed.starts_with('<')).then_some(text)
+}
+
+/// A shell command that runs `giano` (`giano item novo ...`, `cd x && giano itens`).
+fn runs_giano(tool: &str, command: &str) -> bool {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"(?m)(^|[\s;&|(])giano(\.exe)?(\s|$)").unwrap());
+    (tool == "Bash" || tool == "PowerShell") && re.is_match(command)
+}
+
+/// One line about a tool call: the command, the file, the pattern...
+pub fn tool_summary(name: &str, input: &Json, cwd: &Path) -> String {
+    let s = |k: &str| input.get(k).and_then(Json::as_str).map(str::trim).filter(|v| !v.is_empty());
+    let text = match name {
+        "Bash" | "PowerShell" => s("command").map(String::from),
+        "Read" | "Write" | "Edit" | "MultiEdit" => s("file_path").map(|p| relative(p, cwd)),
+        "NotebookEdit" => s("notebook_path").map(|p| relative(p, cwd)),
+        "Grep" => s("pattern").map(|p| match s("path") {
+            Some(dir) => format!("{p}  em {}", relative(dir, cwd)),
+            None => p.to_string(),
+        }),
+        "Glob" => s("pattern").map(String::from),
+        "WebFetch" => s("url").map(String::from),
+        "WebSearch" => s("query").map(String::from),
+        "Task" | "Agent" => s("description").map(String::from),
+        "Skill" => s("skill").map(String::from),
+        "ExitPlanMode" => Some("plano pronto para aprovar".to_string()),
+        "TodoWrite" => Some("lista de tarefas".to_string()),
+        _ => None,
+    }
+    .or_else(|| input.as_object()?.values().find_map(|v| v.as_str().map(String::from)))
+    .unwrap_or_default();
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+    let more = text.trim().lines().count() > 1;
+    truncate(&format!("{line}{}", if more { " …" } else { "" }), SUMMARY_CHARS)
+}
+
+/// A path inside the folder of the chat, relative to it (`src/a.rs`).
+fn relative(path: &str, cwd: &Path) -> String {
+    let norm = |p: &str| p.replace('\\', "/");
+    let (p, base) = (norm(path), norm(&cwd.to_string_lossy()));
+    let base = base.trim_end_matches('/');
+    if p.len() > base.len() + 1 && p[..base.len()].eq_ignore_ascii_case(base) && p.as_bytes()[base.len()] == b'/' {
+        return p[base.len() + 1..].to_string();
+    }
+    p
+}
+
+// ---------------------------------------------------------------------------
+// Session files (history)
+// ---------------------------------------------------------------------------
+
+/// Claude Code's own folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`).
+fn claude_dir() -> Option<PathBuf> {
+    match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        Some(d) => Some(PathBuf::from(d)),
+        None => dirs::home_dir().map(|h| h.join(".claude")),
+    }
+}
+
+/// `C:\dev\giano` → `C--dev-giano` (how Claude Code names the folder of a project's sessions).
+pub fn project_folder_name(cwd: &str) -> String {
+    cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
+/// The session file of a chat: in the folder of `cwd`, else searched in every folder.
+pub fn transcript_path(session_id: &str, cwd: &str) -> Option<PathBuf> {
+    let projects = claude_dir()?.join("projects");
+    let file = format!("{session_id}.jsonl");
+    let direct = projects.join(project_folder_name(cwd)).join(&file);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    fs::read_dir(&projects).ok()?.flatten().map(|d| d.path().join(&file)).find(|p| p.is_file())
+}
+
+/// Id of a new session (`--session-id`), so the chat is linked before Claude answers.
+pub fn new_session_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// When the session file last changed (ms), to notice a change made outside the Giano.
+pub fn transcript_mtime(path: &Path) -> Option<u64> {
+    let t = fs::metadata(path).ok()?.modified().ok()?;
+    Some(t.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64)
+}
+
+/// The conversation stored in a session file (the most recent `MAX_ENTRIES` entries).
+pub fn load_transcript(path: &Path, cwd: &Path) -> Result<Vec<ChatEntry>> {
+    let file = fs::File::open(path)?;
+    let mut entries: Vec<ChatEntry> = Vec::new();
+    let mut tools: HashMap<String, usize> = HashMap::new();
+    for line in BufReader::new(file).lines() {
+        let Ok(line) = line else { continue };
+        // Most lines are bookkeeping of Claude Code: parse only the messages.
+        if !line.contains("\"type\":\"user\"") && !line.contains("\"type\":\"assistant\"") {
+            continue;
+        }
+        let Ok(msg) = serde_json::from_str::<Json>(&line) else { continue };
+        let flag = |k: &str| msg[k].as_bool().unwrap_or(false);
+        if flag("isSidechain") || flag("isMeta") || flag("isCompactSummary") {
+            continue;
+        }
+        match msg["type"].as_str() {
+            Some("assistant") => {
+                for e in assistant_entries(&msg["message"], cwd) {
+                    if let ChatEntry::Tool { id, .. } = &e {
+                        tools.insert(id.clone(), entries.len());
+                    }
+                    entries.push(e);
+                }
+            }
+            Some("user") => {
+                let results = tool_results(&msg["message"]);
+                for (id, text, error) in &results {
+                    if let Some(ChatEntry::Tool { result, is_error, .. }) = tools.get(id).and_then(|&i| entries.get_mut(i)) {
+                        *result = Some(text.clone());
+                        *is_error = *error;
+                    }
+                }
+                if results.is_empty() {
+                    if let Some(text) = user_text(&msg["message"]) {
+                        entries.push(if text.trim_start().starts_with("[Request interrupted") {
+                            ChatEntry::Note { text: "Resposta interrompida.".into() }
+                        } else {
+                            ChatEntry::User { text }
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if entries.len() > MAX_ENTRIES {
+        entries.drain(..entries.len() - MAX_ENTRIES);
+    }
+    Ok(entries)
+}
+
+/// What Claude is told about the chat (one line: a `.cmd` launcher does not take newlines).
+pub fn system_prompt(project: &Project) -> String {
+    let c = &project.code;
+    format!(
+        "Este chat foi aberto no Giano (o gerenciador de melhorias do usuário) e pertence ao projeto {c} \
+         ({name}); a pasta atual é o repositório desse projeto. Os itens da lista do projeto têm \
+         códigos {c}-N (adendos: {c}-N.M). Para consultar, criar ou alterar itens use o comando \
+         `giano` (skill giano), com -p {c} ou os códigos {c}-N; nunca abra o banco do Giano \
+         diretamente. Ao citar um item, escreva o código ({c}-12): no Giano ele vira um link. \
+         Quando abrir um pull request para um item, vincule-o com `giano item pr {c}-N URL` \
+         (o item passa para Desenvolvido).",
+        name = project.name.replace(['\n', '\r'], " ")
+    )
+}
+
+// ---------------------------------------------------------------------------
+// The process
+// ---------------------------------------------------------------------------
+
+pub struct StartOptions<'a> {
+    pub exe: &'a Path,
+    pub cwd: &'a Path,
+    pub session_id: &'a str,
+    /// Continue the session (`--resume`) instead of creating it (`--session-id`).
+    pub resume: bool,
+    pub mode: &'a str,
+    pub system_prompt: &'a str,
+}
+
+/// The pipes the reader thread consumes (`Session::read`).
+pub struct Streams {
+    stdout: ChildStdout,
+    stderr: ChildStderr,
+}
+
+/// How the user answered a permission request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    Allow,
+    /// Allow and follow Claude Code's suggestion (a rule or a mode) for the rest of the chat.
+    Always,
+    Deny,
+}
+
+/// The process ended.
+#[derive(Debug, Clone, Serialize)]
+pub struct Exit {
+    pub code: Option<i32>,
+    /// What it wrote to stderr, when it failed.
+    pub error: Option<String>,
+}
+
+pub struct Session {
+    cwd: PathBuf,
+    stdin: Mutex<Option<ChildStdin>>,
+    child: Mutex<Child>,
+    pending: Mutex<Vec<Pending>>,
+    busy: AtomicBool,
+    close_when_idle: AtomicBool,
+    interrupted: AtomicBool,
+    seq: AtomicU64,
+}
+
+pub fn valid_mode(mode: &str) -> &str {
+    MODES.iter().copied().find(|m| *m == mode).unwrap_or("default")
+}
+
+impl Session {
+    pub fn start(opts: StartOptions<'_>) -> Result<(Arc<Session>, Streams)> {
+        let mut cmd = process::command(opts.exe);
+        cmd.current_dir(opts.cwd)
+            .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
+            .args(["--include-partial-messages", "--permission-prompt-tool", "stdio"])
+            .args(["--permission-mode", valid_mode(opts.mode)])
+            .args(["--allowedTools", ALLOWED_TOOLS, "--disallowedTools", DISALLOWED_TOOLS])
+            .args(["--append-system-prompt", opts.system_prompt])
+            .args([if opts.resume { "--resume" } else { "--session-id" }, opts.session_id])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| Error::validation(format!("Não foi possível executar o Claude Code ({}): {e}", opts.exe.display())))?;
+        let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            let _ = child.kill();
+            return Err(Error::validation("Não foi possível conversar com o Claude Code."));
+        };
+        let session = Arc::new(Session {
+            cwd: opts.cwd.to_path_buf(),
+            stdin: Mutex::new(Some(stdin)),
+            child: Mutex::new(child),
+            pending: Mutex::new(Vec::new()),
+            busy: AtomicBool::new(false),
+            close_when_idle: AtomicBool::new(false),
+            interrupted: AtomicBool::new(false),
+            seq: AtomicU64::new(0),
+        });
+        session.control(json!({ "subtype": "initialize" }))?;
+        Ok((session, Streams { stdout, stderr }))
+    }
+
+    fn write(&self, msg: &Json) -> Result<()> {
+        let mut guard = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
+        let pipe = guard.as_mut().ok_or_else(|| Error::validation("O Claude Code já foi encerrado neste chat."))?;
+        let mut line = msg.to_string();
+        line.push('\n');
+        pipe.write_all(line.as_bytes())
+            .and_then(|_| pipe.flush())
+            .map_err(|_| Error::validation("O Claude Code foi encerrado; envie de novo para retomar o chat."))
+    }
+
+    fn control(&self, request: Json) -> Result<()> {
+        let id = format!("giano-{}", self.seq.fetch_add(1, Ordering::SeqCst) + 1);
+        self.write(&json!({ "type": "control_request", "request_id": id, "request": request }))
+    }
+
+    pub fn send(&self, text: &str) -> Result<()> {
+        self.close_when_idle.store(false, Ordering::SeqCst);
+        self.interrupted.store(false, Ordering::SeqCst);
+        self.write(&json!({
+            "type": "user",
+            "message": { "role": "user", "content": text },
+            "parent_tool_use_id": null,
+            "session_id": "",
+        }))?;
+        self.busy.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst)
+    }
+
+    /// The permission requests not answered yet (shown again when the chat is reopened).
+    pub fn pending(&self) -> Vec<PermissionRequest> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|p| p.request.clone()).collect()
+    }
+
+    /// Answer a permission request. Returns the new permission mode, when it changed.
+    pub fn answer(&self, request_id: &str, decision: Decision) -> Result<Option<String>> {
+        let pending = {
+            let mut list = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            let i = list
+                .iter()
+                .position(|p| p.request.request_id == request_id)
+                .ok_or_else(|| Error::validation("Esse pedido de permissão já foi respondido."))?;
+            list.remove(i)
+        };
+        let (response, mode) = permission_response(&pending, decision);
+        self.write(&json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": request_id, "response": response },
+        }))?;
+        Ok(mode)
+    }
+
+    /// Stop the answer being written (the session stays open).
+    pub fn interrupt(&self) -> Result<()> {
+        if !self.is_busy() {
+            return Ok(());
+        }
+        self.interrupted.store(true, Ordering::SeqCst);
+        self.control(json!({ "subtype": "interrupt" }))
+    }
+
+    pub fn set_mode(&self, mode: &str) -> Result<()> {
+        self.control(json!({ "subtype": "set_permission_mode", "mode": valid_mode(mode) }))
+    }
+
+    /// End the process: now when idle, else at the end of the answer.
+    pub fn release(&self) {
+        if self.is_busy() {
+            self.close_when_idle.store(true, Ordering::SeqCst);
+        } else {
+            self.close();
+        }
+    }
+
+    /// Closing stdin is the end of the conversation: Claude Code exits.
+    pub fn close(&self) {
+        self.stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
+    pub fn kill(&self) {
+        self.close();
+        let _ = self.child.lock().unwrap_or_else(|e| e.into_inner()).kill();
+    }
+
+    /// Read the output until the process ends (blocking: run it on its own thread).
+    pub fn read(&self, streams: Streams, on_event: &mut dyn FnMut(ChatEvent)) -> Exit {
+        let Streams { stdout, mut stderr } = streams;
+        let errors = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+        let mut parser = Parser::new(&self.cwd);
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            for out in parser.line(&line) {
+                match out {
+                    Out::Event(ChatEvent::Result { is_error, message, cost_usd, input_tokens, output_tokens, duration_ms, used_giano }) => {
+                        self.busy.store(false, Ordering::SeqCst);
+                        self.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                        let interrupted = self.interrupted.swap(false, Ordering::SeqCst);
+                        let message = if interrupted { Some("Resposta interrompida.".to_string()) } else { message };
+                        on_event(ChatEvent::Result { is_error, message, cost_usd, input_tokens, output_tokens, duration_ms, used_giano });
+                        if self.close_when_idle.load(Ordering::SeqCst) {
+                            self.close();
+                        }
+                    }
+                    Out::Event(e) => on_event(e),
+                    Out::Permission(p) => {
+                        let request = p.request.clone();
+                        self.pending.lock().unwrap_or_else(|e| e.into_inner()).push(p);
+                        on_event(ChatEvent::Permission { request });
+                    }
+                    Out::Unsupported(request_id) => {
+                        let _ = self.write(&json!({
+                            "type": "control_response",
+                            "response": { "subtype": "error", "request_id": request_id, "error": "Não suportado pelo Giano." },
+                        }));
+                    }
+                }
+            }
+        }
+        self.close();
+        self.busy.store(false, Ordering::SeqCst);
+        let code = loop {
+            let status = self.child.lock().unwrap_or_else(|e| e.into_inner()).try_wait();
+            match status {
+                Ok(Some(s)) => break s.code(),
+                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                Err(_) => break None,
+            }
+        };
+        let stderr = errors.join().unwrap_or_default();
+        let failed = code.is_some_and(|c| c != 0);
+        Exit { code, error: (failed && !stderr.trim().is_empty()).then(|| truncate(stderr.trim(), 2000)) }
+    }
+}
+
+/// The body of the answer to a permission request, and the mode it switches to (if any).
+fn permission_response(p: &Pending, decision: Decision) -> (Json, Option<String>) {
+    match decision {
+        Decision::Deny => {
+            let message = if p.tool == "ExitPlanMode" {
+                "O usuário não aprovou o plano: continue planejando e pergunte o que mudar."
+            } else {
+                "O usuário negou o uso desta ferramenta."
+            };
+            (json!({ "behavior": "deny", "message": message }), None)
+        }
+        Decision::Allow | Decision::Always => {
+            let mut updates: Vec<Json> = if decision == Decision::Always { p.suggestions.clone() } else { vec![] };
+            if p.tool == "ExitPlanMode" {
+                // Approving the plan leaves plan mode (to ask before each change).
+                updates = vec![json!({ "type": "setMode", "mode": "default", "destination": "session" })];
+            }
+            let mode = updates.iter().rev().find(|u| u["type"] == "setMode").map(|u| str_of(u, "mode"));
+            let mut body = json!({ "behavior": "allow", "updatedInput": p.input });
+            if !updates.is_empty() {
+                body["updatedPermissions"] = Json::Array(updates);
+            }
+            (body, mode)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cwd() -> PathBuf {
+        PathBuf::from(r"C:\dev\proj")
+    }
+
+    fn events(lines: &[&str]) -> Vec<Out> {
+        let mut p = Parser::new(&cwd());
+        lines.iter().flat_map(|l| p.line(l)).collect()
+    }
+
+    #[test]
+    fn a_turn_with_a_tool() {
+        let out = events(&[
+            r#"{"type":"system","subtype":"init","session_id":"s1","model":"claude-x","permissionMode":"default"}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Vou "}},"parent_tool_use_id":null}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ver"}},"parent_tool_use_id":"toolu_sub"}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":""},{"type":"text","text":"Vou ver"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"giano itens -p MERC\nmais","description":"Lista"}}]},"parent_tool_use_id":null}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"t1","type":"tool_result","content":[{"type":"text","text":"MERC-1 Login"}]}]},"parent_tool_use_id":null}"#,
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"ok","total_cost_usd":0.01,"duration_ms":900,"usage":{"input_tokens":2,"cache_read_input_tokens":10,"output_tokens":7}}"#,
+            "not json",
+        ]);
+        let evs: Vec<ChatEvent> = out.into_iter().map(|o| match o { Out::Event(e) => e, other => panic!("{other:?}") }).collect();
+        assert_eq!(evs[0], ChatEvent::Init { session_id: "s1".into(), model: "claude-x".into(), permission_mode: "default".into() });
+        assert_eq!(evs[1], ChatEvent::Delta { text: "Vou ".into() });
+        assert_eq!(evs[2], ChatEvent::Entry { entry: ChatEntry::Text { text: "Vou ver".into() } });
+        match &evs[3] {
+            ChatEvent::Entry { entry: ChatEntry::Tool { id, name, summary, .. } } => {
+                assert_eq!((id.as_str(), name.as_str(), summary.as_str()), ("t1", "Bash", "giano itens -p MERC …"));
+            }
+            e => panic!("{e:?}"),
+        }
+        assert_eq!(evs[4], ChatEvent::ToolResult { id: "t1".into(), result: "MERC-1 Login".into(), is_error: false });
+        assert_eq!(
+            evs[5],
+            ChatEvent::Result {
+                is_error: false,
+                message: None,
+                cost_usd: Some(0.01),
+                input_tokens: 12,
+                output_tokens: 7,
+                duration_ms: 900,
+                used_giano: true
+            }
+        );
+        assert_eq!(evs.len(), 6);
+    }
+
+    #[test]
+    fn errors_and_permissions() {
+        let out = events(&[
+            r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Write","display_name":"Write","input":{"file_path":"C:\\dev\\proj\\src\\a.rs","content":"x"},"description":"a.rs","permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"}]}}"#,
+            r#"{"type":"control_request","request_id":"r2","request":{"subtype":"hook_callback"}}"#,
+            r#"{"type":"result","subtype":"error_max_turns","is_error":true,"result":"","usage":{}}"#,
+        ]);
+        let Out::Permission(p) = &out[0] else { panic!("{:?}", out[0]) };
+        assert_eq!(p.request.summary, "src/a.rs");
+        assert!(p.request.can_always && p.request.plan.is_none());
+        let (body, mode) = permission_response(p, Decision::Always);
+        assert_eq!(body["behavior"], "allow");
+        assert_eq!(body["updatedInput"]["content"], "x");
+        assert_eq!(body["updatedPermissions"][0]["mode"], "acceptEdits");
+        assert_eq!(mode.as_deref(), Some("acceptEdits"));
+        let (body, mode) = permission_response(p, Decision::Allow);
+        assert!(body.get("updatedPermissions").is_none() && mode.is_none());
+        assert_eq!(permission_response(p, Decision::Deny).0["behavior"], "deny");
+        assert!(matches!(&out[1], Out::Unsupported(id) if id == "r2"));
+        assert!(matches!(&out[2], Out::Event(ChatEvent::Result { is_error: true, message: Some(m), .. }) if m == "error_max_turns"));
+    }
+
+    #[test]
+    fn approving_a_plan_leaves_plan_mode() {
+        let out = events(&[
+            r###"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"## Plano"},"permission_suggestions":[]}}"###,
+        ]);
+        let Out::Permission(p) = &out[0] else { panic!() };
+        assert_eq!(p.request.plan.as_deref(), Some("## Plano"));
+        assert!(!p.request.can_always);
+        let (body, mode) = permission_response(p, Decision::Allow);
+        assert_eq!(body["updatedPermissions"][0]["mode"], "default");
+        assert_eq!(mode.as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let lines = [
+            r#"{"type":"queue-operation","content":"oi"}"#,
+            r#"{"type":"user","message":{"role":"user","content":"Crie o arquivo"},"isSidechain":false}"#,
+            r#"{"type":"user","message":{"role":"user","content":"<command-name>/clear</command-name>"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"lembrete"},"isMeta":true}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Write","input":{"file_path":"C:\\dev\\proj\\a.txt","content":"oi"}}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"sub"}]},"isSidechain":true}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"t1","type":"tool_result","content":"falhou","is_error":true}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Pronto"}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
+        ];
+        fs::write(&path, lines.join("\n")).unwrap();
+        let entries = load_transcript(&path, &cwd()).unwrap();
+        assert_eq!(entries.len(), 4, "{entries:?}");
+        assert_eq!(entries[0], ChatEntry::User { text: "Crie o arquivo".into() });
+        match &entries[1] {
+            ChatEntry::Tool { summary, result, is_error, .. } => {
+                assert_eq!(summary, "a.txt");
+                assert_eq!(result.as_deref(), Some("falhou"));
+                assert!(*is_error);
+            }
+            e => panic!("{e:?}"),
+        }
+        assert_eq!(entries[2], ChatEntry::Text { text: "Pronto".into() });
+        assert_eq!(entries[3], ChatEntry::Note { text: "Resposta interrompida.".into() });
+    }
+
+    #[test]
+    fn helpers() {
+        assert_eq!(project_folder_name(r"C:\Users\x\dev\my_repo.v2"), "C--Users-x-dev-my-repo-v2");
+        assert!(runs_giano("PowerShell", "giano item novo -p X"));
+        assert!(!runs_giano("Bash", "cat giano.txt"));
+        assert!(!runs_giano("Read", "giano"));
+        assert_eq!(relative(r"C:\DEV\proj\src\x.rs", &cwd()), "src/x.rs");
+        assert_eq!(relative(r"D:\other\x.rs", &cwd()), "D:/other/x.rs");
+        assert_eq!(valid_mode("bypassPermissions"), "default");
+    }
+}

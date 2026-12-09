@@ -5,6 +5,7 @@
 //! the desktop app can be used side by side. No UI code lives here.
 
 pub mod claude_cli;
+pub mod claude_session;
 pub mod config;
 pub mod db;
 pub mod domain;

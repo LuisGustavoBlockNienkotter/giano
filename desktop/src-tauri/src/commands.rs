@@ -16,11 +16,12 @@ use giano_core::domain::{
     Choice, ItemData, ItemStatus, ItemType, ItemView, Note, NoteStatus, Priority, Project, Revision, RevisionDiff,
 };
 use giano_core::claude_cli;
-use giano_core::domain::RepoCheck;
+use giano_core::claude_session::{self, ChatEntry, ChatEvent, Decision, PermissionRequest, Session, StartOptions};
+use giano_core::domain::{ProjectChat, RepoCheck};
 use giano_core::services::exports::{ClaudeOptions, HtmlOptions};
 use giano_core::services::repo::{self as repo_service, Analysis, RepoInfo};
 use giano_core::services::formatting::{diff_markdown, item_preview};
-use giano_core::services::items::Archived;
+use giano_core::services::items::{Archived, PrLinkResult};
 use giano_core::services::markdown;
 use giano_core::services::notes::NoteInput;
 use giano_core::services::search::SearchHit;
@@ -238,6 +239,8 @@ pub struct ProjectView {
     /// Every item at `rev`, archived ones included (the interface splits list/archive and
     /// finds originals/addenda here, without more round trips).
     items: Vec<ItemView>,
+    /// Pull requests linked to the items, by item id (not versioned: the same at every revision).
+    prs: std::collections::BTreeMap<i64, Vec<giano_core::domain::ItemPr>>,
 }
 
 #[tauri::command]
@@ -252,6 +255,7 @@ pub async fn load_project(app: AppHandle, project_id: i64, rev: Option<i64>) -> 
         let rev = rev.filter(|r| (0..=latest_rev).contains(r)).unwrap_or(latest_rev);
         Ok(ProjectView {
             items: items.list_items(project_id, Some(rev), Archived::Any)?,
+            prs: items.prs_by_item(project_id)?,
             revision: items.revision(project_id, rev)?,
             project,
             latest_rev,
@@ -407,6 +411,18 @@ pub async fn set_archived_many(app: AppHandle, item_ids: Vec<i64>, archived: boo
 #[tauri::command]
 pub async fn set_control_date(app: AppHandle, item_ids: Vec<i64>, day: Option<String>) -> CmdResult<Vec<ItemView>> {
     run(&app, move |g| Ok(g.items().set_control_date(&item_ids, day.as_deref())?)).await
+}
+
+/// Link a pull request to items; the ones not done yet move to "Desenvolvido" (one revision).
+#[tauri::command]
+pub async fn link_pr(app: AppHandle, item_ids: Vec<i64>, url: String, set_developed: bool) -> CmdResult<PrLinkResult> {
+    run(&app, move |g| Ok(g.items().link_pr(&item_ids, &url, set_developed)?)).await
+}
+
+/// Remove a pull request from an item (the status does not change; no revision).
+#[tauri::command]
+pub async fn unlink_pr(app: AppHandle, item_id: i64, url: String) -> CmdResult<()> {
+    run(&app, move |g| Ok(g.items().unlink_pr(item_id, &url)?)).await
 }
 
 /// One revision for all the items that really change, all or nothing. Emits `progress` events.
@@ -858,12 +874,258 @@ pub async fn open_repo_file(app: AppHandle, project_id: i64, path: String, line:
 }
 
 // ---------------------------------------------------------------------------
+// Chats of a project (Claude Code in streaming mode)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct ChatHistory {
+    chat: ProjectChat,
+    entries: Vec<ChatEntry>,
+    /// A Claude Code process is open for the chat.
+    live: bool,
+    /// It is answering.
+    busy: bool,
+    /// Permission requests waiting for an answer.
+    pending: Vec<PermissionRequest>,
+}
+
+#[derive(Clone, Serialize)]
+struct ChatEventPayload {
+    chat_id: i64,
+    event: ChatEvent,
+}
+
+#[derive(Clone, Serialize)]
+struct ChatExitPayload {
+    chat_id: i64,
+    code: Option<i32>,
+    error: Option<String>,
+}
+
+fn live_session(app: &AppHandle, chat_id: i64) -> Option<Arc<Session>> {
+    app.state::<AppState>().chats.lock().unwrap_or_else(|e| e.into_inner()).get(&chat_id).cloned()
+}
+
+fn transcript_mtime_of(chat: &ProjectChat) -> Option<u64> {
+    claude_session::transcript_path(&chat.session_id, &chat.cwd).and_then(|p| claude_session::transcript_mtime(&p))
+}
+
+fn remember_seen(app: &AppHandle, chat_id: i64, mtime: Option<u64>) {
+    let state = app.state::<AppState>();
+    let mut seen = state.chat_seen.lock().unwrap_or_else(|e| e.into_inner());
+    match mtime {
+        Some(m) => seen.insert(chat_id, m),
+        None => seen.remove(&chat_id),
+    };
+}
+
+#[tauri::command]
+pub async fn list_chats(app: AppHandle, project_id: i64) -> CmdResult<Vec<ProjectChat>> {
+    run(&app, move |g| Ok(g.chats().list(project_id)?)).await
+}
+
+/// The conversation of a chat (its session file) and the state of its process.
+#[tauri::command]
+pub async fn chat_history(app: AppHandle, chat_id: i64) -> CmdResult<ChatHistory> {
+    let chat = run(&app, move |g| Ok(g.chats().get(chat_id)?)).await?;
+    let session = live_session(&app, chat_id);
+    let events = app.clone();
+    blocking(move || {
+        let mut entries = Vec::new();
+        if chat.local {
+            if let Some(path) = claude_session::transcript_path(&chat.session_id, &chat.cwd) {
+                entries = claude_session::load_transcript(&path, std::path::Path::new(&chat.cwd))?;
+                if session.is_none() {
+                    remember_seen(&events, chat_id, claude_session::transcript_mtime(&path));
+                }
+            }
+        }
+        Ok(ChatHistory {
+            live: session.is_some(),
+            busy: session.as_ref().is_some_and(|s| s.is_busy()),
+            pending: session.as_ref().map(|s| s.pending()).unwrap_or_default(),
+            chat,
+            entries,
+        })
+    })
+    .await
+}
+
+/// Start the Claude Code process of a chat and the thread that reads it (`chat` events).
+fn start_session(app: &AppHandle, chat_id: i64, opts: StartOptions<'_>) -> CmdResult<Arc<Session>> {
+    let (session, streams) = Session::start(opts)?;
+    app.state::<AppState>().chats.lock().unwrap_or_else(|e| e.into_inner()).insert(chat_id, session.clone());
+    let events = app.clone();
+    let reader = session.clone();
+    std::thread::spawn(move || {
+        let exit = reader.read(streams, &mut |event| {
+            let _ = events.emit("chat", ChatEventPayload { chat_id, event });
+        });
+        let state = events.state::<AppState>();
+        {
+            let mut chats = state.chats.lock().unwrap_or_else(|e| e.into_inner());
+            if chats.get(&chat_id).is_some_and(|s| Arc::ptr_eq(s, &reader)) {
+                chats.remove(&chat_id);
+            }
+        }
+        // What the process wrote is not an outside change.
+        let seen = tauri::async_runtime::block_on(run(&events, move |g| Ok(g.chats().get(chat_id)?)))
+            .ok()
+            .and_then(|c| transcript_mtime_of(&c));
+        remember_seen(&events, chat_id, seen);
+        let _ = events.emit("chat_exit", ChatExitPayload { chat_id, code: exit.code, error: exit.error });
+    });
+    Ok(session)
+}
+
+fn claude_exe() -> CmdResult<PathBuf> {
+    claude_cli::find().ok_or_else(|| CmdError::new("validation", claude_cli::not_found_message()))
+}
+
+/// Send a message. Without `chat_id` a new chat is created in the repository of the project;
+/// a chat without a process is resumed (`--resume`), unless its session changed outside the
+/// Giano since it was read (error `conflict`: the interface reloads it).
+#[tauri::command]
+pub async fn chat_send(
+    app: AppHandle,
+    project_id: i64,
+    chat_id: Option<i64>,
+    text: String,
+    mode: String,
+) -> CmdResult<ProjectChat> {
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return Err(CmdError::new("validation", "Escreva a mensagem."));
+    }
+    let Some(chat_id) = chat_id else {
+        let plan = run(&app, move |g| Ok(g.chats().new_chat_plan(project_id)?)).await?;
+        let exe = claude_exe()?;
+        let session_id = claude_session::new_session_id();
+        let cwd = plan.cwd.to_string_lossy().into_owned();
+        // Linked first: the chat must exist when the first events arrive.
+        let (sid, first, dir) = (session_id.clone(), text.clone(), cwd.clone());
+        let chat = run(&app, move |g| Ok(g.chats().create(project_id, &sid, &first, &dir)?)).await?;
+        let started = (|| -> CmdResult<()> {
+            let prompt = claude_session::system_prompt(&plan.project);
+            let session = start_session(
+                &app,
+                chat.id,
+                StartOptions { exe: &exe, cwd: &plan.cwd, session_id: &session_id, resume: false, mode: &mode, system_prompt: &prompt },
+            )?;
+            session.send(&text)?;
+            Ok(())
+        })();
+        if let Err(e) = started {
+            let id = chat.id;
+            let _ = run(&app, move |g| Ok(g.chats().unlink(id)?)).await;
+            return Err(e);
+        }
+        return Ok(chat);
+    };
+
+    let session = match live_session(&app, chat_id) {
+        Some(s) => s,
+        None => {
+            let (chat, project) = run(&app, move |g| Ok(g.chats().resume_plan(chat_id)?)).await?;
+            let seen = app.state::<AppState>().chat_seen.lock().unwrap_or_else(|e| e.into_inner()).get(&chat_id).copied();
+            let now = transcript_mtime_of(&chat);
+            if seen.is_some() && now != seen {
+                return Err(CmdError::new(
+                    "conflict",
+                    "A conversa mudou fora do Giano (no app do Claude ou no terminal?). Recarreguei o chat: confira e envie de novo.",
+                ));
+            }
+            let exe = claude_exe()?;
+            let prompt = claude_session::system_prompt(&project);
+            let cwd = PathBuf::from(&chat.cwd);
+            start_session(
+                &app,
+                chat_id,
+                StartOptions { exe: &exe, cwd: &cwd, session_id: &chat.session_id, resume: true, mode: &mode, system_prompt: &prompt },
+            )?
+        }
+    };
+    if session.is_busy() {
+        return Err(CmdError::new("validation", "O Claude ainda está respondendo: espere ou pare a resposta."));
+    }
+    session.send(&text)?;
+    run(&app, move |g| {
+        g.chats().touch(chat_id)?;
+        Ok(g.chats().get(chat_id)?)
+    })
+    .await
+}
+
+/// Answer a permission request: `allow`, `always` (this chat) or `deny`. Returns the new
+/// permission mode when the answer changed it.
+#[tauri::command]
+pub fn chat_permission(app: AppHandle, chat_id: i64, request_id: String, decision: String) -> CmdResult<Option<String>> {
+    let session = live_session(&app, chat_id)
+        .ok_or_else(|| CmdError::new("validation", "O Claude Code deste chat já foi encerrado."))?;
+    let decision = match decision.as_str() {
+        "always" => Decision::Always,
+        "deny" => Decision::Deny,
+        _ => Decision::Allow,
+    };
+    Ok(session.answer(&request_id, decision)?)
+}
+
+#[tauri::command]
+pub fn chat_interrupt(app: AppHandle, chat_id: i64) -> CmdResult<()> {
+    if let Some(s) = live_session(&app, chat_id) {
+        s.interrupt()?;
+    }
+    Ok(())
+}
+
+/// Permission mode of an open chat (a chat without a process gets it when it starts).
+#[tauri::command]
+pub fn chat_set_mode(app: AppHandle, chat_id: i64, mode: String) -> CmdResult<()> {
+    if let Some(s) = live_session(&app, chat_id) {
+        s.set_mode(&mode)?;
+    }
+    Ok(())
+}
+
+/// The chat is no longer shown: its process ends (at the end of the answer, if busy).
+#[tauri::command]
+pub fn chat_release(app: AppHandle, chat_id: i64) {
+    if let Some(s) = live_session(&app, chat_id) {
+        s.release();
+    }
+}
+
+#[tauri::command]
+pub async fn rename_chat(app: AppHandle, chat_id: i64, title: String) -> CmdResult<ProjectChat> {
+    run(&app, move |g| Ok(g.chats().rename(chat_id, &title)?)).await
+}
+
+/// Remove the chat from the project (the Claude Code session is kept).
+#[tauri::command]
+pub async fn unlink_chat(app: AppHandle, chat_id: i64) -> CmdResult<()> {
+    if let Some(s) = live_session(&app, chat_id) {
+        s.kill();
+    }
+    run(&app, move |g| Ok(g.chats().unlink(chat_id)?)).await
+}
+
+// ---------------------------------------------------------------------------
 // Files
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
 pub fn open_path(app: AppHandle, path: String) -> CmdResult<()> {
     app.opener().open_path(path, None::<&str>).map_err(|e| CmdError::new("validation", e.to_string()))
+}
+
+/// Open an http(s) address (a linked pull request) in the default browser.
+#[tauri::command]
+pub fn open_url(app: AppHandle, url: String) -> CmdResult<()> {
+    let lower = url.to_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+        return Err(CmdError::new("validation", "Endereço inválido."));
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|e| CmdError::new("validation", e.to_string()))
 }
 
 #[tauri::command]

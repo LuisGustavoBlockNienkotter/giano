@@ -35,6 +35,7 @@
     ListChecks,
     Archive,
     FolderOpen,
+    GitPullRequest,
   } from "@lucide/svelte";
   import { store } from "../lib/state.svelte";
   import { api } from "../lib/api";
@@ -46,7 +47,7 @@
   import type { StatusValue } from "../lib/types";
 
   const PRIORITY_RANK = { critical: 0, high: 1, medium: 2, low: 3 } as const;
-  const STATUS_RANK = { open: 0, analysis: 1, approved: 2, in_progress: 3, done: 4, discarded: 5 } as const;
+  const STATUS_RANK = { open: 0, analysis: 1, approved: 2, in_progress: 3, developed: 4, done: 5, discarded: 6 } as const;
 
   let marked = new SvelteSet<number>();
   let anchorId: number | null = null;
@@ -514,7 +515,14 @@
                   >
                     {#if v.control_date}{shortDate(v.control_date)}{:else}<span class="text-zinc-300 dark:text-zinc-700">—</span>{/if}
                   </td>
-                  <td class="border-b border-zinc-100 px-2 py-2 dark:border-zinc-900"><Badges status={v.data.status} /></td>
+                  <td class="border-b border-zinc-100 px-2 py-2 dark:border-zinc-900">
+                    <span class="flex items-center gap-1">
+                      <Badges status={v.data.status} />
+                      {#if store.pv?.prs[v.item_id]?.length}
+                        <span title={store.pv.prs[v.item_id].map((p) => p.label).join(", ")}><GitPullRequest size={12} class="text-cyan-600 dark:text-cyan-400" /></span>
+                      {/if}
+                    </span>
+                  </td>
                 </tr>
               {:else}
                 <tr>

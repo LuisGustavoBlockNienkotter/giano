@@ -7,6 +7,8 @@ choice_enum!(ItemStatus {
     Analysis = "analysis", "Em análise";
     Approved = "approved", "Aprovado";
     InProgress = "in_progress", "Em desenvolvimento";
+    // Done and waiting in a pull request: it may still come back with adjustments.
+    Developed = "developed", "Desenvolvido";
     Done = "done", "Concluído";
     Discarded = "discarded", "Descartado";
 });

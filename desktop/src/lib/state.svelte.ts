@@ -17,9 +17,11 @@ import type {
   StatusValue,
   ItemTypeValue,
   NoteStatusValue,
+  ChatEvent,
+  ChatMode,
 } from "./types";
 
-export type View = "items" | "notes" | "revisions" | "repo" | "settings";
+export type View = "items" | "notes" | "revisions" | "repo" | "chat" | "settings";
 
 export type EditorRequest =
   | { mode: "new"; projectId: number; sourceNoteId?: number | null; initial?: Partial<ItemData> }
@@ -89,6 +91,11 @@ class Store {
   /** The check whose result is open (item links change status from it). */
   checkDialog = $state<RepoCheck | null>(null);
 
+  /** Chats answering right now (any project): a dot in the list, and the list reloads after. */
+  chatBusy = $state<Record<number, boolean>>({});
+  /** Permission mode chosen per chat (key "new" = the chat being started). */
+  chatModes = $state<Record<string, ChatMode>>({});
+
   toasts = $state<Toast[]>([]);
   dialogs = $state<DialogRequest[]>([]);
   busy = $state<Busy | null>(null);
@@ -120,6 +127,17 @@ class Store {
   async init() {
     listen<{ project_id: number; message: string }>("repo_check", (e) => {
       if (this.repoRun?.projectId === e.payload.project_id) this.repoRun = { ...this.repoRun, message: e.payload.message };
+    });
+    listen<{ chat_id: number; event: ChatEvent }>("chat", (e) => {
+      const ev = e.payload.event;
+      if (ev.type === "result") {
+        this.chatBusy = { ...this.chatBusy, [e.payload.chat_id]: false };
+        // Claude ran `giano`: the list of items may have changed.
+        if (ev.used_giano && this.pv) this.loadProject();
+      }
+    });
+    listen<{ chat_id: number }>("chat_exit", (e) => {
+      this.chatBusy = { ...this.chatBusy, [e.payload.chat_id]: false };
     });
     listen<ProgressEvent>("progress", (e) => {
       if (this.busy) {

@@ -3,6 +3,7 @@
 //! [`Giano`] bundles the services over one database; the UI only talks to it, never to SQL:
 //! `g.items().create(...)`, `g.notes().save(...)`, `g.exports().export_html(...)`.
 
+pub mod chats;
 pub mod demo;
 pub mod exports;
 pub mod formatting;
@@ -85,6 +86,10 @@ impl Giano {
 
     pub fn repo(&self) -> repo::RepoService<'_> {
         repo::RepoService { g: self }
+    }
+
+    pub fn chats(&self) -> chats::ChatService<'_> {
+        chats::ChatService { g: self }
     }
 
     pub fn items(&self) -> items::ItemService<'_> {

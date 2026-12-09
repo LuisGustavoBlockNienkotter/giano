@@ -2,7 +2,7 @@
 
 export type ItemTypeValue = "improvement" | "discussion" | "adjustment";
 export type PriorityValue = "critical" | "high" | "medium" | "low";
-export type StatusValue = "open" | "analysis" | "approved" | "in_progress" | "done" | "discarded";
+export type StatusValue = "open" | "analysis" | "approved" | "in_progress" | "developed" | "done" | "discarded";
 export type NoteStatusValue = "pending" | "processed" | "archived";
 
 export interface ItemData {
@@ -73,6 +73,25 @@ export interface ProjectView {
   rev: number;
   revision: Revision | null;
   items: ItemView[];
+  /** Pull requests by item id (not versioned). */
+  prs: Record<number, ItemPr[]>;
+}
+
+export interface ItemPr {
+  id: number;
+  item_id: number;
+  url: string;
+  created_at: string;
+  /** `owner/repo#12` (the URL when it is not a known PR page). */
+  label: string;
+}
+
+export interface PrLinkResult {
+  url: string;
+  label: string;
+  linked: ItemView[];
+  already: ItemView[];
+  changed: ItemView[];
 }
 
 export interface FieldChange {
@@ -276,4 +295,75 @@ export interface CheckOutcome {
   check: RepoCheck | null;
   pull: string | null;
   since: string | null;
+}
+
+// -- chats of a project (Claude Code) ------------------------------------------
+
+/** A Claude Code session linked to a project (the conversation stays on `computer`). */
+export interface ProjectChat {
+  id: number;
+  project_id: number;
+  session_id: string;
+  title: string;
+  computer: string;
+  cwd: string;
+  created_at: string;
+  last_activity_at: string;
+  /** The session is on this computer (it can be opened and continued here). */
+  local: boolean;
+}
+
+/** Permission modes of Claude Code offered in the chat. */
+export type ChatMode = "default" | "acceptEdits" | "plan";
+
+/** One line of the conversation; consecutive text/tool entries are one answer. */
+export type ChatEntry =
+  | { kind: "user"; text: string }
+  | { kind: "text"; text: string }
+  | {
+      kind: "tool";
+      id: string;
+      name: string;
+      summary: string;
+      input: string;
+      result: string | null;
+      is_error: boolean;
+    }
+  | { kind: "note"; text: string };
+
+export interface PermissionRequest {
+  request_id: string;
+  tool: string;
+  summary: string;
+  description: string;
+  input: string;
+  /** ExitPlanMode: the plan to approve (Markdown). */
+  plan: string | null;
+  can_always: boolean;
+}
+
+export type ChatEvent =
+  | { type: "init"; session_id: string; model: string; permission_mode: string }
+  | { type: "delta"; text: string }
+  | { type: "entry"; entry: ChatEntry }
+  | { type: "tool_result"; id: string; result: string; is_error: boolean }
+  | { type: "permission"; request: PermissionRequest }
+  | { type: "mode"; mode: ChatMode }
+  | {
+      type: "result";
+      is_error: boolean;
+      message: string | null;
+      cost_usd: number | null;
+      input_tokens: number;
+      output_tokens: number;
+      duration_ms: number;
+      used_giano: boolean;
+    };
+
+export interface ChatHistory {
+  chat: ProjectChat;
+  entries: ChatEntry[];
+  live: boolean;
+  busy: boolean;
+  pending: PermissionRequest[];
 }

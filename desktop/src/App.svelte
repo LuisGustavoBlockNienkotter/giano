@@ -9,6 +9,7 @@
   import NotesView from "./views/NotesView.svelte";
   import RevisionsView from "./views/RevisionsView.svelte";
   import RepoView from "./views/RepoView.svelte";
+  import ChatView from "./views/ChatView.svelte";
   import CheckDialog from "./views/CheckDialog.svelte";
   import SettingsView from "./views/SettingsView.svelte";
   import ItemEditor from "./views/ItemEditor.svelte";
@@ -116,6 +117,8 @@
         <RevisionsView />
       {:else if store.view === "repo"}
         <RepoView />
+      {:else if store.view === "chat"}
+        <ChatView />
       {:else}
         <ItemsView />
       {/if}

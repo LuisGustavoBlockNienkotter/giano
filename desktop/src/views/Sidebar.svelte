@@ -12,6 +12,7 @@
     Archive,
     Pencil,
     FolderGit2,
+    MessagesSquare,
   } from "@lucide/svelte";
   import { store, type View } from "../lib/state.svelte";
 
@@ -21,6 +22,7 @@
 
   const nav: { view: View; label: string; icon: typeof ListTodo }[] = [
     { view: "items", label: "Itens", icon: ListTodo },
+    { view: "chat", label: "Chat", icon: MessagesSquare },
     { view: "notes", label: "Anotações", icon: NotebookPen },
     { view: "revisions", label: "Revisões", icon: History },
     { view: "repo", label: "Repositório", icon: FolderGit2 },

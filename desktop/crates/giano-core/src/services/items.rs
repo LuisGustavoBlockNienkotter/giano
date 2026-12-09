@@ -34,11 +34,14 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::MutexGuard;
 
+use serde::Serialize;
+
 use crate::db::items as repo;
 use crate::db::projects as projects_repo;
+use crate::db::prs as prs_repo;
 use crate::domain::{
-    compare_items, FieldChange, ItemChange, ItemData, ItemStatus, ItemView, Priority, Project, Revision,
-    RevisionDiff,
+    compare_items, normalize_pr_url, pr_label, FieldChange, ItemChange, ItemData, ItemPr, ItemStatus, ItemView,
+    Priority, Project, Revision, RevisionDiff,
 };
 use crate::error::{Error, Result};
 use crate::services::Giano;
@@ -112,6 +115,21 @@ fn change_line(view: &ItemView, changes: &[FieldChange]) -> String {
 
 fn not_found() -> Error {
     Error::validation("Item não encontrado ou excluído.")
+}
+
+/// Statuses that linking a pull request moves to "Desenvolvido" (it was not done before).
+pub const BEFORE_DEVELOPED: [ItemStatus; 4] =
+    [ItemStatus::Open, ItemStatus::Analysis, ItemStatus::Approved, ItemStatus::InProgress];
+
+/// What `link_pr` did: items linked now, items that already had the PR, and the new views of
+/// the items whose status changed to "Desenvolvido".
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PrLinkResult {
+    pub url: String,
+    pub label: String,
+    pub linked: Vec<ItemView>,
+    pub already: Vec<ItemView>,
+    pub changed: Vec<ItemView>,
 }
 
 fn archived_read_only(view: &ItemView) -> Error {
@@ -561,6 +579,70 @@ impl<'g> ItemService<'g> {
             }
             Ok(views)
         })
+    }
+
+    // -- pull requests (not versioned) -----------------------------------------
+
+    pub fn prs(&self, item_id: i64) -> Result<Vec<ItemPr>> {
+        prs_repo::for_item(self.db(), item_id)
+    }
+
+    /// The PRs of every item of a project, by item id (one query).
+    pub fn prs_by_item(&self, project_id: i64) -> Result<BTreeMap<i64, Vec<ItemPr>>> {
+        prs_repo::for_project(self.db(), project_id)
+    }
+
+    /// Link a pull request to these items. The ones still before "Desenvolvido" (open, in
+    /// analysis, approved, in progress) move to it, all in ONE revision (or into the open one);
+    /// done/discarded items keep their status. The link itself is not versioned. All or nothing.
+    pub fn link_pr(&self, item_ids: &[i64], url: &str, set_developed: bool) -> Result<PrLinkResult> {
+        let url = normalize_pr_url(url, true)?;
+        let mut seen = HashSet::new();
+        let ids: Vec<i64> = item_ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+        if ids.is_empty() {
+            return Err(Error::validation("Informe ao menos um item."));
+        }
+        let label = pr_label(&url);
+        self.batch(&format!("PR {label}"), || {
+            let mut result = PrLinkResult { url: url.clone(), label: label.clone(), ..Default::default() };
+            for &item_id in &ids {
+                let current = self.require(item_id)?;
+                if !self.project(current.project_id)?.active {
+                    return Err(Error::validation("Projeto arquivado: somente leitura."));
+                }
+                if current.data.archived {
+                    return Err(Error::validation(format!(
+                        "{} está arquivado: restaure-o antes de vincular um PR.",
+                        current.code()
+                    )));
+                }
+                if prs_repo::for_item(self.db(), item_id)?.iter().any(|p| p.url == url) {
+                    result.already.push(current);
+                    continue;
+                }
+                prs_repo::insert(self.db(), item_id, &url, &self.g.now_iso())?;
+                if set_developed && BEFORE_DEVELOPED.contains(&current.data.status) {
+                    let data = ItemData { status: ItemStatus::Developed, ..current.data.clone() }.normalized()?;
+                    if let Some(new) = self.save(&current, &data)? {
+                        result.changed.push(new);
+                    }
+                }
+                result.linked.push(current);
+            }
+            Ok(result)
+        })
+    }
+
+    /// Remove a pull request from an item (the status does not change).
+    pub fn unlink_pr(&self, item_id: i64, url: &str) -> Result<()> {
+        let current = self.require(item_id)?;
+        if !self.project(current.project_id)?.active {
+            return Err(Error::validation("Projeto arquivado: somente leitura."));
+        }
+        if prs_repo::delete(self.db(), item_id, &normalize_pr_url(url, false)?)? == 0 {
+            return Err(Error::validation(format!("Esse PR não está vinculado a {}.", current.code())));
+        }
+        Ok(())
     }
 
     pub fn set_status(&self, item_id: i64, status: ItemStatus) -> Result<Option<ItemView>> {

@@ -130,6 +130,7 @@ giano item adendo MERC-12 "Título do ajuste" [--corpo -] [...]   # cria MERC-12
 giano item editar MERC-12 [--status concluido] [--prioridade baixa] [...]   # só o que for informado
 giano item arquivar MERC-12 | giano item restaurar MERC-12
 giano item controle MERC-12 [2026-11-23 | 23/11/2026 | hoje] [--limpar]   # data de controle (sem revisão)
+giano item pr MERC-12[,MERC-14] [URL] [--remover] [--manter-status]   # PR vinculado; passa para Desenvolvido
 giano config [--pasta-exportacao PASTA]
 giano demo
 ```

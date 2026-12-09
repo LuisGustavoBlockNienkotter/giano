@@ -80,7 +80,7 @@ impl<'g> RepoService<'g> {
     }
 
     /// The local folder of the project on this computer (error when it is not linked).
-    fn require_path(&self, project: &Project) -> Result<PathBuf> {
+    pub(crate) fn require_path(&self, project: &Project) -> Result<PathBuf> {
         let path = config::repo_path(&project.code)?.ok_or_else(|| {
             Error::validation(format!("O projeto {} não está vinculado a um repositório neste computador.", project.code))
         })?;
