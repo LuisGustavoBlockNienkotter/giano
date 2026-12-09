@@ -143,9 +143,10 @@ export const api = {
 
   listChats: (projectId: number) => invoke<ProjectChat[]>("list_chats", { projectId }),
   chatHistory: (chatId: number) => invoke<ChatHistory>("chat_history", { chatId }),
-  /** Without `chatId`: a new chat in the project's repository. Answers arrive as `chat` events. */
-  chatSend: (projectId: number, chatId: number | null, text: string, cited: number[], mode: ChatMode) =>
-    invoke<ProjectChat>("chat_send", { projectId, chatId, text, cited, mode }),
+  /** Without `chatId`: a new chat in the project's repository, named `title` (else after the
+   * message). Answers arrive as `chat` events. */
+  chatSend: (projectId: number, chatId: number | null, text: string, cited: number[], mode: ChatMode, title: string | null = null) =>
+    invoke<ProjectChat>("chat_send", { projectId, chatId, text, cited, mode, title }),
   /** Returns the new permission mode when the answer changed it. */
   chatPermission: (chatId: number, requestId: string, decision: "allow" | "always" | "deny") =>
     invoke<ChatMode | null>("chat_permission", { chatId, requestId, decision }),

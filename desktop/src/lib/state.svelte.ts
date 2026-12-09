@@ -102,6 +102,8 @@ class Store {
   lastChat = $state<Record<number, number | null>>({});
   /** Items to cite in the chat when its screen shows up ("Citar no chat"). */
   chatCite = $state<number[]>([]);
+  /** "Desenvolver em novo chat": the chat screen starts a new chat developing this item. */
+  chatDevelop = $state<{ projectId: number; itemId: number } | null>(null);
   /** Sent to the chat when it opens (the message Claude left for after a Giano update). */
   chatSendOnOpen = $state<{ chatId: number; text: string } | null>(null);
 

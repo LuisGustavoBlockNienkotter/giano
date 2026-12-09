@@ -37,11 +37,12 @@
     FolderOpen,
     GitPullRequest,
     MessageSquareQuote,
+    Bot,
   } from "@lucide/svelte";
   import { store } from "../lib/state.svelte";
   import { api } from "../lib/api";
   import { parseRanges, CLOSED, plural, shortDate, formatDate } from "../lib/format";
-  import { newItem, editItem, newAddendum, deleteItem, toggleArchive, setStatus, citeInChat } from "../lib/actions";
+  import { newItem, editItem, newAddendum, deleteItem, toggleArchive, setStatus, citeInChat, developInChat } from "../lib/actions";
   import Badges, { PRIORITY_DOT, STATUS_DOT } from "../lib/components/Badges.svelte";
   import Menu from "../lib/components/Menu.svelte";
   import ItemDetail from "./ItemDetail.svelte";
@@ -437,6 +438,11 @@
             <button class="btn-ghost h-7 px-2" onclick={() => citeInChat(markedItems)} title="Levar os itens para o chat do projeto">
               <MessageSquareQuote size={13} /> Citar no chat
             </button>
+            {#if markedItems.length === 1 && !store.readOnly && !markedItems[0].data.archived}
+              <button class="btn-ghost h-7 px-2" onclick={() => developInChat(markedItems[0])} title="Abre um chat novo do projeto que desenvolve o item numa branch nova">
+                <Bot size={13} /> Desenvolver em novo chat
+              </button>
+            {/if}
             <button class="btn-ghost h-7 px-2" onclick={() => marked.clear()}>Limpar <span class="kbd">Esc</span></button>
           </div>
         {/if}
