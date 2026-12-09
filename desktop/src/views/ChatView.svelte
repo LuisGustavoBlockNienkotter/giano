@@ -254,6 +254,7 @@
     const e = entries[index];
     if (e?.kind === "tool") open[`${index}:${e.id}`] = true;
     flash = index;
+    atEnd = false; // the reader is going to that call: content that grows must not pull back
     await tick();
     scroller?.querySelector(`[data-entry="${index}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
     setTimeout(() => {
@@ -536,13 +537,21 @@
     tick().then(() => textarea?.focus());
   }
 
-  /** The conversation is at (or near) its end: content that grows keeps it there. Updated
-   *  only by scrolling, so it says where the reader was BEFORE the content changed. */
+  /** The conversation is kept at its end: content that grows keeps it there. Only the
+   *  reader leaves it (wheel, keys, scrollbar, touch): a scroll event can arrive after the
+   *  content grew again (Markdown rendered one by one), and must not unpin it by itself. */
   let atEnd = true;
+  let userScrollAt = 0;
   const isNearEnd = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight < 160;
 
+  function onUserScroll() {
+    userScrollAt = Date.now();
+  }
+
   function onScroll() {
-    if (scroller) atEnd = isNearEnd(scroller);
+    if (!scroller) return;
+    if (isNearEnd(scroller)) atEnd = true;
+    else if (Date.now() - userScrollAt < 1000) atEnd = false;
   }
 
   async function scrollToEnd(force = false) {
@@ -562,6 +571,8 @@
       if (atEnd && scroller) scroller.scrollTop = scroller.scrollHeight;
     });
     observer.observe(content);
+    // The composer growing makes the visible area shorter.
+    if (scroller) observer.observe(scroller);
     return () => observer.disconnect();
   });
 
@@ -652,7 +663,16 @@
       </Menu>
     </header>
 
-    <div class="min-h-0 flex-1 overflow-y-auto" bind:this={scroller} onscroll={onScroll}>
+    <!-- svelte-ignore a11y_no_static_element_interactions (only notes that the reader scrolled) -->
+    <div
+      class="min-h-0 flex-1 overflow-y-auto"
+      bind:this={scroller}
+      onscroll={onScroll}
+      onwheel={onUserScroll}
+      onkeydown={onUserScroll}
+      onpointerdown={onUserScroll}
+      ontouchmove={onUserScroll}
+    >
       <div class="mx-auto max-w-3xl space-y-3 px-6 py-5" bind:this={content}>
         {#if current && !current.local}
           <div class="card flex items-start gap-2 p-4 text-[13px] text-zinc-600 dark:text-zinc-300">
