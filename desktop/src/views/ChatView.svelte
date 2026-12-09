@@ -32,6 +32,7 @@
   import Markdown from "../lib/components/Markdown.svelte";
   import Menu from "../lib/components/Menu.svelte";
   import { editItem } from "../lib/actions";
+  import { developPrompt, developTitle } from "../lib/develop";
   import Badges from "../lib/components/Badges.svelte";
   import type { BackgroundTask, ChatEntry, ChatEvent, ChatMode, ItemView, PermissionRequest, ProjectChat, RepoInfo } from "../lib/types";
 
@@ -284,7 +285,8 @@
     return parts.join(" · ");
   }
 
-  async function send() {
+  /** `title`: name of a new chat (else it comes from the message). */
+  async function send(title: string | null = null) {
     const text = draft.trim();
     const items = cited;
     if ((!text && !items.length) || busy || sending || projectId == null) return;
@@ -302,7 +304,7 @@
     }
     await scrollToEnd(true);
     try {
-      const chat = await api.chatSend(pid, id, text, items.map((v) => v.item_id), mode);
+      const chat = await api.chatSend(pid, id, text, items.map((v) => v.item_id), mode, id == null ? title : null);
       if (id == null) {
         store.chatModes = { ...store.chatModes, [String(chat.id)]: mode };
         store.chatBusy = { ...store.chatBusy, [chat.id]: true };
@@ -467,6 +469,26 @@
       cite(ids.map((id) => items.find((v) => v.item_id === id)).filter((v): v is ItemView => !!v));
       store.chatCite = [];
       focusComposer();
+    });
+  });
+
+  // "Desenvolver em novo chat": a new chat, sent at once with the item and the prompt.
+  $effect(() => {
+    const req = store.chatDevelop;
+    const items = store.pv?.items;
+    if (!req || !items || req.projectId !== projectId || store.pv?.project.id !== projectId) return;
+    untrack(async () => {
+      store.chatDevelop = null;
+      const item = items.find((v) => v.item_id === req.itemId);
+      if (!item) return store.toast("O item não está mais na lista.", "error");
+      if (sending) return store.toast("Aguarde a mensagem anterior ser enviada.", "info");
+      // What was being written stays in the composer after the new chat starts.
+      const kept = { draft, cited };
+      await openChat(null);
+      draft = developPrompt(item);
+      cited = [item];
+      await send(developTitle(item));
+      if (!draft && !cited.length) ({ draft, cited } = kept);
     });
   });
 
@@ -818,7 +840,7 @@
         {#if busy}
           <button class="btn-secondary h-9" onclick={stop} title="Parar a resposta (Esc)"><Square size={13} /> Parar</button>
         {:else}
-          <button class="btn-primary h-9 w-9 justify-center px-0" onclick={send} disabled={!canWrite || (!draft.trim() && !cited.length) || sending} title="Enviar (Enter)">
+          <button class="btn-primary h-9 w-9 justify-center px-0" onclick={() => send()} disabled={!canWrite || (!draft.trim() && !cited.length) || sending} title="Enviar (Enter)">
             {#if sending}<LoaderCircle size={15} class="animate-spin" />{:else}<ArrowUp size={16} />{/if}
           </button>
         {/if}

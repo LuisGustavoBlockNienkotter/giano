@@ -179,6 +179,35 @@ export function citeInChat(items: ItemView[]) {
   store.view = "chat";
 }
 
+/** "Desenvolver em novo chat": a new chat of the project, sent with the item and a prompt to
+ * develop it in a new branch (the chat screen does it, `store.chatDevelop`). Refused when
+ * this computer has no repository folder or no Claude Code for the project. */
+export async function developInChat(item: ItemView) {
+  if (refuse(item) || !store.pv) return;
+  const projectId = store.pv.project.id;
+  try {
+    const repo = await api.repoInfo(projectId);
+    const reason = !repo.path
+      ? "Este projeto não tem pasta do repositório neste computador: vincule-a na tela do repositório antes de desenvolver no chat."
+      : !repo.path_exists
+        ? `A pasta do repositório (${repo.path}) não existe neste computador.`
+        : !repo.claude
+          ? "O Claude Code não foi encontrado neste computador."
+          : null;
+    if (reason) {
+      store.toast(reason, "error");
+      return;
+    }
+  } catch (e) {
+    store.toast(errorMessage(e), "error");
+    return;
+  }
+  if (store.projectId !== projectId) return;
+  store.lastChat = { ...store.lastChat, [projectId]: null };
+  store.chatDevelop = { projectId, itemId: item.item_id };
+  store.view = "chat";
+}
+
 export async function copyItemMarkdown(item: ItemView) {
   try {
     const md = await api.itemMarkdown(item.item_id, store.pv?.rev === store.pv?.latest_rev ? null : (store.pv?.rev ?? null));

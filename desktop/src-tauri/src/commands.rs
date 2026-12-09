@@ -1037,6 +1037,7 @@ pub async fn chat_send(
     text: String,
     cited: Vec<i64>,
     mode: String,
+    title: Option<String>,
 ) -> CmdResult<ProjectChat> {
     let typed = text.trim().to_string();
     if typed.is_empty() && cited.is_empty() {
@@ -1046,6 +1047,8 @@ pub async fn chat_send(
     let items = run(&app, move |g| Ok(g.chats().cited(project_id, &cited)?)).await?;
     let text = claude_session::with_cited(&typed, &items);
     let title_source = match items.first() {
+        // A chat started for an item ("Desenvolver em novo chat") is named after it.
+        _ if title.as_deref().is_some_and(|t| !t.trim().is_empty()) => title.unwrap_or_default(),
         Some((code, md)) if typed.is_empty() => {
             let title = md.lines().next().unwrap_or("").trim_start_matches("# ").to_string();
             if title.is_empty() { code.clone() } else { title }

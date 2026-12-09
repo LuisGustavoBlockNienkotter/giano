@@ -339,6 +339,16 @@ Claude trabalha no repositório vinculado ao projeto.
   enviar, o Giano coloca o conteúdo atual do item (código, tipo, status, prioridade, tags
   e texto) junto da mensagem, para o Claude não precisar buscar. No detalhe do item, o
   botão "Citar no chat" leva o item para o chat aberto do projeto.
+- **Desenvolver em novo chat** (GIANO-3): no detalhe do item (e na barra de seleção, com
+  um item só selecionado), abre um chat novo do projeto com o nome "<código> — <título>" e
+  já envia o item citado com o pedido de desenvolvê-lo: criar antes uma branch nova a
+  partir da `main` atualizada (nome do código e do título, ex.
+  `giano-3-desenvolver-em-novo-chat`; nunca direto na `main` nem na branch atual; com
+  alterações não commitadas, parar e perguntar), passar o item para "Em desenvolvimento",
+  rodar os testes, commitar e, ao abrir o PR, vinculá-lo com `vincular_pr`. Só aparece em
+  item editável (última revisão, não arquivado); sem pasta do repositório neste
+  computador (ou sem Claude Code) mostra o aviso e não cria o chat. O texto que eu estava
+  escrevendo no chat aberto continua no campo.
 - **Links**: todo código de item na conversa (`MERC-33`, `MERC-33.1`) vira link que abre
   o item. Itens arquivados abrem também, marcados como arquivados.
 - **Alterações**: o Claude lê e altera itens pelas ferramentas do Giano, um servidor MCP
