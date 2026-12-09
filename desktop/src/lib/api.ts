@@ -153,6 +153,8 @@ export const api = {
   chatSetMode: (chatId: number, mode: ChatMode) => invoke<void>("chat_set_mode", { chatId, mode }),
   /** The chat left the screen: its Claude Code process ends (after the answer, if busy). */
   chatRelease: (chatId: number) => invoke<void>("chat_release", { chatId }),
+  /** The end of a background task's output file (null: the file is gone). */
+  chatTaskOutput: (path: string) => invoke<string | null>("chat_task_output", { path }),
   renameChat: (chatId: number, title: string) => invoke<ProjectChat>("rename_chat", { chatId, title }),
   unlinkChat: (chatId: number) => invoke<void>("unlink_chat", { chatId }),
   chatSessions: (projectId: number, allFolders: boolean) =>

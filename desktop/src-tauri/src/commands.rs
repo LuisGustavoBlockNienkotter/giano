@@ -940,6 +940,7 @@ pub async fn chat_history(app: AppHandle, chat_id: i64) -> CmdResult<ChatHistory
             if let Some(path) = claude_session::transcript_path(&chat.session_id, &chat.cwd) {
                 entries = claude_session::load_transcript(&path, std::path::Path::new(&chat.cwd))?;
                 if session.is_none() {
+                    claude_session::unfinished_tasks_unknown(&mut entries);
                     remember_seen(&events, chat_id, claude_session::transcript_mtime(&path));
                 }
             }
@@ -1162,6 +1163,13 @@ pub fn chat_set_mode(app: AppHandle, chat_id: i64, mode: String) -> CmdResult<()
         s.set_mode(&mode)?;
     }
     Ok(())
+}
+
+/// The end of the output of a background task of a chat (its `.output` file), while it runs
+/// and after. None: the file is gone (Claude Code cleans its temporary folder).
+#[tauri::command]
+pub async fn chat_task_output(path: String) -> CmdResult<Option<String>> {
+    blocking(move || Ok(claude_session::task_output(std::path::Path::new(&path))?)).await
 }
 
 /// The chat is no longer shown: its process ends (at the end of the answer, if busy).

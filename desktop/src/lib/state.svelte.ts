@@ -144,6 +144,8 @@ class Store {
     });
     listen<{ chat_id: number; event: ChatEvent }>("chat", (e) => {
       const ev = e.payload.event;
+      // A turn starts (also the one Claude Code starts by itself when a background task ends).
+      if (ev.type === "init" && !this.chatBusy[e.payload.chat_id]) this.chatBusy = { ...this.chatBusy, [e.payload.chat_id]: true };
       if (ev.type === "result") {
         this.chatBusy = { ...this.chatBusy, [e.payload.chat_id]: false };
         if (ev.restart) {

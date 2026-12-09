@@ -126,6 +126,12 @@ desktop/
   (`build_info()`, `giano-desktop --versao`). In the Giano's own repository the MCP server adds
   `preparar_build_giano`/`reiniciar_giano`; the latter's `reinicio_giano` result becomes
   `ChatEvent::Result.restart` and the chat offers the restart when the answer ends.
+- Commands panel of the chat (GIANO-8, `views/ChatCommands.svelte`): built from the tool
+  entries. Background tasks: `ChatEntry::Tool.task` (`BackgroundTask`), live from
+  `ChatEvent::ToolResult.task` / `ChatEvent::Task` (`system/task_started|task_notification`),
+  in transcripts from `<task-notification>` messages; `Session` keeps the process while tasks
+  run (`release`), and `Init` marks the turn Claude Code starts by itself after a notice.
+  Output: `claude_session::task_output` (command `chat_task_output`, only `tasks\*.output`).
 
 ## Revision model (core invariant)
 

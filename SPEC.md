@@ -392,6 +392,29 @@ Claude trabalha no repositório vinculado ao projeto.
    `GIANO_TURSO_URL`/`GIANO_TURSO_TOKEN` com Turso; o token nunca vai na linha de
    comando). Os resultados das ferramentas que alteram itens dizem a revisão
    (`revisao`, `revisao_do_chat`); o app lê isso da conversa e fecha a revisão do chat.
+5. **Feita (GIANO-8).** Painel de comandos à direita da conversa, só do chat aberto.
+   **Em execução** no topo, abertos: descrição (a `description` que o Claude dá ao
+   comando, senão o comando), tempo decorrido, o comando inteiro e a saída quando há.
+   **Finalizados** embaixo, uma linha cada (ícone de sucesso / erro / interrompido / sem
+   aviso, duração, "2º plano"), que abre com um clique. Mais recentes primeiro. "Ver na
+   conversa" rola até a chamada, abre e a destaca. Filtro "Shell" (Bash/PowerShell, padrão)
+   ou "Todas" as ferramentas; o painel recolhe numa faixa (com o número de comandos
+   rodando). Filtro e painel aberto/recolhido ficam salvos (`localStorage`).
+   - **Segundo plano** (`run_in_background`): o resultado da ferramenta chega na hora
+     ("Command running in background with ID: x. Output is being written to: ….output"),
+     e o comando continua em "Em execução" até o Claude Code avisar o fim — no stream,
+     `system/task_started` e `system/task_notification` (status, resumo, duração), mesmo
+     depois do fim da resposta; no `.jsonl`, uma mensagem `<task-notification>` com
+     `<tool-use-id>` e `<status>`. A saída vem do arquivo `.output` da tarefa (os últimos
+     16 KB, relidos a cada 2 s enquanto roda; só arquivos `…\tasks\*.output`). Comandos
+     normais não têm saída parcial no protocolo: a saída aparece quando terminam.
+   - Depois do aviso, o Claude Code responde sozinho (um turno novo, sem mensagem minha):
+     o chat fica "respondendo" a partir do `system/init` desse turno.
+   - Sair do chat com um comando em segundo plano rodando não encerra o processo: ele fica
+     até a resposta ao último aviso (o Claude Code também espera as tarefas antes de sair),
+     e o chat reaberto continua a vê-los e pode ser continuado.
+   - Chat reaberto: a lista vem do `.jsonl` (horários das linhas para as durações). Uma
+     tarefa sem aviso de fim e sem processo aberto fica "sem aviso de término".
 
 - CLI: sem comando novo. A migração V7 vai para os dois lados para o CLI não quebrar no
   banco compartilhado. A etapa 4 não muda o banco.

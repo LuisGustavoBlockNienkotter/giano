@@ -62,9 +62,58 @@ pub enum ChatEntry {
     /// `<giano-itens>` block, see `with_cited`).
     User { text: String, cited: Vec<String> },
     Text { text: String },
-    Tool { id: String, name: String, summary: String, input: String, result: Option<String>, is_error: bool },
+    Tool {
+        id: String,
+        name: String,
+        summary: String,
+        /// What the call is for, in Claude's words (`description` of a shell command).
+        description: String,
+        input: String,
+        result: Option<String>,
+        is_error: bool,
+        /// Asked to run in the background (`run_in_background`).
+        background: bool,
+        /// The background task it started (its result came at once; the task ends later).
+        task: Option<BackgroundTask>,
+        /// When it was called and when its result came (ms since the epoch). Only from the
+        /// session file: live, the app stamps them as the events arrive.
+        started_at: Option<i64>,
+        ended_at: Option<i64>,
+    },
     /// Something about the conversation itself ("Resposta interrompida.").
     Note { text: String },
+}
+
+/// A task Claude Code runs in the background (a shell command with `run_in_background`, an
+/// agent): it keeps running after the tool result and even after the answer; Claude Code
+/// says when it ends (`system/task_notification` live, a `<task-notification>` message in
+/// the session file).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BackgroundTask {
+    pub id: String,
+    /// `running`, Claude Code's end states (`completed`, `failed`, `killed`...) or `unknown`
+    /// (no notice and the process is gone: see `unfinished_tasks_unknown`).
+    pub status: String,
+    /// Claude Code's line about it (`Background command "x" completed (exit code 0)`).
+    pub summary: String,
+    /// The file its output is written to, while it runs and after.
+    pub output_file: Option<String>,
+    pub duration_ms: Option<i64>,
+    /// When the notice came (ms since the epoch; session file only).
+    pub ended_at: Option<i64>,
+}
+
+impl BackgroundTask {
+    pub fn running(&self) -> bool {
+        self.status == "running"
+    }
+
+    /// Newer information about the same task (a notice keeps the output file it had).
+    fn merge(&mut self, newer: BackgroundTask) {
+        let output_file = newer.output_file.or(self.output_file.take());
+        let summary = if newer.summary.is_empty() { std::mem::take(&mut self.summary) } else { newer.summary };
+        *self = BackgroundTask { output_file, summary, ..newer };
+    }
 }
 
 /// Claude asks to use a tool; the user allows or denies it.
@@ -89,7 +138,11 @@ pub enum ChatEvent {
     /// Text of the answer as it is written (replaced by the `Text` entry when it ends).
     Delta { text: String },
     Entry { entry: ChatEntry },
-    ToolResult { id: String, result: String, is_error: bool },
+    /// `task`: the call started a background task (still running).
+    ToolResult { id: String, result: String, is_error: bool, task: Option<BackgroundTask> },
+    /// A background task started or ended (`tool_id` = the call that started it). It may
+    /// come after the end of the answer: the process keeps running until the task ends.
+    Task { tool_id: String, task: BackgroundTask },
     Permission { request: PermissionRequest },
     /// The permission mode changed (approved plan, "Sempre" with a mode).
     Mode { mode: String },
@@ -142,6 +195,8 @@ struct Parser {
     chat_revision: Option<i64>,
     /// `reiniciar_giano` was called in this answer.
     restart: Option<crate::self_update::RestartRequest>,
+    /// Calls asked to run in the background, waiting for their result (tool_use ids).
+    background_calls: std::collections::HashSet<String>,
 }
 
 impl Parser {
@@ -176,6 +231,37 @@ impl Parser {
                 model: str_of(&msg, "model"),
                 permission_mode: str_of(&msg, "permissionMode"),
             })],
+            "system" if msg["subtype"] == "task_started" && msg["is_backgrounded"] == true => {
+                let tool_id = str_of(&msg, "tool_use_id");
+                if tool_id.is_empty() {
+                    return vec![];
+                }
+                let task = BackgroundTask {
+                    id: str_of(&msg, "task_id"),
+                    status: "running".into(),
+                    summary: str_of(&msg, "description"),
+                    output_file: None,
+                    duration_ms: None,
+                    ended_at: None,
+                };
+                vec![Out::Event(ChatEvent::Task { tool_id, task })]
+            }
+            "system" if msg["subtype"] == "task_notification" => {
+                let tool_id = str_of(&msg, "tool_use_id");
+                let status = str_of(&msg, "status");
+                if tool_id.is_empty() || status.is_empty() {
+                    return vec![];
+                }
+                let task = BackgroundTask {
+                    id: str_of(&msg, "task_id"),
+                    status,
+                    summary: str_of(&msg, "summary"),
+                    output_file: Some(str_of(&msg, "output_file")).filter(|f| !f.is_empty()),
+                    duration_ms: msg["duration_ms"].as_i64(),
+                    ended_at: None,
+                };
+                vec![Out::Event(ChatEvent::Task { tool_id, task })]
+            }
             "stream_event" if top_level => {
                 let ev = &msg["event"];
                 if ev["type"] == "content_block_delta" && ev["delta"]["type"] == "text_delta" {
@@ -194,6 +280,9 @@ impl Parser {
                         if name.starts_with(crate::mcp::TOOL_PREFIX) {
                             self.giano_calls.insert(str_of(b, "id"));
                         }
+                        if b["input"]["run_in_background"] == true {
+                            self.background_calls.insert(str_of(b, "id"));
+                        }
                     }
                 }
                 assistant_entries(&msg["message"], &self.cwd)
@@ -207,7 +296,8 @@ impl Parser {
                     if self.giano_calls.remove(&id) {
                         self.giano_result(&result);
                     }
-                    Out::Event(ChatEvent::ToolResult { id, result, is_error })
+                    let task = if self.background_calls.remove(&id) { background_task(&result) } else { None };
+                    Out::Event(ChatEvent::ToolResult { id, result, is_error, task })
                 })
                 .collect(),
             "control_request" => {
@@ -315,10 +405,15 @@ fn assistant_entries(message: &Json, cwd: &Path) -> Vec<ChatEntry> {
                 Some(ChatEntry::Tool {
                     id: str_of(b, "id"),
                     summary: tool_summary(&name, &input, cwd),
+                    description: truncate(str_of(&input, "description").trim(), SUMMARY_CHARS),
                     input: detail(&pretty(&input)),
                     name,
                     result: None,
                     is_error: false,
+                    background: input["run_in_background"] == true,
+                    task: None,
+                    started_at: None,
+                    ended_at: None,
                 })
             }
             _ => None,
@@ -351,6 +446,99 @@ fn tool_results(message: &Json) -> Vec<(String, String, bool)> {
             (str_of(b, "tool_use_id"), detail(&text), b["is_error"].as_bool().unwrap_or(false))
         })
         .collect()
+}
+
+/// The background task a tool result says it started ("Command running in background with
+/// ID: x. Output is being written to: y.output.").
+fn background_task(result: &str) -> Option<BackgroundTask> {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"running in background with ID: ([A-Za-z0-9_-]+)(?:\.\s*Output is being written to: (.+?\.output))?").unwrap()
+    });
+    let c = re.captures(result)?;
+    Some(BackgroundTask {
+        id: c[1].to_string(),
+        status: "running".into(),
+        summary: String::new(),
+        output_file: c.get(2).map(|m| m.as_str().trim().to_string()),
+        duration_ms: None,
+        ended_at: None,
+    })
+}
+
+/// A `<task-notification>` message of the session file: the call that started the task and
+/// how it ended.
+fn task_notification(text: &str) -> Option<(String, BackgroundTask)> {
+    if !text.trim_start().starts_with("<task-notification>") {
+        return None;
+    }
+    let tag = |name: &str| -> Option<String> {
+        let open = format!("<{name}>");
+        let start = text.find(&open)? + open.len();
+        let end = text[start..].find(&format!("</{name}>"))? + start;
+        Some(text[start..end].trim().to_string())
+    };
+    let tool_id = tag("tool-use-id").filter(|t| !t.is_empty())?;
+    Some((
+        tool_id,
+        BackgroundTask {
+            id: tag("task-id").unwrap_or_default(),
+            status: tag("status").filter(|s| !s.is_empty()).unwrap_or_else(|| "completed".into()),
+            summary: tag("summary").unwrap_or_default(),
+            output_file: tag("output-file").filter(|f| !f.is_empty()),
+            duration_ms: None,
+            ended_at: None,
+        },
+    ))
+}
+
+/// A session file without a running process: a task still "running" never sent its notice
+/// (the process ended first), so its end is unknown.
+pub fn unfinished_tasks_unknown(entries: &mut [ChatEntry]) {
+    for e in entries {
+        if let ChatEntry::Tool { task: Some(t), .. } = e {
+            if t.running() {
+                t.status = "unknown".into();
+            }
+        }
+    }
+}
+
+/// Bytes shown of the end of a background task's output.
+const TASK_OUTPUT_BYTES: u64 = 16 << 10;
+
+/// The end of the output of a background task: only Claude Code's task files
+/// (`...\tasks\<id>.output`), never another file. None: the file is gone.
+pub fn task_output(path: &Path) -> Result<Option<String>> {
+    use std::io::{Seek, SeekFrom};
+    let is_task = path.extension().is_some_and(|e| e == "output")
+        && path.parent().and_then(Path::file_name).is_some_and(|d| d == "tasks");
+    if !is_task {
+        return Err(Error::validation("Não é um arquivo de saída de tarefa do Claude Code."));
+    }
+    let mut file = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let size = file.metadata()?.len();
+    let start = size.saturating_sub(TASK_OUTPUT_BYTES);
+    file.seek(SeekFrom::Start(start))?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)?;
+    let text = String::from_utf8_lossy(&buf);
+    // Cut at a line: the first one may be partial.
+    let text = match (start > 0, text.find('\n')) {
+        (true, Some(i)) => format!("…\n{}", &text[i + 1..]),
+        _ => text.into_owned(),
+    };
+    Ok(Some(text))
+}
+
+/// `"2026-12-09T15:14:22.590Z"` → ms since the epoch.
+fn timestamp_ms(msg: &Json) -> Option<i64> {
+    let t = msg["timestamp"].as_str()?;
+    chrono::DateTime::parse_from_rfc3339(t).ok().map(|d| d.timestamp_millis())
 }
 
 /// The text the user wrote in a user message (None = not something the user typed).
@@ -540,11 +728,13 @@ pub fn load_transcript(path: &Path, cwd: &Path) -> Result<Vec<ChatEntry>> {
         if flag("isSidechain") || flag("isMeta") || flag("isCompactSummary") {
             continue;
         }
+        let at = timestamp_ms(&msg);
         match msg["type"].as_str() {
             Some("assistant") => {
-                for e in assistant_entries(&msg["message"], cwd) {
-                    if let ChatEntry::Tool { id, .. } = &e {
+                for mut e in assistant_entries(&msg["message"], cwd) {
+                    if let ChatEntry::Tool { id, started_at, .. } = &mut e {
                         tools.insert(id.clone(), entries.len());
+                        *started_at = at;
                     }
                     entries.push(e);
                 }
@@ -552,10 +742,29 @@ pub fn load_transcript(path: &Path, cwd: &Path) -> Result<Vec<ChatEntry>> {
             Some("user") => {
                 let results = tool_results(&msg["message"]);
                 for (id, text, error) in &results {
-                    if let Some(ChatEntry::Tool { result, is_error, .. }) = tools.get(id).and_then(|&i| entries.get_mut(i)) {
+                    if let Some(ChatEntry::Tool { result, is_error, ended_at, task, background, .. }) = tools.get(id).and_then(|&i| entries.get_mut(i)) {
                         *result = Some(text.clone());
                         *is_error = *error;
+                        *ended_at = at;
+                        if let Some(started) = background.then(|| background_task(text)).flatten() {
+                            match task {
+                                Some(t) => t.merge(started),
+                                None => *task = Some(started),
+                            }
+                        }
                     }
+                }
+                // The end of a background task (it reaches Claude as a message).
+                if let Some((tool_id, mut done)) = msg["message"]["content"].as_str().and_then(task_notification) {
+                    if let Some(ChatEntry::Tool { task, started_at, .. }) = tools.get(&tool_id).and_then(|&i| entries.get_mut(i)) {
+                        done.ended_at = at;
+                        done.duration_ms = at.zip(*started_at).map(|(end, start)| end - start);
+                        match task {
+                            Some(t) => t.merge(done),
+                            None => *task = Some(done),
+                        }
+                    }
+                    continue;
                 }
                 if results.is_empty() {
                     if let Some(text) = user_text(&msg["message"]) {
@@ -858,6 +1067,8 @@ pub struct Session {
     close_when_idle: AtomicBool,
     interrupted: AtomicBool,
     seq: AtomicU64,
+    /// Background tasks still running (ids): the process is kept for their notices.
+    tasks: Mutex<std::collections::HashSet<String>>,
 }
 
 pub fn valid_mode(mode: &str) -> &str {
@@ -903,6 +1114,7 @@ impl Session {
             close_when_idle: AtomicBool::new(false),
             interrupted: AtomicBool::new(false),
             seq: AtomicU64::new(0),
+            tasks: Mutex::new(Default::default()),
         });
         session.control(json!({ "subtype": "initialize" }))?;
         Ok((session, Streams { stdout, stderr }))
@@ -976,9 +1188,25 @@ impl Session {
         self.control(json!({ "subtype": "set_permission_mode", "mode": valid_mode(mode) }))
     }
 
-    /// End the process: now when idle, else at the end of the answer.
+    fn tasks_running(&self) -> bool {
+        !self.tasks.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
+    /// A background task started or ended.
+    fn track(&self, task: &BackgroundTask) {
+        let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        if task.running() {
+            tasks.insert(task.id.clone());
+        } else {
+            tasks.remove(&task.id);
+        }
+    }
+
+    /// End the process: now when idle, else at the end of the answer (with background
+    /// tasks running: at the end of the answer to the last notice, so the chat opened again
+    /// still sees them end and can be continued).
     pub fn release(&self) {
-        if self.is_busy() {
+        if self.is_busy() || self.tasks_running() {
             self.close_when_idle.store(true, Ordering::SeqCst);
         } else {
             self.close();
@@ -1016,11 +1244,20 @@ impl Session {
                         // An interrupted answer does not restart the app.
                         let restart = if interrupted { None } else { restart };
                         on_event(ChatEvent::Result { is_error, message, cost_usd, input_tokens, output_tokens, duration_ms, used_giano, chat_revision, restart });
-                        if self.close_when_idle.load(Ordering::SeqCst) {
+                        if self.close_when_idle.load(Ordering::SeqCst) && !self.tasks_running() {
                             self.close();
                         }
                     }
-                    Out::Event(e) => on_event(e),
+                    Out::Event(e) => {
+                        match &e {
+                            ChatEvent::ToolResult { task: Some(t), .. } | ChatEvent::Task { task: t, .. } => self.track(t),
+                            // A turn starts (also the one Claude Code starts by itself to tell
+                            // Claude a background task ended).
+                            ChatEvent::Init { .. } => self.busy.store(true, Ordering::SeqCst),
+                            _ => {}
+                        }
+                        on_event(e)
+                    }
                     Out::Permission(p) => {
                         let request = p.request.clone();
                         self.pending.lock().unwrap_or_else(|e| e.into_inner()).push(p);
@@ -1116,7 +1353,7 @@ mod tests {
             }
             e => panic!("{e:?}"),
         }
-        assert_eq!(evs[4], ChatEvent::ToolResult { id: "t1".into(), result: "MERC-1 Login".into(), is_error: false });
+        assert_eq!(evs[4], ChatEvent::ToolResult { id: "t1".into(), result: "MERC-1 Login".into(), is_error: false, task: None });
         assert_eq!(
             evs[5],
             ChatEvent::Result {
@@ -1198,6 +1435,111 @@ mod tests {
         }
         assert_eq!(entries[2], ChatEntry::Text { text: "Pronto".into() });
         assert_eq!(entries[3], ChatEntry::Note { text: "Resposta interrompida.".into() });
+    }
+
+    const BG_RESULT: &str = "Command running in background with ID: b1. Output is being written to: C:\\\\tmp\\\\tasks\\\\b1.output. You will be notified when it completes.";
+
+    #[test]
+    fn background_commands_end_after_the_answer() {
+        let result = format!(r#"{{"type":"user","message":{{"role":"user","content":[{{"tool_use_id":"t1","type":"tool_result","content":"{BG_RESULT}"}},{{"tool_use_id":"t2","type":"tool_result","content":"{BG_RESULT}"}}]}},"parent_tool_use_id":null}}"#);
+        let out = events(&[
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"npm run build","description":"Build","run_in_background":true}},{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"C:\\dev\\proj\\log.txt"}}]},"parent_tool_use_id":null}"#,
+            r#"{"type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"t1","description":"Build","is_backgrounded":true,"task_type":"local_bash"}"#,
+            r#"{"type":"system","subtype":"task_started","task_id":"a1","tool_use_id":"t9","description":"Agente","is_backgrounded":false}"#,
+            &result,
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"ok","usage":{}}"#,
+            r#"{"type":"system","subtype":"task_notification","task_id":"b1","tool_use_id":"t1","status":"failed","output_file":"C:\\tmp\\tasks\\b1.output","summary":"Background command \"Build\" failed (exit code 1)","duration_ms":8149}"#,
+        ]);
+        let evs: Vec<ChatEvent> = out.into_iter().map(|o| match o { Out::Event(e) => e, other => panic!("{other:?}") }).collect();
+        match &evs[0] {
+            ChatEvent::Entry { entry: ChatEntry::Tool { description, background, .. } } => {
+                assert_eq!((description.as_str(), *background), ("Build", true));
+            }
+            e => panic!("{e:?}"),
+        }
+        assert!(matches!(&evs[1], ChatEvent::Entry { entry: ChatEntry::Tool { background: false, .. } }));
+        match &evs[2] {
+            ChatEvent::Task { tool_id, task } => {
+                assert_eq!((tool_id.as_str(), task.id.as_str(), task.summary.as_str()), ("t1", "b1", "Build"));
+                assert!(task.running());
+            }
+            e => panic!("{e:?}"),
+        }
+        // The task of t1 comes with its result; t2 (a file that happens to say the same) has none.
+        match &evs[3] {
+            ChatEvent::ToolResult { id, task: Some(t), .. } => {
+                assert_eq!(id, "t1");
+                assert_eq!(t.output_file.as_deref(), Some(r"C:\tmp\tasks\b1.output"));
+            }
+            e => panic!("{e:?}"),
+        }
+        assert!(matches!(&evs[4], ChatEvent::ToolResult { task: None, .. }));
+        assert!(matches!(&evs[5], ChatEvent::Result { .. }));
+        match &evs[6] {
+            ChatEvent::Task { tool_id, task } => {
+                assert_eq!((tool_id.as_str(), task.status.as_str(), task.duration_ms), ("t1", "failed", Some(8149)));
+                assert_eq!(task.summary, "Background command \"Build\" failed (exit code 1)");
+            }
+            e => panic!("{e:?}"),
+        }
+        assert_eq!(evs.len(), 7);
+    }
+
+    #[test]
+    fn output_of_a_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = dir.path().join("tasks");
+        fs::create_dir(&tasks).unwrap();
+        let file = tasks.join("b1.output");
+        assert_eq!(task_output(&file).unwrap(), None);
+        fs::write(&file, "linha 1\nlinha 2\n").unwrap();
+        assert_eq!(task_output(&file).unwrap().as_deref(), Some("linha 1\nlinha 2\n"));
+        let long = format!("{}\nfim\n", "x".repeat(TASK_OUTPUT_BYTES as usize + 10));
+        fs::write(&file, long).unwrap();
+        assert_eq!(task_output(&file).unwrap().as_deref(), Some("…\nfim\n"));
+        fs::write(dir.path().join("b1.output"), "x").unwrap();
+        assert!(task_output(&dir.path().join("b1.output")).is_err());
+        assert!(task_output(&tasks.join("segredo.txt")).is_err());
+    }
+
+    #[test]
+    fn transcript_of_background_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let result = format!(r#"{{"type":"user","timestamp":"2026-12-09T10:00:01.000Z","message":{{"role":"user","content":[{{"tool_use_id":"t1","type":"tool_result","content":"{BG_RESULT}"}}]}}}}"#);
+        let lines = [
+            r#"{"type":"assistant","timestamp":"2026-12-09T10:00:00.500Z","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"sleep 9","description":"Espera","run_in_background":true}},{"type":"tool_use","id":"t2","name":"PowerShell","input":{"command":"Start-Sleep 99","run_in_background":true}}]}}"#,
+            &result,
+            r#"{"type":"queue-operation","operation":"enqueue","content":"<task-notification>\n<tool-use-id>t1</tool-use-id>\n</task-notification>"}"#,
+            r#"{"type":"user","timestamp":"2026-12-09T10:00:10.500Z","message":{"role":"user","content":"<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>t1</tool-use-id>\n<output-file>C:\\tmp\\tasks\\b1.output</output-file>\n<status>completed</status>\n<summary>Background command \"Espera\" completed (exit code 0)</summary>\n</task-notification>"}}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-09T10:00:11.000Z","message":{"content":[{"type":"text","text":"Terminou"}]}}"#,
+        ];
+        fs::write(&path, lines.join("\n")).unwrap();
+        let mut entries = load_transcript(&path, &cwd()).unwrap();
+        assert_eq!(entries.len(), 3, "{entries:?}");
+        match &entries[0] {
+            ChatEntry::Tool { started_at, ended_at, task: Some(t), description, .. } => {
+                assert_eq!(description, "Espera");
+                assert_eq!(ended_at.zip(*started_at).map(|(e, s)| e - s), Some(500));
+                assert_eq!((t.id.as_str(), t.status.as_str(), t.duration_ms), ("b1", "completed", Some(10_000)));
+                assert_eq!(t.output_file.as_deref(), Some(r"C:\tmp\tasks\b1.output"));
+                assert_eq!(t.summary, "Background command \"Espera\" completed (exit code 0)");
+            }
+            e => panic!("{e:?}"),
+        }
+        // t2 never got its result: no task. Nothing else is "running", so nothing changes.
+        assert!(matches!(&entries[1], ChatEntry::Tool { task: None, result: None, .. }));
+        assert_eq!(entries[2], ChatEntry::Text { text: "Terminou".into() });
+
+        // A task that never sent its notice, read without a process: its end is unknown.
+        let unfinished = [lines[0], &result].join("\n");
+        fs::write(&path, unfinished).unwrap();
+        let mut entries2 = load_transcript(&path, &cwd()).unwrap();
+        assert!(matches!(&entries2[0], ChatEntry::Tool { task: Some(t), .. } if t.running()));
+        unfinished_tasks_unknown(&mut entries2);
+        assert!(matches!(&entries2[0], ChatEntry::Tool { task: Some(t), .. } if t.status == "unknown"));
+        unfinished_tasks_unknown(&mut entries);
+        assert!(matches!(&entries[0], ChatEntry::Tool { task: Some(t), .. } if t.status == "completed"));
     }
 
     #[test]
