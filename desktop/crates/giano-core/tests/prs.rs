@@ -119,3 +119,42 @@ fn v8_keeps_versions_tags_and_search() {
         )
         .is_err());
 }
+
+#[test]
+fn pr_status_is_stored_without_revision() {
+    use giano_core::domain::{pr_summary, PrState, PrSummaryKind};
+    use giano_core::github::PrStatus;
+    let e = env();
+    let p = project(&e);
+    let a = e.items().create(p.id, &make("A"), None).unwrap();
+    let b = e.items().create(p.id, &make("B"), None).unwrap();
+    let pr2 = "https://github.com/acme/loja/pull/13";
+    e.items().link_pr(&[a.item_id, b.item_id], PR, true).unwrap();
+    e.items().link_pr(&[b.item_id], pr2, true).unwrap();
+    e.items().link_pr(&[b.item_id], "https://gitlab.com/g/p/-/merge_requests/3", true).unwrap();
+    let rev = e.items().latest_revision(p.id).unwrap();
+
+    // Each GitHub URL once; GitLab is not read.
+    assert_eq!(e.items().prs_to_check(p.id).unwrap(), vec![PR.to_string(), pr2.to_string()]);
+    assert_eq!(e.items().store_pr_statuses(p.id, &[]).unwrap(), 0);
+
+    let merged = PrStatus { state: PrState::Merged, merged_at: Some("2026-12-08T15:30:00Z".into()) };
+    let open = PrStatus { state: PrState::Open, merged_at: None };
+    let changed = e.items().store_pr_statuses(p.id, &[(PR.into(), merged.clone()), (pr2.into(), open.clone())]).unwrap();
+    assert_eq!(changed, 2);
+    assert_eq!(e.items().latest_revision(p.id).unwrap(), rev); // not versioned
+    let prs = e.items().prs_by_item(p.id).unwrap();
+    let pa = &prs[&a.item_id][0];
+    assert_eq!((pa.state, pa.merged_at.as_deref()), (Some(PrState::Merged), Some("2026-12-08T15:30:00Z")));
+    assert_eq!(pa.state_label.as_deref(), Some("Mergeado"));
+    assert!(pa.checked_at.is_some());
+    assert_eq!(pr_summary(&prs[&a.item_id]).unwrap().kind, PrSummaryKind::Merged);
+    // B: one merged, one open, one never read (GitLab).
+    let sb = pr_summary(&prs[&b.item_id]).unwrap();
+    assert_eq!((sb.kind, sb.merged, sb.total), (PrSummaryKind::Partial, 1, 3));
+
+    // Merged is final: only the open one is asked again; the same status is no change.
+    assert_eq!(e.items().prs_to_check(p.id).unwrap(), vec![pr2.to_string()]);
+    assert_eq!(e.items().store_pr_statuses(p.id, &[(pr2.into(), open)]).unwrap(), 0);
+    assert_eq!(e.items().get(a.item_id, None).unwrap().unwrap().data.status, ItemStatus::Developed); // never moved
+}

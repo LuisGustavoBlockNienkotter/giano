@@ -9,7 +9,15 @@ from typer.testing import CliRunner
 
 from giano.cli import app
 from giano.db import Database
-from giano.domain import ItemStatus, ValidationError, normalize_pr_url, parse_choice, pr_label
+from giano.domain import (
+    ItemStatus,
+    PrState,
+    ValidationError,
+    normalize_pr_url,
+    parse_choice,
+    pr_label,
+    pr_summary,
+)
 from tests.conftest import make
 
 PR = "https://github.com/acme/loja/pull/12"
@@ -162,3 +170,59 @@ def test_v8_keeps_versions_tags_and_search(tmp_path):
             "VALUES (1, 2, 'x', 'improvement', 'high', 2, 'open')"
         )  # still one current version per item
     db.close()
+
+
+def _set_state(g, url, state, merged_at=None):
+    """What the desktop app stores after reading the PR from GitHub (V9)."""
+    g.db.execute(
+        "UPDATE item_prs SET state = ?, merged_at = ?, checked_at = ? WHERE url = ?",
+        (state, merged_at, "2026-12-09T10:00:00", url),
+    )
+
+
+def test_pr_status_and_summary(g, project):
+    a = g.items.create(project.id, make("A"))
+    g.items.link_pr([a.item_id], PR)
+    [p] = g.items.prs(a.item_id)
+    assert (p.state, p.merged_at, p.checked_at) == (None, None, None)
+    assert pr_summary([p]).kind == "unknown"
+    assert pr_summary([]) is None
+
+    _set_state(g, PR, "merged", "2026-12-08T15:30:00Z")
+    [p] = g.items.prs_by_item(project.id)[a.item_id]
+    assert p.state is PrState.MERGED and p.merged_at == "2026-12-08T15:30:00Z"
+    assert pr_summary([p]).label == "PR mergeado"
+    with pytest.raises(sqlite3.IntegrityError):
+        g.db.execute("UPDATE item_prs SET state = 'bogus'")
+
+    pr2 = "https://github.com/acme/loja/pull/13"
+    pr3 = "https://github.com/acme/loja/pull/14"
+    g.items.link_pr([a.item_id], pr2)
+    g.items.link_pr([a.item_id], pr3)
+    _set_state(g, pr2, "open")
+    _set_state(g, pr3, "closed")
+    s = pr_summary(g.items.prs(a.item_id))
+    assert (s.kind, s.merged, s.total, s.label) == ("partial", 1, 2, "PRs: 1 de 2 mergeados")
+    _set_state(g, pr2, "merged")  # the closed one was replaced: the item counts as merged
+    assert pr_summary(g.items.prs(a.item_id)).kind == "merged"
+    _set_state(g, PR, "closed")
+    _set_state(g, pr2, "closed")
+    assert pr_summary(g.items.prs(a.item_id)).label == "PRs fechados"
+    _set_state(g, pr2, "open")
+    assert pr_summary(g.items.prs(a.item_id)).label == "PR aberto"
+
+
+def test_cli_shows_pr_status(g, project):
+    g.items.create(project.id, make("A"))
+    g.items.create(project.id, make("B"))
+    g.items.link_pr([1], PR)
+    r = cli(g, "itens", "-p", "MERC")
+    lines = r.output.splitlines()
+    assert lines[0].endswith("· PR vinculado") and "PR" not in lines[1]
+    _set_state(g, PR, "merged", "2026-12-08T15:30:00")
+    r = cli(g, "itens", "-p", "MERC")
+    assert r.output.splitlines()[0].endswith("tags: — · PR mergeado")
+    r = cli(g, "item", "ver", "MERC-1")
+    assert f"PR: acme/loja#12 · {PR} · Mergeado em 08/12/2026 15:30" in r.output
+    r = cli(g, "item", "pr", "MERC-1")
+    assert "· Mergeado em 08/12/2026 15:30" in r.output

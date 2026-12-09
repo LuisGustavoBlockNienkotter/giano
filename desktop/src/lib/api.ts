@@ -16,6 +16,7 @@ import type {
   NoteStatusValue,
   Project,
   ProjectView,
+  PrCheckOutcome,
   Revision,
   RepoCheck,
   RepoInfo,
@@ -76,6 +77,8 @@ export const api = {
   linkPr: (itemIds: number[], url: string, setDeveloped = true) =>
     invoke<PrLinkResult>("link_pr", { itemIds, url, setDeveloped }),
   unlinkPr: (itemId: number, url: string) => invoke<void>("unlink_pr", { itemId, url }),
+  /** Read from GitHub (`gh`) the PRs still open or never read; not versioned. */
+  checkPrs: (projectId: number) => invoke<PrCheckOutcome>("check_prs", { projectId }),
   setStatusMany: (itemIds: number[], status: StatusValue) =>
     invoke<ItemView[]>("set_status_many", { itemIds, status }),
 

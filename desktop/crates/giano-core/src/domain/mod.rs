@@ -33,7 +33,7 @@ pub use field::{display_value, Field, FieldValue};
 pub use field_change::{compare_items, FieldChange};
 pub use item_change::ItemChange;
 pub use item_data::{ItemData, DIFFICULTY_MAX, DIFFICULTY_MIN};
-pub use item_pr::{normalize_pr_url, pr_label, ItemPr};
+pub use item_pr::{is_github_pr, normalize_pr_url, pr_label, pr_summary, ItemPr, PrState, PrSummary, PrSummaryKind};
 pub use item_key::{format_item_key, item_code, parse_item_keys, ItemKey};
 pub use item_status::ItemStatus;
 pub use item_type::ItemType;

@@ -57,6 +57,9 @@ export interface Busy {
 
 let seq = 0;
 
+/** PRs still open are read again from GitHub this often while the app is open. */
+const PR_CHECK_MS = 5 * 60 * 1000;
+
 class Store {
   status = $state<AppStatus | null>(null);
   meta = $state<Meta | null>(null);
@@ -118,6 +121,8 @@ class Store {
 
   /** Extra refresh callbacks registered by views (notes list...). */
   private refreshers = new Set<() => Promise<void> | void>();
+  /** PR check warnings already shown (no `gh`, offline...): once per session each. */
+  private prWarnings = new Set<string>();
 
   get project(): Project | null {
     return this.projects.find((p) => p.id === this.projectId) ?? null;
@@ -171,6 +176,8 @@ class Store {
     });
     this.meta = await api.meta();
     await this.loadStatus();
+    void this.checkPrs();
+    setInterval(() => void this.checkPrs(), PR_CHECK_MS);
     if (this.status?.open) {
       const startup = await api.startupInfo().catch(() => null);
       if (startup) await this.applyStartup(startup);
@@ -266,6 +273,7 @@ class Store {
       /* private storage: not important */
     }
     await this.loadProject();
+    void this.checkPrs();
   }
 
   async loadProject() {
@@ -341,6 +349,29 @@ class Store {
     }
   }
 
+  // -- pull requests (GIANO-7) ------------------------------------------------
+
+  /** Read from GitHub the PRs of the project still open (or never read). Never changes an
+   * item: the list only shows the status. Failures keep the last known status and are
+   * mentioned once (no `gh`, not logged in, offline). */
+  async checkPrs() {
+    const id = this.projectId;
+    if (id == null || !this.status?.open) return;
+    try {
+      const out = await api.checkPrs(id);
+      if (out.changed && this.projectId === id) {
+        await this.loadProject();
+        this.toast(out.changed === 1 ? "Status de 1 PR atualizado pelo GitHub." : `Status de ${out.changed} PRs atualizado pelo GitHub.`, "info");
+      }
+      if (out.warning && !this.prWarnings.has(out.warning)) {
+        this.prWarnings.add(out.warning);
+        this.toast(out.warning, "info");
+      }
+    } catch {
+      /* the list keeps the last known status */
+    }
+  }
+
   onRefresh(fn: () => Promise<void> | void) {
     this.refreshers.add(fn);
     return () => this.refreshers.delete(fn);
@@ -354,7 +385,10 @@ class Store {
       if (!status.open) return;
       await this.loadProjects();
       for (const fn of this.refreshers) await fn();
-      if (!quiet) this.toast("Dados atualizados.", "info");
+      if (!quiet) {
+        this.toast("Dados atualizados.", "info");
+        void this.checkPrs();
+      }
     } catch (e) {
       if (!quiet) this.toast(errorMessage(e), "error");
     }

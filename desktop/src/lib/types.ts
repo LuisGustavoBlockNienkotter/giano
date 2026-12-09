@@ -75,7 +75,12 @@ export interface ProjectView {
   items: ItemView[];
   /** Pull requests by item id (not versioned). */
   prs: Record<number, ItemPr[]>;
+  /** Their summary by item id (indicator and "PR mergeado" filter). */
+  pr_summary: Record<number, PrSummary>;
 }
+
+/** Last status read from GitHub; null = never read (no `gh`, offline, not GitHub). */
+export type PrStateValue = "open" | "merged" | "closed";
 
 export interface ItemPr {
   id: number;
@@ -84,6 +89,25 @@ export interface ItemPr {
   created_at: string;
   /** `owner/repo#12` (the URL when it is not a known PR page). */
   label: string;
+  state: PrStateValue | null;
+  /** "Aberto", "Mergeado", "Fechado sem merge". */
+  state_label: string | null;
+  merged_at: string | null;
+  checked_at: string | null;
+}
+
+export interface PrSummary {
+  /** merged: none open (a closed one was replaced); partial: "1 de 2"; closed: all closed without merge. */
+  kind: "merged" | "partial" | "open" | "closed" | "unknown";
+  merged: number;
+  total: number;
+  label: string;
+}
+
+export interface PrCheckOutcome {
+  checked: number;
+  changed: number;
+  warning: string | null;
 }
 
 export interface PrLinkResult {

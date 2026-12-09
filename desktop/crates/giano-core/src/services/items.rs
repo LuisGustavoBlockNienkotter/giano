@@ -31,7 +31,7 @@
 //! own content, status, revisions and archive state. The original cannot be deleted while it
 //! has addenda.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::MutexGuard;
 
 use serde::Serialize;
@@ -40,10 +40,11 @@ use crate::db::items as repo;
 use crate::db::projects as projects_repo;
 use crate::db::prs as prs_repo;
 use crate::domain::{
-    compare_items, normalize_pr_url, pr_label, FieldChange, ItemChange, ItemData, ItemPr, ItemStatus, ItemView,
-    Priority, Project, Revision, RevisionDiff,
+    compare_items, is_github_pr, normalize_pr_url, pr_label, FieldChange, ItemChange, ItemData, ItemPr, ItemStatus, ItemView,
+    PrState, Priority, Project, Revision, RevisionDiff,
 };
 use crate::error::{Error, Result};
+use crate::github::PrStatus;
 use crate::services::Giano;
 
 /// Which items of a revision: every item, only the normal list, only the archive.
@@ -630,6 +631,44 @@ impl<'g> ItemService<'g> {
                 result.linked.push(current);
             }
             Ok(result)
+        })
+    }
+
+    /// The GitHub pull requests of a project still worth reading (never read, or open), each
+    /// URL once. Merged and closed PRs are final and not asked again.
+    pub fn prs_to_check(&self, project_id: i64) -> Result<Vec<String>> {
+        let mut seen = HashSet::new();
+        Ok(prs_repo::for_project(self.db(), project_id)?
+            .into_values()
+            .flatten()
+            .filter(|p| p.needs_check() && is_github_pr(&p.url))
+            .map(|p| p.url)
+            .filter(|u| seen.insert(u.clone()))
+            .collect())
+    }
+
+    /// Store the statuses read from GitHub (`github::read_statuses`). Not versioned: no
+    /// revision, the items do not change (only the user moves them to "Concluído"). Returns
+    /// how many PRs changed status.
+    pub fn store_pr_statuses(&self, project_id: i64, statuses: &[(String, PrStatus)]) -> Result<usize> {
+        if statuses.is_empty() {
+            return Ok(0);
+        }
+        let before: HashMap<String, Option<PrState>> = prs_repo::for_project(self.db(), project_id)?
+            .into_values()
+            .flatten()
+            .map(|p| (p.url, p.state))
+            .collect();
+        let now = self.g.now_iso();
+        self.db().transaction(|| {
+            let mut changed = 0;
+            for (url, s) in statuses {
+                prs_repo::set_state(self.db(), url, s.state, s.merged_at.as_deref(), &now)?;
+                if before.get(url).is_some_and(|old| *old != Some(s.state)) {
+                    changed += 1;
+                }
+            }
+            Ok(changed)
         })
     }
 

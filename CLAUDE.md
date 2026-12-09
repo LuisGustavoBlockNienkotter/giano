@@ -171,6 +171,10 @@ desktop/
 - Pull requests (`item_prs`, V8) are not versioned either (like `control_date`): linking
   is no revision, but `ItemService.link_pr` moves the items still before "Desenvolvido"
   (`developed`: done, waiting in a PR, NOT closed) to it in one batch. CLI `giano item pr`.
+  Their GitHub status (V9 `state/merged_at/checked_at`, GIANO-7) is read only by the desktop
+  app (`github.rs`: `gh pr view`, run WITHOUT holding the DB by `commands::check_prs`;
+  `ItemService::prs_to_check/store_pr_statuses`), not versioned, and never changes an item.
+  `domain.pr_summary` (Python and Rust, same rules) gives the list's indicator/filter label.
 - Notes are not versioned. `item_fts` (rowid = version id) is written by the repository;
   `note_fts` is maintained by triggers. Search joins `rev_end IS NULL`.
 

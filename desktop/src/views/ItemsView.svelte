@@ -12,6 +12,8 @@
     tag: "",
     difficulty: "",
     hideClosed: true,
+    // Items whose PRs were merged (GIANO-7) and are not done yet: candidates to close.
+    prMerged: false,
     // The archive is mostly done/discarded items: don't hide them there by default.
     archiveHideClosed: false,
   });
@@ -36,6 +38,9 @@
     Archive,
     FolderOpen,
     GitPullRequest,
+    GitMerge,
+    GitPullRequestClosed,
+    CircleCheck,
     MessageSquareQuote,
     Bot,
   } from "@lucide/svelte";
@@ -49,6 +54,13 @@
   import type { StatusValue } from "../lib/types";
 
   const PRIORITY_RANK = { critical: 0, high: 1, medium: 2, low: 3 } as const;
+  const PR_COLOR = {
+    merged: "text-emerald-600 dark:text-emerald-400",
+    partial: "text-emerald-600/80 dark:text-emerald-400/80",
+    open: "text-cyan-600 dark:text-cyan-400",
+    closed: "text-zinc-400 dark:text-zinc-500",
+    unknown: "text-cyan-600/70 dark:text-cyan-400/70",
+  } as const;
   const STATUS_RANK = { open: 0, analysis: 1, approved: 2, in_progress: 3, developed: 4, done: 5, discarded: 6 } as const;
 
   let marked = new SvelteSet<number>();
@@ -74,6 +86,7 @@
     if (filters.tag && !d.tags.includes(filters.tag)) return false;
     if (difficulty && !difficulty.has(d.difficulty)) return false;
     if (hideClosed && !filters.status && CLOSED.includes(d.status)) return false;
+    if (filters.prMerged && (pv?.pr_summary[v.item_id]?.kind !== "merged" || CLOSED.includes(d.status))) return false;
     const q = filters.text.trim().toLowerCase();
     if (q) {
       const hay = `${v.code} ${d.title} ${d.tags.join(" ")}`.toLowerCase();
@@ -114,10 +127,26 @@
   }
 
   let visible = $derived(list.filter(matches).sort(cmp));
+  // Candidates to close: PR merged on GitHub, item not done/discarded yet.
+  let prMergedCount = $derived(
+    list.filter((v) => pv?.pr_summary[v.item_id]?.kind === "merged" && !CLOSED.includes(v.data.status)).length,
+  );
+
+  /** "Concluir" from the "PR mergeado" filter: the user decides, nothing moves by itself. */
+  async function concludeVisible() {
+    const items = visible;
+    const ok = await store.confirm(
+      items.length === 1
+        ? `Passar ${items[0].code} para ${store.statusLabel("done")}?`
+        : `Passar os ${items.length} itens com PR mergeado para ${store.statusLabel("done")} (numa revisão só)?`,
+      { title: "Concluir", confirmLabel: "Concluir" },
+    );
+    if (ok) await setStatus(items, "done");
+  }
   let selected = $derived(all.find((v) => v.item_id === store.selectedItemId) ?? null);
   let markedItems = $derived(visible.filter((v) => marked.has(v.item_id)));
   let filtersActive = $derived(
-    !!(filters.text || filters.type || filters.status || filters.priority || filters.tag || filters.difficulty),
+    !!(filters.text || filters.type || filters.status || filters.priority || filters.tag || filters.difficulty || filters.prMerged),
   );
 
   // Keep a valid selection. When the selected item leaves this view (deleted, or archived /
@@ -157,7 +186,7 @@
   }
 
   function clearFilters() {
-    Object.assign(filters, { text: "", type: "", status: "", priority: "", tag: "", difficulty: "" });
+    Object.assign(filters, { text: "", type: "", status: "", priority: "", tag: "", difficulty: "", prMerged: false });
   }
 
   async function select(id: number, scroll = true) {
@@ -415,6 +444,22 @@
         {/if}
         Ocultar concluídos
       </label>
+      {#if !store.showArchive}
+        <button
+          class="flex h-7 items-center gap-1.5 rounded-md border px-2 text-[12.5px] {filters.prMerged
+            ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300'
+            : 'border-transparent text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800'}"
+          onclick={() => (filters.prMerged = !filters.prMerged)}
+          title="Só os itens com PR mergeado no GitHub que ainda não foram concluídos"
+        >
+          <GitMerge size={13} /> PR mergeado{#if prMergedCount}<span class="text-[11px] opacity-70">{prMergedCount}</span>{/if}
+        </button>
+        {#if filters.prMerged && visible.length && !store.readOnly}
+          <button class="btn-ghost h-7 px-2 text-emerald-700 dark:text-emerald-400" onclick={() => concludeVisible()} title="Passa para Concluído os itens filtrados (numa revisão só)">
+            <CircleCheck size={13} /> Concluir {visible.length === 1 ? "o item" : `os ${visible.length}`}
+          </button>
+        {/if}
+      {/if}
       {#if filtersActive}
         <button class="btn-ghost h-7 px-2" onclick={clearFilters}><X size={13} /> Limpar</button>
       {/if}
@@ -528,8 +573,15 @@
                   <td class="border-b border-zinc-100 px-2 py-2 dark:border-zinc-900">
                     <span class="flex items-center gap-1">
                       <Badges status={v.data.status} />
-                      {#if store.pv?.prs[v.item_id]?.length}
-                        <span title={store.pv.prs[v.item_id].map((p) => p.label).join(", ")}><GitPullRequest size={12} class="text-cyan-600 dark:text-cyan-400" /></span>
+                      {#if pv.pr_summary[v.item_id]}
+                        {@const s = pv.pr_summary[v.item_id]}
+                        <span
+                          class="flex items-center gap-0.5 text-[10.5px] tabular-nums {PR_COLOR[s.kind]}"
+                          title="{s.label}: {(pv.prs[v.item_id] ?? []).map((p) => (p.state_label ? `${p.label} (${p.state_label.toLowerCase()})` : p.label)).join(', ')}"
+                        >
+                          {#if s.kind === "merged"}<GitMerge size={12} />{:else if s.kind === "closed"}<GitPullRequestClosed size={12} />{:else}<GitPullRequest size={12} />{/if}
+                          {#if s.kind === "partial"}{s.merged}/{s.total}{/if}
+                        </span>
                       {/if}
                     </span>
                   </td>

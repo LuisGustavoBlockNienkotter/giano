@@ -69,6 +69,22 @@ Cada projeto tem a sua lista. Cada item tem:
 - Banco: tabela `item_prs` (V8). A V8 também reconstrói `item_versions` para aceitar o
   status `developed` (os ids das versões não mudam). CLI e app de versões anteriores não
   entendem esse status: atualizar os dois em todos os computadores.
+- **Status do PR no GitHub** (GIANO-7, só app desktop): o app lê o status de cada PR do
+  GitHub com o `gh` do computador (`gh pr view URL --json state,mergedAt`, autenticação do
+  próprio `gh`; nenhum token vai para o banco) ao abrir o projeto, no F5 e a cada 5 minutos
+  com o app aberto. Só consulta PRs abertos ou nunca lidos: mergeado ou fechado é final.
+  O status (aberto, mergeado, fechado sem merge) fica no `item_prs` (V9: `state`,
+  `merged_at`, `checked_at`), visível para todos os computadores, e **não é versionado**.
+  Sem `gh`, sem login ou sem rede a lista não quebra: fica o último status conhecido e um
+  aviso discreto aparece uma vez.
+- O status do PR **nunca muda o status do item**: a lista só sinaliza. Ícone na lista
+  (verde = mergeado, "1/2" = parte mergeada, cinza = fechado sem merge), filtro
+  "PR mergeado" (itens com PR mergeado ainda não concluídos/descartados) com "Concluir"
+  em lote, e no detalhe o status de cada PR e um "Concluir" rápido. Item com vários PRs
+  conta como mergeado quando nenhum está aberto e ao menos um foi mergeado (um PR fechado
+  sem merge foi substituído). `giano itens` acrescenta ao fim da linha o resumo
+  (` · PR mergeado`, ` · PRs: 1 de 2 mergeados`...); `giano item ver`/`item pr` mostram o
+  status de cada PR. GitLab, Bitbucket e Azure não são consultados.
 
 ### Arquivo de itens
 - Um item pode ser **arquivado manualmente** (nunca automaticamente): sai da lista normal

@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 from giano.db.connection import Database
-from giano.domain import ItemPr
+from giano.domain import ItemPr, PrState
 
 
 def _pr(r) -> ItemPr:
-    return ItemPr(id=r["id"], item_id=r["item_id"], url=r["url"], created_at=r["created_at"])
+    return ItemPr(
+        id=r["id"],
+        item_id=r["item_id"],
+        url=r["url"],
+        created_at=r["created_at"],
+        state=PrState(r["state"]) if r["state"] else None,
+        merged_at=r["merged_at"],
+        checked_at=r["checked_at"],
+    )
 
 
 def insert(db: Database, item_id: int, url: str, now: str) -> None:

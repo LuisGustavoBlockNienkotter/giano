@@ -245,6 +245,8 @@ pub struct ProjectView {
     items: Vec<ItemView>,
     /// Pull requests linked to the items, by item id (not versioned: the same at every revision).
     prs: std::collections::BTreeMap<i64, Vec<giano_core::domain::ItemPr>>,
+    /// Their summary per item (the list's indicator and the "PR mergeado" filter).
+    pr_summary: std::collections::BTreeMap<i64, giano_core::domain::PrSummary>,
 }
 
 #[tauri::command]
@@ -257,9 +259,11 @@ pub async fn load_project(app: AppHandle, project_id: i64, rev: Option<i64>) -> 
         let items = g.items();
         let latest_rev = items.latest_revision(project_id)?;
         let rev = rev.filter(|r| (0..=latest_rev).contains(r)).unwrap_or(latest_rev);
+        let prs = items.prs_by_item(project_id)?;
         Ok(ProjectView {
             items: items.list_items(project_id, Some(rev), Archived::Any)?,
-            prs: items.prs_by_item(project_id)?,
+            pr_summary: prs.iter().filter_map(|(id, p)| Some((*id, giano_core::domain::pr_summary(p)?))).collect(),
+            prs,
             revision: items.revision(project_id, rev)?,
             project,
             latest_rev,
@@ -427,6 +431,42 @@ pub async fn link_pr(app: AppHandle, item_ids: Vec<i64>, url: String, set_develo
 #[tauri::command]
 pub async fn unlink_pr(app: AppHandle, item_id: i64, url: String) -> CmdResult<()> {
     run(&app, move |g| Ok(g.items().unlink_pr(item_id, &url)?)).await
+}
+
+#[derive(Serialize, Default)]
+pub struct PrCheckOutcome {
+    /// PRs read from GitHub now.
+    checked: usize,
+    /// PRs whose status changed (the list reloads).
+    changed: usize,
+    /// Why some or all were not read (no `gh`, not logged in, offline): shown discreetly.
+    warning: Option<String>,
+}
+
+/// Only one check of PR statuses at a time (project open, F5 and the timer may overlap).
+static PR_CHECK_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Read from GitHub (`gh`) the status of the project's PRs still open or never read, and
+/// store it (not versioned; items never change status here). `gh` runs WITHOUT holding the
+/// database. Failures never break the list: the last known status stays.
+#[tauri::command]
+pub async fn check_prs(app: AppHandle, project_id: i64) -> CmdResult<PrCheckOutcome> {
+    if PR_CHECK_RUNNING.swap(true, Ordering::SeqCst) {
+        return Ok(PrCheckOutcome::default());
+    }
+    let result = async {
+        let urls = run(&app, move |g| Ok(g.items().prs_to_check(project_id)?)).await?;
+        if urls.is_empty() {
+            return Ok(PrCheckOutcome::default());
+        }
+        let (statuses, warning) = blocking(move || Ok(giano_core::github::read_statuses(&urls))).await?;
+        let checked = statuses.len();
+        let changed = run(&app, move |g| Ok(g.items().store_pr_statuses(project_id, &statuses)?)).await?;
+        Ok(PrCheckOutcome { checked, changed, warning })
+    }
+    .await;
+    PR_CHECK_RUNNING.store(false, Ordering::SeqCst);
+    result
 }
 
 /// One revision for all the items that really change, all or nothing. Emits `progress` events.

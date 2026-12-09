@@ -374,19 +374,74 @@ def pr_label(url: str) -> str:
     return f"{m.group(1).replace('/_git/', '/')}#{m.group(2)}" if m else url.strip()
 
 
+class PrState(StrEnum):
+    """The status of a pull request as last read from GitHub (by the desktop app)."""
+
+    OPEN = "open"
+    MERGED = "merged"
+    CLOSED = "closed"  # closed without merge
+
+    @property
+    def label(self) -> str:
+        return {
+            PrState.OPEN: "Aberto",
+            PrState.MERGED: "Mergeado",
+            PrState.CLOSED: "Fechado sem merge",
+        }[self]
+
+
 @dataclass(frozen=True)
 class ItemPr:
     """A pull request linked to an item. Not versioned (like the control date): the same
-    at every revision. Linking one moves the item to "Desenvolvido" (a versioned change)."""
+    at every revision. Linking one moves the item to "Desenvolvido" (a versioned change).
+    ``state`` is the status last read from GitHub (``None`` = never read, or not GitHub)."""
 
     id: int
     item_id: int
     url: str
     created_at: str
+    state: PrState | None = None
+    merged_at: str | None = None
+    checked_at: str | None = None
 
     @property
     def label(self) -> str:
         return pr_label(self.url)
+
+
+@dataclass(frozen=True)
+class PrSummary:
+    """The pull requests of one item at a glance (the list's indicator and filter).
+
+    ``kind``: ``merged`` (at least one merged and none still open: a PR closed without
+    merge was replaced), ``partial`` (some merged, some open), ``open``, ``closed`` (every
+    one closed without merge) or ``unknown`` (never read). ``merged`` / ``total`` count the
+    PRs that were not closed without merge."""
+
+    kind: str
+    merged: int
+    total: int
+    label: str
+
+
+def pr_summary(prs: list[ItemPr]) -> PrSummary | None:
+    """The summary of an item's pull requests; ``None`` without any."""
+    if not prs:
+        return None
+    merged = sum(1 for p in prs if p.state is PrState.MERGED)
+    closed = sum(1 for p in prs if p.state is PrState.CLOSED)
+    pending = len(prs) - merged - closed  # open or never read
+    known_open = sum(1 for p in prs if p.state is PrState.OPEN)
+    total = merged + pending
+    if merged and not pending:
+        return PrSummary("merged", merged, total, "PR mergeado" if merged == 1 else "PRs mergeados")
+    if merged:
+        return PrSummary("partial", merged, total, f"PRs: {merged} de {total} mergeados")
+    if known_open:
+        return PrSummary("open", 0, total, "PR aberto" if total == 1 else "PRs abertos")
+    if not pending:
+        return PrSummary("closed", 0, 0, "PR fechado" if closed == 1 else "PRs fechados")
+    return PrSummary("unknown", 0, total, "PR vinculado" if total == 1 else "PRs vinculados")
 
 
 @dataclass(frozen=True)

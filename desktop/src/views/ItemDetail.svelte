@@ -12,6 +12,9 @@
     CalendarPlus,
     CalendarCheck,
     GitPullRequest,
+    GitMerge,
+    GitPullRequestClosed,
+    CircleCheck,
     X,
     MessageSquareQuote,
     Bot,
@@ -19,7 +22,7 @@
   import Markdown from "../lib/components/Markdown.svelte";
   import Badges from "../lib/components/Badges.svelte";
   import { store } from "../lib/state.svelte";
-  import { editItem, newAddendum, toggleArchive, deleteItem, copyItemMarkdown, readOnlyReason, setControlDate, linkPr, unlinkPr, citeInChat, developInChat } from "../lib/actions";
+  import { editItem, newAddendum, toggleArchive, deleteItem, copyItemMarkdown, readOnlyReason, setControlDate, linkPr, unlinkPr, citeInChat, developInChat, setStatus } from "../lib/actions";
   import { api, errorMessage } from "../lib/api";
   import { formatDate, todayIso } from "../lib/format";
   import type { ItemView } from "../lib/types";
@@ -36,6 +39,18 @@
   let controlEditable = $derived(!!store.pv?.project.active);
 
   let prs = $derived(store.pv?.prs[item.item_id] ?? []);
+  let prSummary = $derived(store.pv?.pr_summary[item.item_id] ?? null);
+  const PR_STATE_CLASS = {
+    merged: "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300",
+    open: "bg-cyan-100 text-cyan-800 dark:bg-cyan-500/15 dark:text-cyan-300",
+    closed: "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400",
+  } as const;
+
+  function prTitle(p: { checked_at: string | null; merged_at: string | null }): string {
+    if (!p.checked_at) return "Status ainda não lido do GitHub";
+    const merged = p.merged_at ? `Mergeado em ${formatDate(p.merged_at)}. ` : "";
+    return `${merged}Lido do GitHub em ${formatDate(p.checked_at)}`;
+  }
   let prUrl = $state("");
   let prBusy = $state(false);
   // Linking may change the status (a versioned change): same rule as editing the item.
@@ -194,7 +209,13 @@ O status do item não muda.`, {
             <button class="code min-w-0 truncate text-left text-accent-600 hover:underline dark:text-accent-400" title={p.url} onclick={() => api.openUrl(p.url).catch((e) => store.toast(errorMessage(e), "error"))}>
               {p.label}
             </button>
-            <span class="text-[11px] text-zinc-400">vinculado em {formatDate(p.created_at)}</span>
+            {#if p.state}
+              <span class="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-px text-[11px] font-medium {PR_STATE_CLASS[p.state]}" title={prTitle(p)}>
+                {#if p.state === "merged"}<GitMerge size={11} />{:else if p.state === "closed"}<GitPullRequestClosed size={11} />{:else}<GitPullRequest size={11} />{/if}
+                {p.state_label}
+              </span>
+            {/if}
+            <span class="truncate text-[11px] text-zinc-400" title={prTitle(p)}>vinculado em {formatDate(p.created_at)}</span>
             <span class="flex-1"></span>
             {#if controlEditable}
               <button class="btn-ghost h-6 px-1 opacity-0 group-hover:opacity-100 hover:text-red-600" title="Desvincular" onclick={() => removePr(p.url, p.label)}>
@@ -203,6 +224,17 @@ O status do item não muda.`, {
             {/if}
           </div>
         {/each}
+        {#if prSummary?.kind === "merged" && editable && item.data.status !== "done" && item.data.status !== "discarded"}
+          <div class="mt-1.5 flex items-center gap-2 rounded-md bg-emerald-50 px-2.5 py-1.5 text-[12.5px] text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-300">
+            <GitMerge size={13} />
+            <span class="flex-1">{prSummary.label}: o item já pode ir para {store.statusLabel("done")}?</span>
+            <button class="btn-ghost h-6 px-2 text-emerald-800 dark:text-emerald-300" onclick={() => setStatus([item], "done")}>
+              <CircleCheck size={13} /> Concluir
+            </button>
+          </div>
+        {:else if prSummary?.kind === "partial"}
+          <p class="mt-1 text-[11.5px] text-zinc-400">{prSummary.label}.</p>
+        {/if}
         {#if prs_editable}
           <form class="mt-1.5 flex gap-1.5" onsubmit={addPr}>
             <input

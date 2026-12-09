@@ -133,6 +133,7 @@ fn tools_read_and_change_only_the_chat_project() {
     assert_eq!(body(&r)["mensagem"], "PR acme/loja#7 vinculado a MERC-1; MERC-1 → Desenvolvido.");
     assert_eq!(e.items().get_by_code("MERC-1").unwrap().unwrap().data.status, ItemStatus::Developed);
     assert!(text(&s.call("ver_item", &json!({"codigo": "MERC-1"}))).contains("PR: acme/loja#7"));
+    assert!(text(&s.call("listar_itens", &json!({}))).lines().next().unwrap().ends_with(" · PR vinculado"));
     let r = s.call("arquivar", &json!({"codigos": "MERC-2"}));
     assert_eq!(body(&r)["mensagem"], "MERC-2 arquivado(s).");
     assert!(text(&s.call("listar_itens", &json!({"arquivados": true}))).starts_with("MERC-2"));
