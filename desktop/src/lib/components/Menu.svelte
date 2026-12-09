@@ -15,7 +15,9 @@
     heading = "",
     class: klass = "btn-secondary",
   }: {
-    items: { value: string; label: string; dot?: string; current?: boolean; hint?: string }[];
+    /** `hint`: a short tag at the right (shortcut, "sugerido"); `description`: a sentence
+     *  under the label. */
+    items: { value: string; label: string; dot?: string; current?: boolean; hint?: string; description?: string }[];
     onselect: (value: string) => void;
     trigger: Snippet;
     align?: "left" | "right";
@@ -102,9 +104,16 @@
       role="option"
       aria-selected={it.current ?? false}
     >
-      {#if it.dot}<span class="h-2 w-2 rounded-full {it.dot}"></span>{/if}
-      <span class="flex-1">{it.label}</span>
-      {#if it.hint}<span class="kbd">{it.hint}</span>{/if}
+      {#if it.dot}<span class="h-2 w-2 shrink-0 rounded-full {it.dot}"></span>{/if}
+      {#if it.description}
+        <span class="flex min-w-0 flex-1 flex-col py-0.5">
+          <span>{it.label}</span>
+          <span class="text-[11.5px] leading-snug font-normal whitespace-normal text-zinc-500 dark:text-zinc-400">{it.description}</span>
+        </span>
+      {:else}
+        <span class="flex-1">{it.label}</span>
+      {/if}
+      {#if it.hint}<span class="kbd shrink-0">{it.hint}</span>{/if}
     </button>
   {/each}
 {/snippet}
@@ -116,7 +125,9 @@
   </button>
   {#if open && !centered}
     <div
-      class="card absolute top-full z-30 mt-1 min-w-48 overflow-hidden py-1 shadow-xl {align === 'right'
+      class="card absolute top-full z-30 mt-1 min-w-48 overflow-hidden py-1 shadow-xl {items.some((i) => i.description)
+        ? 'w-72'
+        : ''} {align === 'right'
         ? 'right-0'
         : 'left-0'}"
       role="listbox"

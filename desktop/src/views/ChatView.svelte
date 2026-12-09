@@ -38,6 +38,7 @@
   type Shown = ChatEntry | { kind: "turn"; text: string } | { kind: "error"; text: string };
 
   const MODES: { value: ChatMode; label: string; hint: string }[] = [
+    { value: "auto", label: "Auto", hint: "O Claude Code decide sozinho o que é seguro e não pergunta a cada ação" },
     { value: "default", label: "Perguntar", hint: "Pede permissão antes de editar ou rodar comandos" },
     { value: "acceptEdits", label: "Aceitar edições", hint: "Edita arquivos sem perguntar; comandos ainda perguntam" },
     { value: "plan", label: "Planejar", hint: "Só lê e propõe um plano para você aprovar" },
@@ -73,7 +74,7 @@
   let current = $derived(chats.find((c) => c.id === currentId) ?? null);
   let busy = $derived(currentId != null && !!store.chatBusy[currentId]);
   let modeKey = $derived(currentId == null ? "new" : String(currentId));
-  let mode = $derived<ChatMode>(store.chatModes[modeKey] ?? "default");
+  let mode = $derived<ChatMode>(store.chatModes[modeKey] ?? "auto");
   let canWrite = $derived(current ? current.local : !!repo?.path && repo.path_exists && !!repo.claude);
   /** Claude built the Giano in this chat and asked to restart into the new build. */
   let restart = $derived(store.restartOffer && store.restartOffer.chatId === currentId ? store.restartOffer.request : null);
@@ -553,7 +554,7 @@
         <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-400">{repo?.path ?? ""}</span>
       {/if}
       <Menu
-        items={MODES.map((m) => ({ value: m.value, label: m.label, hint: m.hint, current: m.value === mode }))}
+        items={MODES.map((m) => ({ value: m.value, label: m.label, description: m.hint, current: m.value === mode }))}
         onselect={chooseMode}
         align="right"
         class="btn-ghost h-7 px-2 text-[12px]"

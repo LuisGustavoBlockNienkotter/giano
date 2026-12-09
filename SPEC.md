@@ -316,7 +316,9 @@ Claude trabalha no repositório vinculado ao projeto.
 - **Permissões**: quando o Claude pede para usar uma ferramenta, o Giano mostra um diálogo
   "Permitir / Negar / Sempre neste chat". Usa a mensagem de controle de permissão do
   protocolo (`--permission-prompt-tool stdio`). Seletor de modo por chat, como no Claude
-  Code: **Perguntar** (padrão), Aceitar edições ou Planejar. As ferramentas do Giano
+  Code: **Auto** (padrão de um chat novo: o modo automático do Claude Code, que decide
+  sozinho o que é seguro sem perguntar a cada ação), Perguntar, Aceitar edições ou
+  Planejar. As opções do seletor mostram o nome e uma frase sobre o modo. As ferramentas do Giano
   (servidor MCP, abaixo), `giano item …` e `giano itens` (via Bash/PowerShell) são
   liberados sem perguntar.
 - Detalhes da etapa 1: o processo de um chat fica aberto enquanto ele está na tela; abrir
@@ -324,7 +326,7 @@ Claude trabalha no repositório vinculado ao projeto.
   próxima mensagem o retoma com `--resume`. Um chat novo nasce com `--session-id` (o
   vínculo é gravado antes da resposta). `AskUserQuestion` fica desligada (o Claude pergunta
   no texto). "Sempre neste chat" segue a sugestão do Claude Code (uma regra para o comando
-  ou o modo Aceitar edições). Aprovar um plano volta o modo para Perguntar.
+  ou o modo Aceitar edições). Aprovar um plano volta o modo para Auto (o padrão).
 - **A mesma sessão em dois lugares** (no Giano e no app do Claude ao mesmo tempo) pode
   embaralhar a conversa. Se o `.jsonl` mudou por fora desde a última leitura, o Giano
   recarrega e avisa antes de enviar.
