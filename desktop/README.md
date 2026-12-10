@@ -25,6 +25,11 @@ cargo test -p giano-core         # testes do núcleo (revisões, adendos, export
 npm run check                    # checagem de tipos da interface
 ```
 
+Sem compilar: a cada atualização da `main`, o workflow `.github/workflows/release.yml` publica
+uma release no GitHub (tag `desktop-<data>-<commit>`; a mais nova é a **Latest**) com o
+`giano-desktop.exe` portátil e os instaladores NSIS e MSI. O exe não é assinado: o SmartScreen
+avisa na primeira execução ("Mais informações" → "Executar assim mesmo").
+
 Para testar sem mexer nos seus dados, aponte para outro arquivo:
 `$env:GIANO_DB="$env:TEMP\giano-teste.db"; npm run tauri dev` (PowerShell), e use
 **Configurações → Dados de exemplo**.
