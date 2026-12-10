@@ -33,6 +33,7 @@
   import Menu from "../lib/components/Menu.svelte";
   import { editItem } from "../lib/actions";
   import { developPrompt, developTitle } from "../lib/develop";
+  import { listBreak } from "../lib/lists";
   import Badges from "../lib/components/Badges.svelte";
   import type { BackgroundTask, ChatEntry, ChatEvent, ChatMode, ItemView, PermissionRequest, ProjectChat, RepoInfo } from "../lib/types";
 
@@ -512,12 +513,28 @@
       mention = null;
       return;
     }
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (e.key === "Enter" && e.ctrlKey && !e.shiftKey && !e.altKey && !e.isComposing) {
+      e.preventDefault();
+      breakLine();
+    } else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       send();
     } else if (e.key === "Escape" && busy) {
       e.preventDefault();
       stop();
+    }
+  }
+
+  // Ctrl+Enter: a line break that continues numbered/bulleted lists (GIANO-11). Goes through
+  // execCommand so the edit stays in the textarea's undo history (Ctrl+Z).
+  function breakLine() {
+    if (!textarea) return;
+    const { start, end, insert } = listBreak(textarea.value, textarea.selectionStart, textarea.selectionEnd);
+    textarea.setSelectionRange(start, end);
+    const done = insert ? document.execCommand("insertText", false, insert) : start === end || document.execCommand("delete");
+    if (!done) {
+      textarea.setRangeText(insert, start, end, "end");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
     }
   }
 
@@ -872,7 +889,7 @@
           bind:value={draft}
           rows="1"
           class="input min-h-9 flex-1 resize-none"
-          placeholder={canWrite ? "Escreva para o Claude… (@ cita um item · Enter envia · Shift+Enter quebra a linha)" : "Este chat não pode ser continuado aqui."}
+          placeholder={canWrite ? "Escreva para o Claude… (@ cita um item · Enter envia · Shift+Enter quebra a linha · Ctrl+Enter continua listas)" : "Este chat não pode ser continuado aqui."}
           disabled={!canWrite}
           onkeydown={keydown}
           oninput={updateMention}
