@@ -366,6 +366,10 @@ Claude trabalha no repositório vinculado ao projeto.
   enviar, o Giano coloca o conteúdo atual do item (código, tipo, status, prioridade, tags
   e texto) junto da mensagem, para o Claude não precisar buscar. No detalhe do item, o
   botão "Citar no chat" leva o item para o chat aberto do projeto.
+- **Campo da mensagem**: Enter envia, Shift+Enter quebra a linha. Ctrl+Enter quebra a
+  linha continuando listas (GIANO-11): numa linha `1. ` / `1) ` a nova começa com o próximo
+  número (`2. `), numa `- ` / `* ` / `+ ` com o mesmo marcador, mantendo a indentação.
+  Ctrl+Enter numa linha que só tem o marcador apaga o marcador (sai da lista).
 - **Desenvolver em novo chat** (GIANO-3): no detalhe do item (e na barra de seleção, com
   um item só selecionado), abre um chat novo do projeto com o nome "<código> — <título>" e
   já envia o item citado com o pedido de desenvolvê-lo: criar antes uma branch nova a
