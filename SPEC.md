@@ -87,7 +87,7 @@ Cada projeto tem a sua lista. Cada item tem:
   status de cada PR. GitLab, Bitbucket e Azure não são consultados.
 
 ### Arquivo de itens
-- Um item pode ser **arquivado manualmente** (nunca automaticamente): sai da lista normal
+- Um item pode ser **arquivado manualmente**: sai da lista normal
   e das exportações (HTML e Claude), mas continua guardado com todas as características que
   tinha no momento do arquivamento.
 - Arquivar e restaurar (voltar para a lista normal) geram revisão, como qualquer alteração.
@@ -95,6 +95,16 @@ Cada projeto tem a sua lista. Cada item tem:
   antiga continua reproduzível.
 - Item arquivado é somente leitura: para editá-lo, restaure-o primeiro.
 - Na TUI, `v` alterna entre a lista e o arquivo; `z` arquiva (ou, no arquivo, restaura).
+- **Arquivamento automático** (GIANO-4), configurado por projeto (no banco, compartilhado):
+  Desativado (padrão), 7 dias, 15 dias, 30 dias, 3 meses (90) ou 6 meses (180). Itens em
+  **Concluído** (não Descartado nem Desenvolvido; adendos contam como itens próprios) há
+  mais tempo que o prazo são arquivados juntos numa revisão só ("Arquivamento automático: N
+  itens", ou na revisão aberta). O prazo conta da revisão em que o item passou para Concluído
+  (editar o texto não reinicia; restaurar um item concluído reinicia a contagem). Roda no app
+  desktop ao carregar a lista atual do projeto (abrir, F5, depois de uma alteração), com uma
+  query só; projeto arquivado não arquiva nada. Mudar o prazo não desarquiva; diminuí-lo
+  arquiva na próxima rodada. CLI: `giano projeto arquivamento SIGLA [7|15|30|90|3m|180|6m|
+  desativado] [--executar]`.
 
 ### Adendos
 - Quando um item volta do desenvolvimento com problema ou ajustes, crio um **adendo** em vez

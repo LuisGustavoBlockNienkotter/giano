@@ -41,7 +41,7 @@ pub use item_view::ItemView;
 pub use note::Note;
 pub use note_status::NoteStatus;
 pub use priority::Priority;
-pub use project::Project;
+pub use project::{auto_archive_label, Project, AUTO_ARCHIVE_OPTIONS};
 pub use ranges::{format_ranges, parse_ranges};
 pub use repo_check::{CheckResult, CommitInfo, RepoCheck, TouchRelation, TouchedItem};
 pub use revision::{Revision, RevisionChange};

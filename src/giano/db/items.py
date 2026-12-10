@@ -299,6 +299,28 @@ def list_at_revision(db: Database, project_id: int, rev: int) -> list[ItemView]:
     return [_view(r) for r in rows]
 
 
+def done_before(db: Database, project_id: int, cutoff: str) -> list[ItemView]:
+    """Current items of a project that have been "Concluído" (and in the list) since a
+    revision created before ``cutoff`` (ISO date-time), in ONE query. The start is the
+    revision where the current run of versions with status ``done`` and not archived began:
+    the ``rev_end`` of the latest version that was not done or was archived (restoring a
+    done item restarts the count), or the item's first version."""
+    rows = db.query(
+        _SELECT
+        + """
+        JOIN revisions r ON r.project_id = i.project_id AND r.number = COALESCE(
+            (SELECT MAX(p.rev_end) FROM item_versions p
+             WHERE p.item_id = i.id AND p.rev_end IS NOT NULL
+               AND (p.status <> 'done' OR p.archived = 1)),
+            (SELECT MIN(f.rev_start) FROM item_versions f WHERE f.item_id = i.id))
+        WHERE i.project_id = :project AND v.rev_end IS NULL AND v.status = 'done'
+          AND v.archived = 0 AND r.created_at < :cutoff
+        ORDER BY i.number, i.addendum""",
+        {"project": project_id, "cutoff": cutoff},
+    )
+    return [_view(r) for r in rows]
+
+
 def get_current(db: Database, item_id: int) -> ItemView | None:
     r = db.query_one(_SELECT + " WHERE i.id = ? AND v.rev_end IS NULL", (item_id,))
     return _view(r) if r else None

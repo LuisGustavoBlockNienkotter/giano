@@ -31,7 +31,7 @@ def test_files_are_the_migrations():
     names = sorted(p.stem for p in folder.glob("*.sql"))
     assert [m.name for m in MIGRATIONS] == names
     assert [m.version for m in MIGRATIONS] == list(range(1, len(names) + 1))
-    assert names[:9] == [
+    assert names[:10] == [
         "0001_schema_inicial",
         "0002_itens_arquivados",
         "0003_adendos",
@@ -41,6 +41,7 @@ def test_files_are_the_migrations():
         "0007_chats_do_projeto",
         "0008_desenvolvido_e_prs",
         "0009_status_dos_prs",
+        "0010_arquivamento_automatico",
     ]
     assert "CREATE TABLE projects" in script(1)
 

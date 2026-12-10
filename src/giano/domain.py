@@ -269,6 +269,25 @@ class Project:
     description: str
     active: bool
     created_at: str
+    # Days an item stays "Concluído" before it is archived automatically (one of
+    # AUTO_ARCHIVE_OPTIONS); None = off, only manual archiving (GIANO-4).
+    auto_archive_days: int | None = None
+
+
+# The choices of automatic archiving: days and their label (None = off).
+AUTO_ARCHIVE_OPTIONS: tuple[tuple[int | None, str], ...] = (
+    (None, "Desativado"),
+    (7, "7 dias"),
+    (15, "15 dias"),
+    (30, "30 dias"),
+    (90, "3 meses"),
+    (180, "6 meses"),
+)
+
+
+def auto_archive_label(days: int | None) -> str:
+    """The label of an automatic archiving setting (``Desativado``, ``3 meses``...)."""
+    return dict(AUTO_ARCHIVE_OPTIONS).get(days, f"{days} dias")
 
 
 @dataclass(frozen=True)

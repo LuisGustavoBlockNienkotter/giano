@@ -14,6 +14,7 @@
   let name = $state(initial?.name ?? "");
   let description = $state(initial?.description ?? "");
   let active = $state(initial?.active ?? true);
+  let autoArchive = $state<number | null>(initial?.auto_archive_days ?? null);
   let preview = $state(false);
   let saving = $state(false);
   let codeInput: HTMLInputElement | undefined = $state();
@@ -23,9 +24,10 @@
   async function save() {
     saving = true;
     try {
-      const p = initial
+      let p = initial
         ? await api.updateProject(initial.id, code, name, description, active)
         : await api.createProject(code, name, description);
+      if (p.auto_archive_days !== autoArchive) p = await api.setProjectAutoArchive(p.id, autoArchive);
       store.projectDialog = null;
       store.toast(initial ? `Projeto ${p.code} salvo.` : `Projeto ${p.code} criado.`);
       await store.loadProjects();
@@ -84,6 +86,20 @@
         {:else}
           <textarea class="input min-h-[220px] font-mono text-[13px]" bind:value={description} placeholder="Stack, integrações, público, decisões importantes…"></textarea>
         {/if}
+      </div>
+      <div class="grid grid-cols-[220px_1fr] items-center gap-3">
+        <div>
+          <label class="field-label" for="pautoarchive">Arquivar concluídos após</label>
+          <select id="pautoarchive" class="input" bind:value={autoArchive}>
+            {#each store.meta?.auto_archive ?? [] as o (o.days)}
+              <option value={o.days}>{o.label}</option>
+            {/each}
+          </select>
+        </div>
+        <p class="mt-5 text-xs text-zinc-400">
+          Itens em Concluído há mais tempo que o prazo vão para o arquivo ao abrir o projeto (numa revisão só).
+          Desativado = só arquivamento manual.
+        </p>
       </div>
       {#if project}
         <label class="flex items-center gap-2 text-[13px]">

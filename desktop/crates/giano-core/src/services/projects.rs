@@ -1,7 +1,7 @@
 //! Project service. Projects are not part of the versioned list.
 
 use crate::db::projects as repo;
-use crate::domain::{normalize_body, normalize_code, Project};
+use crate::domain::{normalize_body, normalize_code, Project, AUTO_ARCHIVE_OPTIONS};
 use crate::error::{Error, Result};
 use crate::services::Giano;
 
@@ -60,6 +60,21 @@ impl<'g> ProjectService<'g> {
             }
             repo::update(db, project_id, &code, name, &normalize_body(description), active)
         })?;
+        repo::get(db, project_id)?.ok_or_else(|| Error::validation("Projeto não encontrado."))
+    }
+
+    /// Set how long a done item stays in the list before it is archived automatically
+    /// (`None` = off). Not versioned; nothing is archived or restored here: the next
+    /// `ItemService::auto_archive` applies it (GIANO-4).
+    pub fn set_auto_archive_days(&self, project_id: i64, days: Option<i64>) -> Result<Project> {
+        if !AUTO_ARCHIVE_OPTIONS.iter().any(|(d, _)| *d == days) {
+            return Err(Error::validation(
+                "Prazo do arquivamento automático inválido: use 7, 15, 30, 90 ou 180 dias.",
+            ));
+        }
+        let db = &self.g.db;
+        self.get(project_id)?.ok_or_else(|| Error::validation("Projeto não encontrado."))?;
+        repo::set_auto_archive_days(db, project_id, days)?;
         repo::get(db, project_id)?.ok_or_else(|| Error::validation("Projeto não encontrado."))
     }
 

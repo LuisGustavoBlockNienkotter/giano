@@ -16,6 +16,7 @@ def _row(r: sqlite3.Row) -> Project:
         description=r["description"],
         active=bool(r["active"]),
         created_at=r["created_at"],
+        auto_archive_days=r["auto_archive_days"],
     )
 
 
@@ -32,6 +33,10 @@ def update(db: Database, project_id: int, code: str, name: str, description: str
         "UPDATE projects SET code = ?, name = ?, description = ?, active = ? WHERE id = ?",
         (code, name, description, int(active), project_id),
     )
+
+
+def set_auto_archive_days(db: Database, project_id: int, days: int | None) -> None:
+    db.execute("UPDATE projects SET auto_archive_days = ? WHERE id = ?", (days, project_id))
 
 
 def get(db: Database, project_id: int) -> Project | None:

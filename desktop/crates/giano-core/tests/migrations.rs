@@ -30,6 +30,7 @@ fn embeds_the_python_migration_files() {
     assert_eq!(MIGRATIONS[0].name, "0001_schema_inicial");
     assert_eq!(MIGRATIONS[7].name, "0008_desenvolvido_e_prs");
     assert_eq!(MIGRATIONS[8].name, "0009_status_dos_prs");
+    assert_eq!(MIGRATIONS[9].name, "0010_arquivamento_automatico");
     assert!(script(1).contains("CREATE TABLE projects"));
 }
 

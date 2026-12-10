@@ -46,6 +46,8 @@ export interface Project {
   created_at: string;
   /** git remote of the project's repository (shared; "" = none). */
   repo_remote: string;
+  /** Days a done item stays in the list before it is archived automatically; null = off. */
+  auto_archive_days: number | null;
 }
 
 /** The net change of one item in a revision. */
@@ -77,6 +79,8 @@ export interface ProjectView {
   prs: Record<number, ItemPr[]>;
   /** Their summary by item id (indicator and "PR mergeado" filter). */
   pr_summary: Record<number, PrSummary>;
+  /** Codes of the items this load archived automatically (GIANO-4). */
+  auto_archived: string[];
 }
 
 /** Last status read from GitHub; null = never read (no `gh`, offline, not GitHub). */
@@ -188,6 +192,8 @@ export interface Meta {
   priorities: ChoiceMeta[];
   statuses: ChoiceMeta[];
   note_statuses: ChoiceMeta[];
+  /** Automatic archiving deadlines (null = off). */
+  auto_archive: { days: number | null; label: string }[];
 }
 
 export interface AppStatus {
