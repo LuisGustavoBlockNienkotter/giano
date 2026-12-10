@@ -14,6 +14,7 @@ fn row(r: &Row) -> Project {
         active: r.get("active"),
         created_at: r.get("created_at"),
         repo_remote: r.get("repo_remote"),
+        auto_archive_days: r.get("auto_archive_days"),
     }
 }
 
@@ -36,6 +37,11 @@ pub fn update(db: &Database, id: i64, code: &str, name: &str, description: &str,
 
 pub fn set_repo_remote(db: &Database, id: i64, remote: &str) -> Result<()> {
     db.execute("UPDATE projects SET repo_remote = ? WHERE id = ?", params![remote, id])?;
+    Ok(())
+}
+
+pub fn set_auto_archive_days(db: &Database, id: i64, days: Option<i64>) -> Result<()> {
+    db.execute("UPDATE projects SET auto_archive_days = ? WHERE id = ?", params![days, id])?;
     Ok(())
 }
 

@@ -134,7 +134,7 @@ class Store {
 
   // -- labels ---------------------------------------------------------------
 
-  private find(list: keyof Meta, value: string) {
+  private find(list: Exclude<keyof Meta, "auto_archive">, value: string) {
     return this.meta?.[list].find((c) => c.value === value);
   }
   typeLabel = (v: ItemTypeValue) => this.find("item_types", v)?.label ?? v;
@@ -285,6 +285,11 @@ class Store {
       const [pv, tags] = await Promise.all([api.loadProject(this.projectId, this.viewRev), api.allTags()]);
       this.pv = pv;
       this.tags = tags;
+      const auto = pv.auto_archived;
+      if (auto.length) {
+        const what = auto.length === 1 ? `${auto[0]} arquivado` : `${auto.length} itens arquivados`;
+        this.toast(`Arquivamento automático: ${what} (concluídos há mais que o prazo do projeto).`, "info");
+      }
       if (this.viewRev != null && pv.rev === pv.latest_rev) this.viewRev = null;
     } catch (e) {
       this.toast(errorMessage(e), "error");

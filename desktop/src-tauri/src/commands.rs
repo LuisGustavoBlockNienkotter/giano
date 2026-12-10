@@ -179,6 +179,14 @@ pub struct Meta {
     priorities: Vec<ChoiceMeta>,
     statuses: Vec<ChoiceMeta>,
     note_statuses: Vec<ChoiceMeta>,
+    /// Automatic archiving deadlines of a project (GIANO-4): days (`None` = off) and label.
+    auto_archive: Vec<AutoArchiveMeta>,
+}
+
+#[derive(Serialize)]
+pub struct AutoArchiveMeta {
+    days: Option<i64>,
+    label: &'static str,
 }
 
 fn choices<T: Choice>() -> Vec<ChoiceMeta> {
@@ -196,6 +204,10 @@ pub fn meta() -> Meta {
         priorities: choices::<Priority>(),
         statuses: choices::<ItemStatus>(),
         note_statuses: choices::<NoteStatus>(),
+        auto_archive: giano_core::domain::AUTO_ARCHIVE_OPTIONS
+            .iter()
+            .map(|(days, label)| AutoArchiveMeta { days: *days, label })
+            .collect(),
     }
 }
 
@@ -234,6 +246,13 @@ pub async fn update_project(
     .await
 }
 
+/// Set how long a done item stays in the list before it is archived automatically
+/// (`None` = off). The next `load_project` applies it.
+#[tauri::command]
+pub async fn set_project_auto_archive(app: AppHandle, id: i64, days: Option<i64>) -> CmdResult<Project> {
+    run(&app, move |g| Ok(g.projects().set_auto_archive_days(id, days)?)).await
+}
+
 #[derive(Serialize)]
 pub struct ProjectView {
     project: Project,
@@ -247,6 +266,8 @@ pub struct ProjectView {
     prs: std::collections::BTreeMap<i64, Vec<giano_core::domain::ItemPr>>,
     /// Their summary per item (the list's indicator and the "PR mergeado" filter).
     pr_summary: std::collections::BTreeMap<i64, giano_core::domain::PrSummary>,
+    /// Codes of the items archived automatically by this load (GIANO-4): a toast.
+    auto_archived: Vec<String>,
 }
 
 #[tauri::command]
@@ -257,6 +278,13 @@ pub async fn load_project(app: AppHandle, project_id: i64, rev: Option<i64>) -> 
             .get(project_id)?
             .ok_or_else(|| CmdError::new("validation", "Projeto não encontrado."))?;
         let items = g.items();
+        // Automatic archiving (GIANO-4) runs when the current list is shown (open, F5, after
+        // a change): one query when the project has a deadline, none otherwise.
+        let auto_archived = if rev.is_none() {
+            items.auto_archive(&project)?.iter().map(|v| v.code()).collect()
+        } else {
+            Vec::new()
+        };
         let latest_rev = items.latest_revision(project_id)?;
         let rev = rev.filter(|r| (0..=latest_rev).contains(r)).unwrap_or(latest_rev);
         let prs = items.prs_by_item(project_id)?;
@@ -264,6 +292,7 @@ pub async fn load_project(app: AppHandle, project_id: i64, rev: Option<i64>) -> 
             items: items.list_items(project_id, Some(rev), Archived::Any)?,
             pr_summary: prs.iter().filter_map(|(id, p)| Some((*id, giano_core::domain::pr_summary(p)?))).collect(),
             prs,
+            auto_archived,
             revision: items.revision(project_id, rev)?,
             project,
             latest_rev,

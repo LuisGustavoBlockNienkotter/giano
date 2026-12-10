@@ -127,6 +127,7 @@ pub fn run() {
             commands::list_projects,
             commands::create_project,
             commands::update_project,
+            commands::set_project_auto_archive,
             commands::load_project,
             commands::get_item,
             commands::item_history,

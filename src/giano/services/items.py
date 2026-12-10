@@ -40,7 +40,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from giano.db import Database
 from giano.db import items as repo
@@ -394,6 +394,26 @@ class ItemService:
             if not self._project(current.project_id).active:
                 raise ValidationError("Projeto arquivado: somente leitura.")
             return self._save(current, replace(current.data, archived=archived))  # type: ignore[return-value]
+
+    def auto_archive(self, project: Project) -> list[ItemView]:
+        """Automatic archiving (GIANO-4): archive the items of the project that have been
+        "Concluído" for longer than its ``auto_archive_days``, all in ONE revision
+        ("Arquivamento automático"; with an open revision, into it). Off, or an archived
+        (read-only) project: nothing. One query finds them. Returns the archived items."""
+        days = project.auto_archive_days
+        if not days or not project.active:
+            return []
+        cutoff = (self.clock() - timedelta(days=days)).isoformat(timespec="seconds")
+        due = repo.done_before(self.db, project.id, cutoff)
+        if not due:
+            return []
+        with self.batch() as batch:
+            archived = [
+                new for current in due
+                if (new := self._save(current, replace(current.data, archived=True))) is not None
+            ]
+            batch.summary = f"Arquivamento automático: {len(archived)} itens"
+        return archived
 
     # -- control date (not versioned) ---------------------------------------
 

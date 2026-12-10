@@ -175,6 +175,12 @@ desktop/
   app (`github.rs`: `gh pr view`, run WITHOUT holding the DB by `commands::check_prs`;
   `ItemService::prs_to_check/store_pr_statuses`), not versioned, and never changes an item.
   `domain.pr_summary` (Python and Rust, same rules) gives the list's indicator/filter label.
+- Automatic archiving (GIANO-4, V10 `projects.auto_archive_days`, NULL = off; options in
+  `domain.AUTO_ARCHIVE_OPTIONS`): `ItemService.auto_archive(project)` (Python and Rust) finds
+  the due items with ONE query (`db/items.done_before`: done since the `rev_end` of the last
+  version not done or archived) and archives them in one batch. The desktop runs it in
+  `commands::load_project` for the current list (`ProjectView.auto_archived` -> toast); CLI
+  `giano projeto arquivamento`.
 - Notes are not versioned. `item_fts` (rowid = version id) is written by the repository;
   `note_fts` is maintained by triggers. Search joins `rev_end IS NULL`.
 

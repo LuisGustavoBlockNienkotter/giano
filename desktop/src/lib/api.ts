@@ -55,6 +55,8 @@ export const api = {
     invoke<Project>("create_project", { code, name, description }),
   updateProject: (id: number, code: string, name: string, description: string, active: boolean) =>
     invoke<Project>("update_project", { id, code, name, description, active }),
+  setProjectAutoArchive: (id: number, days: number | null) =>
+    invoke<Project>("set_project_auto_archive", { id, days }),
   loadProject: (projectId: number, rev: number | null) => invoke<ProjectView>("load_project", { projectId, rev }),
 
   getItem: (itemId: number, rev: number | null = null) => invoke<ItemView | null>("get_item", { itemId, rev }),

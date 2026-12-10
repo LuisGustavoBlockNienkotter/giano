@@ -19,6 +19,7 @@ from rich.text import Text
 from giano import config as cfg
 from giano.config import DbTarget, normalize_turso_url, resolve_db_target
 from giano.domain import (
+    auto_archive_label,
     ItemData,
     ItemPr,
     ItemStatus,
@@ -244,6 +245,52 @@ def projetos(ctx: typer.Context) -> None:
         table.add_row(p.code, Text(p.name), str(rev), str(len(items) - archived), str(archived),
                       "ativo" if p.active else "arquivado")
     console.print(table)
+
+
+projeto_app = typer.Typer(help="Configurações de um projeto.", no_args_is_help=True)
+app.add_typer(projeto_app, name="projeto")
+
+_PRAZOS = {"desativado": None, "7": 7, "15": 15, "30": 30, "90": 90, "180": 180,
+           "3m": 90, "6m": 180}
+
+
+@projeto_app.command("arquivamento")
+def projeto_arquivamento(
+    ctx: typer.Context,
+    sigla: Annotated[str, typer.Argument(help="Sigla do projeto.")],
+    prazo: Annotated[
+        Optional[str],
+        typer.Argument(help="Dias em Concluído até arquivar: 7, 15, 30, 90 (3m), 180 (6m) ou desativado."),
+    ] = None,
+    executar: Annotated[
+        bool, typer.Option("--executar", help="Arquiva agora os itens concluídos há mais que o prazo.")
+    ] = False,
+) -> None:
+    """Mostra ou define o arquivamento automático dos itens concluídos de um projeto."""
+    g = _giano(ctx)
+    try:
+        p = g.projects.require(sigla)
+        if prazo is not None:
+            key = prazo.strip().lower()
+            if key not in _PRAZOS:
+                raise ValidationError(
+                    f"Prazo inválido: '{prazo}'. Use 7, 15, 30, 90 (3m), 180 (6m) ou desativado."
+                )
+            p = g.projects.set_auto_archive_days(p.id, _PRAZOS[key])
+        console.print(
+            f"{p.code}: arquivamento automático {auto_archive_label(p.auto_archive_days)}.",
+            markup=False, highlight=False,
+        )
+        if executar:
+            archived = g.items.auto_archive(p)
+            if archived:
+                codes = ", ".join(v.code for v in archived)
+                console.print(f"Arquivados (Rev. {archived[0].rev_start}): {codes}.",
+                              markup=False, highlight=False)
+            else:
+                console.print("Nenhum item a arquivar.")
+    except ValidationError as exc:
+        _fail(str(exc))
 
 
 @app.command()

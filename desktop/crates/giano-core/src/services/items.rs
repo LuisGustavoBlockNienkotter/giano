@@ -546,6 +546,33 @@ impl<'g> ItemService<'g> {
         })
     }
 
+    /// Automatic archiving (GIANO-4): archive the items of the project that have been
+    /// "Concluído" for longer than its `auto_archive_days`, all in ONE revision ("Arquivamento
+    /// automático"; with an open revision, into it). Off, or an archived (read-only) project:
+    /// nothing. One query finds them (`repo::done_before`). Returns the archived items.
+    pub fn auto_archive(&self, project: &Project) -> Result<Vec<ItemView>> {
+        let Some(days) = project.auto_archive_days.filter(|d| *d > 0) else { return Ok(Vec::new()) };
+        if !project.active {
+            return Ok(Vec::new());
+        }
+        let cutoff = crate::services::iso(self.g.now() - chrono::Duration::days(days));
+        let due = repo::done_before(self.db(), project.id, &cutoff)?;
+        if due.is_empty() {
+            return Ok(due);
+        }
+        self.batch("", || {
+            let mut archived = Vec::new();
+            for current in &due {
+                let data = ItemData { archived: true, ..current.data.clone() };
+                if let Some(new) = self.save(current, &data)? {
+                    archived.push(new);
+                }
+            }
+            self.set_batch_summary(&format!("Arquivamento automático: {} itens", archived.len()));
+            Ok(archived)
+        })
+    }
+
     fn require(&self, item_id: i64) -> Result<ItemView> {
         repo::get_current(self.db(), item_id)?.ok_or_else(not_found)
     }
