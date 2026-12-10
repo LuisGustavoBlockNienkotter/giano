@@ -17,7 +17,8 @@ implementação em fases. Só comece depois da minha aprovação.
 - **platformdirs** para a localização do banco (padrão: diretório de dados do usuário;
   pode ser sobrescrito pela variável `GIANO_DB`)
 - **pytest** para os testes
-- Deve funcionar em Windows, Linux e macOS
+- Deve funcionar em Windows e Linux (testados no CI); o macOS não é suportado
+  oficialmente (o código multiplataforma fica, mas não é testado)
 - Código e identificadores em inglês; textos da interface em português
 
 ## Conceitos
