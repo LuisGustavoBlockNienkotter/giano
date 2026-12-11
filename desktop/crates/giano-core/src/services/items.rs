@@ -40,8 +40,8 @@ use crate::db::items as repo;
 use crate::db::projects as projects_repo;
 use crate::db::prs as prs_repo;
 use crate::domain::{
-    compare_items, is_github_pr, normalize_pr_url, pr_label, FieldChange, ItemChange, ItemData, ItemPr, ItemStatus, ItemView,
-    PrState, Priority, Project, Revision, RevisionDiff,
+    compare_items, is_github_pr, item_timeline, normalize_pr_url, pr_label, FieldChange, ItemChange, ItemData, ItemPr,
+    ItemStatus, ItemView, PrState, Priority, Project, Revision, RevisionDiff, TimelineEntry,
 };
 use crate::error::{Error, Result};
 use crate::github::PrStatus;
@@ -364,6 +364,18 @@ impl<'g> ItemService<'g> {
 
     pub fn history(&self, item_id: i64) -> Result<Vec<ItemView>> {
         repo::item_history(self.db(), item_id)
+    }
+
+    /// The timeline of an item (GIANO-12): when it changed, revision by revision, and the PRs
+    /// linked to it, oldest first. Three queries, whatever the size of the history.
+    pub fn timeline(&self, item_id: i64) -> Result<Vec<TimelineEntry>> {
+        let history = repo::item_history(self.db(), item_id)?;
+        let Some(first) = history.first() else {
+            return Err(not_found());
+        };
+        let revisions = repo::item_revisions(self.db(), first.project_id, item_id)?;
+        let prs = prs_repo::for_item(self.db(), item_id)?;
+        Ok(item_timeline(&history, &revisions, &prs))
     }
 
     pub fn all_tags(&self) -> Result<Vec<String>> {

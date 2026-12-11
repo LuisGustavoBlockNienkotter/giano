@@ -21,6 +21,7 @@
   } from "@lucide/svelte";
   import Markdown from "../lib/components/Markdown.svelte";
   import Badges from "../lib/components/Badges.svelte";
+  import ItemTimeline from "./ItemTimeline.svelte";
   import { store } from "../lib/state.svelte";
   import { editItem, newAddendum, toggleArchive, deleteItem, copyItemMarkdown, readOnlyReason, setControlDate, linkPr, unlinkPr, citeInChat, developInChat, setStatus } from "../lib/actions";
   import { api, errorMessage } from "../lib/api";
@@ -268,5 +269,7 @@ O status do item não muda.`, {
     {/if}
 
     <Markdown source={item.data.body} />
+
+    <ItemTimeline {item} />
   </div>
 </div>

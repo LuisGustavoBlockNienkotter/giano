@@ -154,6 +154,13 @@ Cada projeto tem a sua lista. Cada item tem:
     reescreve a versão daquela revisão, e um item que volta ao que era sai da revisão.
   - Cada revisão tem uma linha por item alterado (`revision_changes`, ex.:
     "MERC-12: prioridade Alta → Média"), mostrada no histórico e no HTML.
+- **Linha do tempo do item** (app desktop, GIANO-12): no detalhe do item, a seção
+  "Linha do tempo" (recolhida por padrão; só consulta o banco quando aberta) lista cada
+  revisão em que o item tem uma versão nova, sem diff: número, data/hora, o resumo do bloco
+  (quando não é a própria linha do item) e o que mudou em poucas palavras ("Criado",
+  "Status Aberto → Em desenvolvimento", "Arquivado", "Restaurado", "Excluído"...). Os PRs
+  vinculados entram pela data da vinculação, sem revisão; a data de controle (sem data de
+  alteração) fica de fora. Clicar no número abre a lista naquela revisão.
 - **Por padrão a TUI mostra sempre a última revisão.** Posso escolher uma revisão
   anterior, que aparece em modo somente leitura, com indicação clara no cabeçalho
   (ex.: "Rev. 9 de 14 — somente leitura").
