@@ -9,7 +9,77 @@
     const top = store.dialogs.at(-1);
     if (top) queueMicrotask(() => confirmButtons[top.id]?.focus());
   });
+
+  // Context menu (GIANO-16): kept inside the window, closed by a click elsewhere, Esc,
+  // scrolling or the window losing focus.
+  let menuEl: HTMLDivElement | undefined = $state();
+  let menuPos = $state({ x: 0, y: 0 });
+  let menuActive = $state(0);
+
+  $effect(() => {
+    const m = store.contextMenu;
+    if (!m || !menuEl) return;
+    const r = menuEl.getBoundingClientRect();
+    menuPos = {
+      x: Math.max(4, Math.min(m.x, window.innerWidth - r.width - 4)),
+      y: Math.max(4, Math.min(m.y, window.innerHeight - r.height - 4)),
+    };
+    menuActive = 0;
+    menuEl.focus();
+  });
+
+  function closeMenu() {
+    store.contextMenu = null;
+  }
+
+  function pickMenu(i: number) {
+    const it = store.contextMenu?.items[i];
+    closeMenu();
+    void it?.run();
+  }
+
+  function menuKey(e: KeyboardEvent) {
+    const n = store.contextMenu?.items.length ?? 0;
+    if (!n) return;
+    e.stopPropagation();
+    if (e.key === "Escape") closeMenu();
+    else if (e.key === "ArrowDown") menuActive = (menuActive + 1) % n;
+    else if (e.key === "ArrowUp") menuActive = (menuActive - 1 + n) % n;
+    else if (e.key === "Enter") pickMenu(menuActive);
+    else return;
+    e.preventDefault();
+  }
 </script>
+
+<svelte:window
+  onmousedown={(e) => {
+    if (store.contextMenu && !menuEl?.contains(e.target as Node)) closeMenu();
+  }}
+  onblur={() => store.contextMenu && closeMenu()}
+  onresize={() => store.contextMenu && closeMenu()}
+  onwheel={() => store.contextMenu && closeMenu()}
+/>
+
+{#if store.contextMenu}
+  <div
+    bind:this={menuEl}
+    class="card fixed z-[80] min-w-48 overflow-hidden py-1 shadow-xl outline-none"
+    style="left: {menuPos.x || store.contextMenu.x}px; top: {menuPos.y || store.contextMenu.y}px"
+    role="menu"
+    tabindex="-1"
+    onkeydown={menuKey}
+    oncontextmenu={(e) => e.preventDefault()}
+  >
+    {#each store.contextMenu.items as it, i (i)}
+      <button
+        class="flex w-full items-center px-3 py-1.5 text-left text-[13px] {i === menuActive ? 'bg-zinc-100 dark:bg-zinc-800' : ''}"
+        role="menuitem"
+        onmouseenter={() => (menuActive = i)}
+        onclick={() => pickMenu(i)}>{it.label}</button
+      >
+    {/each}
+  </div>
+{/if}
 
 {#each store.dialogs as d (d.id)}
   <!-- svelte-ignore a11y_no_static_element_interactions -->

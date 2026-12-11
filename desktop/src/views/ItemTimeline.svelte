@@ -15,6 +15,7 @@
   } from "@lucide/svelte";
   import { store } from "../lib/state.svelte";
   import { api, errorMessage } from "../lib/api";
+  import { prContextMenu } from "../lib/actions";
   import { formatDate } from "../lib/format";
   import type { ItemView, TimelineEntry } from "../lib/types";
 
@@ -124,7 +125,7 @@
               {#each e.events as ev, j (j)}
                 <li>
                   {#if e.url}
-                    <button class="text-left hover:underline" title={e.url} onclick={() => openPr(e.url!)}>{ev}</button>
+                    <button class="text-left hover:underline" title={e.url} onclick={() => openPr(e.url!)} oncontextmenu={(ev) => prContextMenu(ev, e.url!)}>{ev}</button>
                   {:else}
                     {ev}
                   {/if}
