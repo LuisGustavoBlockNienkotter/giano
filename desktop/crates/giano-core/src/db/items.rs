@@ -157,6 +157,21 @@ pub fn get_revision(db: &Database, project_id: i64, number: i64) -> Result<Optio
     Ok(revisions(&rows).into_iter().next())
 }
 
+/// The revisions where a version of the item starts or ends (with their changes), oldest
+/// first. One query.
+pub fn item_revisions(db: &Database, project_id: i64, item_id: i64) -> Result<Vec<Revision>> {
+    let rows = db.query(
+        &format!(
+            "{REVISION_SELECT} WHERE r.project_id = ?1 AND r.number IN (
+                 SELECT rev_start FROM item_versions WHERE item_id = ?2
+                 UNION SELECT rev_end FROM item_versions WHERE item_id = ?2 AND rev_end IS NOT NULL)
+             ORDER BY r.number, c.id"
+        ),
+        params![project_id, item_id],
+    )?;
+    Ok(revisions(&rows))
+}
+
 pub fn get_open_revision(db: &Database, project_id: i64) -> Result<Option<Revision>> {
     match last_revision(db, project_id)? {
         Some(last) if last.is_open => get_revision(db, project_id, last.number),

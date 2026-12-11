@@ -14,6 +14,7 @@ use giano_core::config::{self, DbTarget, DEFAULT_CLAUDE_PROMPT};
 use giano_core::db::notes::NoteFilter;
 use giano_core::domain::{
     Choice, ItemData, ItemStatus, ItemType, ItemView, Note, NoteStatus, Priority, Project, Revision, RevisionDiff,
+    TimelineEntry,
 };
 use giano_core::claude_cli;
 use giano_core::claude_session::{self, ChatEntry, ChatEvent, Decision, PermissionRequest, Session, StartOptions};
@@ -309,6 +310,11 @@ pub async fn load_project(app: AppHandle, project_id: i64, rev: Option<i64>) -> 
 #[tauri::command]
 pub async fn get_item(app: AppHandle, item_id: i64, rev: Option<i64>) -> CmdResult<Option<ItemView>> {
     run(&app, move |g| Ok(g.items().get(item_id, rev)?)).await
+}
+
+#[tauri::command]
+pub async fn item_timeline(app: AppHandle, item_id: i64) -> CmdResult<Vec<TimelineEntry>> {
+    run(&app, move |g| Ok(g.items().timeline(item_id)?)).await
 }
 
 #[tauri::command]

@@ -33,6 +33,7 @@ import type {
   BuildInfo,
   GianoUpdateInfo,
   Startup,
+  TimelineEntry,
 } from "./types";
 
 export function errorMessage(e: unknown): string {
@@ -61,6 +62,7 @@ export const api = {
 
   getItem: (itemId: number, rev: number | null = null) => invoke<ItemView | null>("get_item", { itemId, rev }),
   itemHistory: (itemId: number) => invoke<ItemView[]>("item_history", { itemId }),
+  itemTimeline: (itemId: number) => invoke<TimelineEntry[]>("item_timeline", { itemId }),
   itemMarkdown: (itemId: number, rev: number | null) => invoke<string>("item_markdown", { itemId, rev }),
   allTags: () => invoke<string[]>("all_tags"),
   createItem: (projectId: number, data: ItemData, sourceNoteId: number | null = null) =>

@@ -129,6 +129,10 @@ desktop/
   (`build_info()`, `giano-desktop --versao`). In the Giano's own repository the MCP server adds
   `preparar_build_giano`/`reiniciar_giano`; the latter's `reinicio_giano` result becomes
   `ChatEvent::Result.restart` and the chat offers the restart when the answer ends.
+- Timeline of an item (GIANO-12, `views/ItemTimeline.svelte`, loaded only while expanded):
+  `ItemService::timeline` = `domain::item_timeline` over the item's versions
+  (`compare_items` between consecutive ones), `db/items::item_revisions` and its PRs (by link
+  date, no revision); three queries. The control date has no change date and stays out.
 - Commands panel of the chat (GIANO-8, `views/ChatCommands.svelte`): built from the tool
   entries. Background tasks: `ChatEntry::Tool.task` (`BackgroundTask`), live from
   `ChatEvent::ToolResult.task` / `ChatEvent::Task` (`system/task_started|task_notification`),

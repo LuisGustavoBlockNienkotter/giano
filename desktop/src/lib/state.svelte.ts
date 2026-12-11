@@ -73,6 +73,9 @@ class Store {
   viewRev = $state<number | null>(null);
   showArchive = $state(false);
   selectedItemId = $state<number | null>(null);
+  /** The item's timeline is expanded in the detail (kept from item to item; loaded only
+   * while expanded, so moving through the list does no query). */
+  itemTimelineOpen = $state(false);
   tags = $state<string[]>([]);
 
   editor = $state<EditorRequest | null>(null);

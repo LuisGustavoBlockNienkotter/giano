@@ -131,6 +131,7 @@ pub fn run() {
             commands::load_project,
             commands::get_item,
             commands::item_history,
+            commands::item_timeline,
             commands::item_markdown,
             commands::all_tags,
             commands::create_item,

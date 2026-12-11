@@ -477,3 +477,18 @@ export interface GianoUpdateInfo {
   from_build_dir: boolean;
   building: boolean;
 }
+
+/** One moment in the life of an item (GIANO-12, `item_timeline`), oldest first. */
+export interface TimelineEntry {
+  kind: "created" | "changed" | "archived" | "restored" | "deleted" | "pr";
+  /** The revision of the change (null for a pull request: not versioned). */
+  revision: number | null;
+  revision_title: string;
+  revision_open: boolean;
+  /** ISO date/time of the revision, or of the PR link. */
+  at: string;
+  /** The item is archived after this change. */
+  archived: boolean;
+  events: string[];
+  url: string | null;
+}
