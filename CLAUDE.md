@@ -90,7 +90,11 @@ desktop/
                        (`Giano::open_reader`: no migrations, `query_only` on a local file);
                        `run` = writer (anything that may write), `read` = a free reader
                        (commands that never write), so reads never wait for a write;
-                       `AppState.db` is an `RwLock<Option<Arc<Db>>>` swapped on reconnect
+                       `AppState.db` is an `RwLock<Option<Arc<Db>>>` swapped on reconnect.
+                       Write commands return `Patched<T>` = `{value, patch: ProjectPatch}`
+                       (GIANO-15.3: changed/removed items, latest revision, PRs touched);
+                       `api.ts` `patched()` hands the patch to `store.applyPatch`, which
+                       updates the loaded list in place (no `loadProject` after a write)
   src/                 Svelte 5 (runes) + Tailwind 4: lib/state.svelte.ts (global store),
                        lib/api.ts (typed invoke), views/ (one file per screen/dialog)
 ```

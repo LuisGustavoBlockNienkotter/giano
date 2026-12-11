@@ -323,6 +323,69 @@ pub async fn load_project(app: AppHandle, project_id: i64, rev: Option<i64>) -> 
     .await
 }
 
+/// What a write changed in a project's current list (GIANO-15.3): the interface applies it
+/// in place (`store.applyPatch`) instead of reloading the project. Built from what the write
+/// already has in memory, plus ONE query for the latest revision (the list shows it) and,
+/// for pull requests, one for their links.
+#[derive(Serialize, Default)]
+pub struct ProjectPatch {
+    project_id: i64,
+    /// New views of the items changed or created (current list, archived included).
+    items: Vec<ItemView>,
+    /// Items deleted (they leave the current list).
+    removed: Vec<i64>,
+    latest_rev: i64,
+    /// The latest revision (open or not), as in `ProjectView.revision`.
+    revision: Option<Revision>,
+    /// Only after linking/unlinking a PR: the PRs of the items touched (empty = none left)
+    /// and their summary (`None` = no PR left).
+    prs: Option<std::collections::BTreeMap<i64, Vec<giano_core::domain::ItemPr>>>,
+    pr_summary: Option<std::collections::BTreeMap<i64, Option<giano_core::domain::PrSummary>>>,
+}
+
+/// A write's result and what it changed in the list (`None` when nothing changed).
+#[derive(Serialize)]
+pub struct Patched<T> {
+    value: T,
+    patch: Option<ProjectPatch>,
+}
+
+fn project_patch(g: &Giano, project_id: i64, items: Vec<ItemView>, removed: Vec<i64>) -> giano_core::Result<ProjectPatch> {
+    let revision = g.items().latest_revision_full(project_id)?;
+    Ok(ProjectPatch {
+        project_id,
+        items,
+        removed,
+        latest_rev: revision.as_ref().map_or(0, |r| r.number),
+        revision,
+        prs: None,
+        pr_summary: None,
+    })
+}
+
+/// The patch of items changed together (one project); `None` when none changed.
+fn items_patch(g: &Giano, items: &[ItemView]) -> giano_core::Result<Option<ProjectPatch>> {
+    match items.first() {
+        Some(first) => Ok(Some(project_patch(g, first.project_id, items.to_vec(), Vec::new())?)),
+        None => Ok(None),
+    }
+}
+
+/// Add the PRs of `item_ids` (one query) to a patch.
+fn with_prs(g: &Giano, mut patch: ProjectPatch, item_ids: &[i64]) -> giano_core::Result<ProjectPatch> {
+    let mut found = g.items().prs_of(item_ids)?;
+    let mut prs = std::collections::BTreeMap::new();
+    let mut summary = std::collections::BTreeMap::new();
+    for &id in item_ids {
+        let list = found.remove(&id).unwrap_or_default();
+        summary.insert(id, giano_core::domain::pr_summary(&list));
+        prs.insert(id, list);
+    }
+    patch.prs = Some(prs);
+    patch.pr_summary = Some(summary);
+    Ok(patch)
+}
+
 // ---------------------------------------------------------------------------
 // Items
 // ---------------------------------------------------------------------------
@@ -370,13 +433,21 @@ pub async fn create_item(
     project_id: i64,
     data: ItemData,
     source_note_id: Option<i64>,
-) -> CmdResult<ItemView> {
-    run(&app, move |g| Ok(g.items().create(project_id, &data, source_note_id)?)).await
+) -> CmdResult<Patched<ItemView>> {
+    run(&app, move |g| {
+        let v = g.items().create(project_id, &data, source_note_id)?;
+        Ok(Patched { patch: items_patch(g, std::slice::from_ref(&v))?, value: v })
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn create_addendum(app: AppHandle, item_id: i64, data: ItemData) -> CmdResult<ItemView> {
-    run(&app, move |g| Ok(g.items().create_addendum(item_id, &data, None)?)).await
+pub async fn create_addendum(app: AppHandle, item_id: i64, data: ItemData) -> CmdResult<Patched<ItemView>> {
+    run(&app, move |g| {
+        let v = g.items().create_addendum(item_id, &data, None)?;
+        Ok(Patched { patch: items_patch(g, std::slice::from_ref(&v))?, value: v })
+    })
+    .await
 }
 
 #[derive(Serialize)]
@@ -388,15 +459,20 @@ pub struct UpdateResult {
 }
 
 /// `Rev. N — <the change of this item in revision N>` (N may be the open revision).
-fn change_message(g: &Giano, view: &ItemView) -> giano_core::Result<String> {
-    let items = g.items();
-    if let Some(open) = items.get_open_revision(view.project_id)? {
+/// `latest`: the project's latest revision, already read for the patch (no query when the
+/// change is in it, which is the normal case).
+fn change_message(g: &Giano, view: &ItemView, latest: Option<&Revision>) -> giano_core::Result<String> {
+    if let Some(open) = latest.filter(|r| r.is_open) {
         if view.rev_start != open.number {
             // Changed back to what it was before the open revision: it left the revision.
             return Ok(format!("{}: voltou ao que era; fora da Rev. {} (em aberto).", view.code(), open.number));
         }
     }
-    Ok(match items.revision(view.project_id, view.rev_start)? {
+    let rev = match latest.filter(|r| r.number == view.rev_start) {
+        Some(r) => Some(r.clone()),
+        None => g.items().revision(view.project_id, view.rev_start)?,
+    };
+    Ok(match rev {
         Some(rev) => {
             let line = rev.changes.iter().find(|c| c.item_id == view.item_id).map_or(rev.title.as_str(), |c| c.summary.as_str());
             let state = if rev.is_open { " (em aberto)" } else { "" };
@@ -416,7 +492,7 @@ pub async fn update_item(
     data: ItemData,
     expected_version_id: Option<i64>,
     force: bool,
-) -> CmdResult<UpdateResult> {
+) -> CmdResult<Patched<UpdateResult>> {
     run(&app, move |g| {
         let items = g.items();
         if let (Some(expected), false) = (expected_version_id, force) {
@@ -435,37 +511,51 @@ pub async fn update_item(
             }
         }
         let item = items.update(item_id, &data)?;
-        let summary = match &item {
-            Some(v) => Some(change_message(g, v)?),
-            None => None,
+        let Some(v) = &item else {
+            return Ok(Patched { value: UpdateResult { item: None, summary: None }, patch: None });
         };
-        Ok(UpdateResult { item, summary })
+        let patch = project_patch(g, v.project_id, vec![v.clone()], Vec::new())?;
+        let summary = Some(change_message(g, v, patch.revision.as_ref())?);
+        Ok(Patched { value: UpdateResult { item, summary }, patch: Some(patch) })
     })
     .await
 }
 
 #[tauri::command]
-pub async fn delete_item(app: AppHandle, item_id: i64) -> CmdResult<i64> {
-    run(&app, move |g| Ok(g.items().delete(item_id)?)).await
+pub async fn delete_item(app: AppHandle, item_id: i64) -> CmdResult<Patched<i64>> {
+    run(&app, move |g| {
+        let (rev, deleted) = g.items().delete_view(item_id)?;
+        Ok(Patched { value: rev, patch: Some(project_patch(g, deleted.project_id, Vec::new(), vec![item_id])?) })
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn archive_item(app: AppHandle, item_id: i64) -> CmdResult<ItemView> {
-    run(&app, move |g| Ok(g.items().archive(item_id)?)).await
+pub async fn archive_item(app: AppHandle, item_id: i64) -> CmdResult<Patched<ItemView>> {
+    run(&app, move |g| {
+        let v = g.items().archive(item_id)?;
+        Ok(Patched { patch: items_patch(g, std::slice::from_ref(&v))?, value: v })
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn unarchive_item(app: AppHandle, item_id: i64) -> CmdResult<ItemView> {
-    run(&app, move |g| Ok(g.items().unarchive(item_id)?)).await
+pub async fn unarchive_item(app: AppHandle, item_id: i64) -> CmdResult<Patched<ItemView>> {
+    run(&app, move |g| {
+        let v = g.items().unarchive(item_id)?;
+        Ok(Patched { patch: items_patch(g, std::slice::from_ref(&v))?, value: v })
+    })
+    .await
 }
 
 /// Archive or restore several items: one revision, all or nothing. Emits `progress` events.
 #[tauri::command]
-pub async fn set_archived_many(app: AppHandle, item_ids: Vec<i64>, archived: bool) -> CmdResult<Vec<ItemView>> {
+pub async fn set_archived_many(app: AppHandle, item_ids: Vec<i64>, archived: bool) -> CmdResult<Patched<Vec<ItemView>>> {
     let events = app.clone();
     run(&app, move |g| {
         let mut progress = |done: usize, total: usize| emit_progress(&events, "archive", done, total);
-        Ok(g.items().set_archived_many(&item_ids, archived, Some(&mut progress))?)
+        let changed = g.items().set_archived_many(&item_ids, archived, Some(&mut progress))?;
+        Ok(Patched { patch: items_patch(g, &changed)?, value: changed })
     })
     .await
 }
@@ -478,14 +568,32 @@ pub async fn set_control_date(app: AppHandle, item_ids: Vec<i64>, day: Option<St
 
 /// Link a pull request to items; the ones not done yet move to "Desenvolvido" (one revision).
 #[tauri::command]
-pub async fn link_pr(app: AppHandle, item_ids: Vec<i64>, url: String, set_developed: bool) -> CmdResult<PrLinkResult> {
-    run(&app, move |g| Ok(g.items().link_pr(&item_ids, &url, set_developed)?)).await
+pub async fn link_pr(app: AppHandle, item_ids: Vec<i64>, url: String, set_developed: bool) -> CmdResult<Patched<PrLinkResult>> {
+    run(&app, move |g| {
+        let r = g.items().link_pr(&item_ids, &url, set_developed)?;
+        let project_id = r.linked.iter().chain(&r.already).next().map(|v| v.project_id);
+        let patch = match project_id {
+            Some(pid) => Some(with_prs(g, project_patch(g, pid, r.changed.clone(), Vec::new())?, &item_ids)?),
+            None => None,
+        };
+        Ok(Patched { value: r, patch })
+    })
+    .await
 }
 
 /// Remove a pull request from an item (the status does not change; no revision).
 #[tauri::command]
-pub async fn unlink_pr(app: AppHandle, item_id: i64, url: String) -> CmdResult<()> {
-    run(&app, move |g| Ok(g.items().unlink_pr(item_id, &url)?)).await
+pub async fn unlink_pr(app: AppHandle, item_id: i64, url: String) -> CmdResult<Patched<()>> {
+    run(&app, move |g| {
+        g.items().unlink_pr(item_id, &url)?;
+        let project_id = g.items().get(item_id, None)?.map(|v| v.project_id);
+        let patch = match project_id {
+            Some(pid) => Some(with_prs(g, project_patch(g, pid, Vec::new(), Vec::new())?, &[item_id])?),
+            None => None,
+        };
+        Ok(Patched { value: (), patch })
+    })
+    .await
 }
 
 #[derive(Serialize, Default)]
@@ -526,11 +634,12 @@ pub async fn check_prs(app: AppHandle, project_id: i64) -> CmdResult<PrCheckOutc
 
 /// One revision for all the items that really change, all or nothing. Emits `progress` events.
 #[tauri::command]
-pub async fn set_status_many(app: AppHandle, item_ids: Vec<i64>, status: ItemStatus) -> CmdResult<Vec<ItemView>> {
+pub async fn set_status_many(app: AppHandle, item_ids: Vec<i64>, status: ItemStatus) -> CmdResult<Patched<Vec<ItemView>>> {
     let events = app.clone();
     run(&app, move |g| {
         let mut progress = |done: usize, total: usize| emit_progress(&events, "status", done, total);
-        Ok(g.items().set_status_many(&item_ids, status, Some(&mut progress))?)
+        let changed = g.items().set_status_many(&item_ids, status, Some(&mut progress))?;
+        Ok(Patched { patch: items_patch(g, &changed)?, value: changed })
     })
     .await
 }
@@ -546,14 +655,28 @@ pub async fn list_revisions(app: AppHandle, project_id: i64) -> CmdResult<Vec<Re
 
 /// Open a revision: every change to the project goes into it until `close_revision`.
 #[tauri::command]
-pub async fn open_revision(app: AppHandle, project_id: i64, summary: String) -> CmdResult<Revision> {
-    run(&app, move |g| Ok(g.items().open_revision(project_id, &summary)?)).await
+pub async fn open_revision(app: AppHandle, project_id: i64, summary: String) -> CmdResult<Patched<Revision>> {
+    run(&app, move |g| {
+        let rev = g.items().open_revision(project_id, &summary)?;
+        let patch = ProjectPatch { project_id, latest_rev: rev.number, revision: Some(rev.clone()), ..Default::default() };
+        Ok(Patched { value: rev, patch: Some(patch) })
+    })
+    .await
 }
 
 /// Close the open revision; `None` = it had no change and was discarded.
 #[tauri::command]
-pub async fn close_revision(app: AppHandle, project_id: i64, summary: Option<String>) -> CmdResult<Option<Revision>> {
-    run(&app, move |g| Ok(g.items().close_revision(project_id, summary.as_deref())?)).await
+pub async fn close_revision(app: AppHandle, project_id: i64, summary: Option<String>) -> CmdResult<Patched<Option<Revision>>> {
+    run(&app, move |g| {
+        let rev = g.items().close_revision(project_id, summary.as_deref())?;
+        // Discarded (no change): the latest is the one before it.
+        let patch = match &rev {
+            Some(r) => ProjectPatch { project_id, latest_rev: r.number, revision: Some(r.clone()), ..Default::default() },
+            None => project_patch(g, project_id, Vec::new(), Vec::new())?,
+        };
+        Ok(Patched { value: rev, patch: Some(patch) })
+    })
+    .await
 }
 
 #[derive(Serialize)]
@@ -683,7 +806,7 @@ pub async fn export_html(
     keys: Option<Vec<(i64, i64)>>,
     mark_in_progress: bool,
     control_date: bool,
-) -> CmdResult<ExportOutcome> {
+) -> CmdResult<Patched<ExportOutcome>> {
     let events = app.clone();
     run(&app, move |g| {
         let opts = HtmlOptions {
@@ -697,13 +820,17 @@ pub async fn export_html(
         };
         let mut progress = |done: usize, total: usize| emit_progress(&events, "export", done, total);
         let r = g.exports().export_html(&project_code, &opts, Some(&mut progress))?;
-        Ok(ExportOutcome {
+        // Items marked "Em desenvolvimento": the list is patched (the control date of the
+        // others is patched by the interface, not versioned).
+        let patch = items_patch(g, &r.marked_views)?;
+        let value = ExportOutcome {
             path: r.path,
             summary: r.summary,
             marked: r.marked,
             control_dated: r.control_dated,
             content: None,
-        })
+        };
+        Ok(Patched { value, patch })
     })
     .await
 }

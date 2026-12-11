@@ -120,7 +120,7 @@
         // Created from the notes screen: stay there, refresh what it shows.
         await store.refresh(true);
       } else {
-        await store.loadProject();
+        // The list was patched in place by the command (GIANO-15.3).
         if (saved) {
           store.showArchive = saved.data.archived;
           store.selectedItemId = saved.item_id;

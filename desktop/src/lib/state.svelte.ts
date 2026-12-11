@@ -1,7 +1,7 @@
 // Global UI state (Svelte 5 runes). Components read and mutate `store` directly.
 
 import { listen } from "@tauri-apps/api/event";
-import { api, errorMessage } from "./api";
+import { api, errorMessage, onPatch } from "./api";
 import { buildLabel, formatDate } from "./format";
 import type {
   AppStatus,
@@ -11,6 +11,7 @@ import type {
   ProgressEvent,
   Project,
   ProjectView,
+  ProjectPatch,
   RepoCheck,
   RepoInfo,
   PriorityValue,
@@ -299,6 +300,62 @@ class Store {
     }
   }
 
+  /** Apply what a write changed (GIANO-15.3) to the loaded list, in place, instead of
+   * reloading the project: replaced/inserted items (in the list's order: number, then
+   * addendum), deleted ones, the latest revision, the PRs touched and the new tags. A patch
+   * of another project is ignored; with an old revision on screen the project is reloaded. */
+  applyPatch(p: ProjectPatch) {
+    const pv = this.pv;
+    if (!pv || pv.project.id !== p.project_id) return;
+    if (this.viewRev != null) {
+      void this.loadProject();
+      return;
+    }
+    const removed = new Set(p.removed);
+    let items = pv.items.filter((v) => !removed.has(v.item_id));
+    for (const v of p.items) {
+      const i = items.findIndex((x) => x.item_id === v.item_id);
+      if (i >= 0) {
+        items[i] = v;
+      } else {
+        const at = items.findIndex((x) => x.number > v.number || (x.number === v.number && x.addendum > v.addendum));
+        items = at < 0 ? [...items, v] : [...items.slice(0, at), v, ...items.slice(at)];
+      }
+    }
+    if (this.selectedItemId != null && removed.has(this.selectedItemId)) {
+      // The next item of the list (or the previous one, at the end).
+      const old = pv.items.findIndex((v) => v.item_id === this.selectedItemId);
+      const next = pv.items.slice(old + 1).find((v) => !removed.has(v.item_id)) ??
+        pv.items.slice(0, old).reverse().find((v) => !removed.has(v.item_id));
+      this.selectedItemId = next?.item_id ?? null;
+    }
+    pv.items = items;
+    pv.latest_rev = p.latest_rev;
+    pv.rev = p.latest_rev;
+    pv.revision = p.revision;
+    if (p.prs) {
+      const prs = { ...pv.prs };
+      for (const [id, list] of Object.entries(p.prs)) {
+        if (list.length) prs[Number(id)] = list;
+        else delete prs[Number(id)];
+      }
+      pv.prs = prs;
+    }
+    if (p.pr_summary) {
+      const summary = { ...pv.pr_summary };
+      for (const [id, s] of Object.entries(p.pr_summary)) {
+        if (s) summary[Number(id)] = s;
+        else delete summary[Number(id)];
+      }
+      pv.pr_summary = summary;
+    }
+    // Tags only grow here (a tag no longer used leaves on the next full load).
+    const tags = new Set(this.tags);
+    const before = tags.size;
+    for (const v of p.items) for (const t of v.data.tags) tags.add(t);
+    if (tags.size !== before) this.tags = [...tags].sort();
+  }
+
   async showRevision(rev: number | null) {
     this.viewRev = rev;
     this.view = "items";
@@ -466,6 +523,7 @@ class Store {
 }
 
 export const store = new Store();
+onPatch((p) => store.applyPatch(p));
 
 export function emptyItem(): ItemData {
   return {

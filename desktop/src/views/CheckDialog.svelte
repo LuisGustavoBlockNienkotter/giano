@@ -91,8 +91,8 @@
       store.toast(rev ? `Rev. ${rev.number} fechada: ${revisionSummary}.` : "Nenhum status mudou: a revisão aberta foi descartada.", rev ? "success" : "info");
     } catch (e) {
       store.toast(errorMessage(e), "error");
+      await store.loadProject();
     }
-    await store.loadProject();
   }
 
   function openFile(path: string) {

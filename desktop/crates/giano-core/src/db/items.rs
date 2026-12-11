@@ -220,6 +220,19 @@ pub fn item_revisions(db: &Database, project_id: i64, item_id: i64) -> Result<Ve
     Ok(revisions(&rows))
 }
 
+/// The latest revision of a project with its changes (open or not), in ONE query.
+pub fn get_latest_revision(db: &Database, project_id: i64) -> Result<Option<Revision>> {
+    let rows = db.query(
+        &format!(
+            "{REVISION_SELECT} WHERE r.project_id = ?1
+               AND r.number = (SELECT MAX(number) FROM revisions WHERE project_id = ?1)
+             ORDER BY c.id"
+        ),
+        params![project_id],
+    )?;
+    Ok(revisions(&rows).into_iter().next())
+}
+
 pub fn get_open_revision(db: &Database, project_id: i64) -> Result<Option<Revision>> {
     match last_revision(db, project_id)? {
         Some(last) if last.is_open => get_revision(db, project_id, last.number),
