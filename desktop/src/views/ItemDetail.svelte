@@ -23,7 +23,7 @@
   import Badges from "../lib/components/Badges.svelte";
   import ItemTimeline from "./ItemTimeline.svelte";
   import { store } from "../lib/state.svelte";
-  import { editItem, newAddendum, toggleArchive, deleteItem, copyItemMarkdown, readOnlyReason, setControlDate, linkPr, unlinkPr, citeInChat, developInChat, setStatus } from "../lib/actions";
+  import { editItem, newAddendum, toggleArchive, deleteItem, copyItemMarkdown, readOnlyReason, setControlDate, linkPr, unlinkPr, prContextMenu, citeInChat, developInChat, setStatus } from "../lib/actions";
   import { api, errorMessage } from "../lib/api";
   import { formatDate, todayIso } from "../lib/format";
   import type { ItemView } from "../lib/types";
@@ -207,7 +207,7 @@ O status do item não muda.`, {
         </div>
         {#each prs as p (p.id)}
           <div class="group flex items-center gap-2 py-0.5 text-[13px]">
-            <button class="code min-w-0 truncate text-left text-accent-600 hover:underline dark:text-accent-400" title={p.url} onclick={() => api.openUrl(p.url).catch((e) => store.toast(errorMessage(e), "error"))}>
+            <button class="code min-w-0 truncate text-left text-accent-600 hover:underline dark:text-accent-400" title={p.url} onclick={() => api.openUrl(p.url).catch((e) => store.toast(errorMessage(e), "error"))} oncontextmenu={(e) => prContextMenu(e, p.url)}>
               {p.label}
             </button>
             {#if p.state}

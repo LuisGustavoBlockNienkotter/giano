@@ -39,6 +39,13 @@ export interface Toast {
   kind: "info" | "success" | "error";
 }
 
+/** A context menu (right click) at the pointer, rendered by `Overlays` (GIANO-16). */
+export interface ContextMenuRequest {
+  x: number;
+  y: number;
+  items: { label: string; run: () => void | Promise<void> }[];
+}
+
 export interface DialogRequest {
   id: number;
   title: string;
@@ -121,6 +128,7 @@ class Store {
 
   toasts = $state<Toast[]>([]);
   dialogs = $state<DialogRequest[]>([]);
+  contextMenu = $state<ContextMenuRequest | null>(null);
   busy = $state<Busy | null>(null);
 
   /** Extra refresh callbacks registered by views (notes list...). */
@@ -460,6 +468,13 @@ class Store {
   }
 
   // -- feedback -------------------------------------------------------------
+
+  /** Opens a context menu at the pointer of a right click (instead of the WebView's own). */
+  showContextMenu(e: MouseEvent, items: ContextMenuRequest["items"]) {
+    e.preventDefault();
+    e.stopPropagation();
+    this.contextMenu = { x: e.clientX, y: e.clientY, items };
+  }
 
   toast(message: string, kind: Toast["kind"] = "success") {
     const id = ++seq;

@@ -62,7 +62,9 @@ Cada projeto tem a sua lista. Cada item tem:
 - O vínculo em si **não é versionado** (como a data de controle): não gera revisão e vale
   para todas as revisões. Desvincular não muda o status. Item arquivado não recebe PR.
 - App desktop: seção "Pull requests" no detalhe do item (abre o PR no navegador, vincula
-  colando o endereço, desvincula) e um ícone de PR na lista. CLI: `giano item pr MERC-12
+  colando o endereço, desvincula) e um ícone de PR na lista. O botão direito no link do PR
+  (no detalhe e na linha do tempo do item) abre um menu: "Abrir no navegador", "Copiar link"
+  e "Copiar número" (`#12`), com aviso ao copiar. CLI: `giano item pr MERC-12
   URL` (ou `MERC-12,MERC-14 URL`), `giano item pr MERC-12` lista, `--remover` desvincula;
   `giano item ver` mostra os PRs.
 - Quando o Claude (no chat do projeto ou em qualquer pasta, pela skill `giano`) abre um PR

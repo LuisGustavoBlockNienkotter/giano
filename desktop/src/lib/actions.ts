@@ -213,3 +213,28 @@ export async function copyItemMarkdown(item: ItemView) {
 }
 
 export { readOnlyReason };
+
+/** Number of a pull request from its URL (`.../pull/16` -> `#16`), or null. */
+export function prNumber(url: string): string | null {
+  const m = /\/(\d+)\/?$/.exec(url.trim());
+  return m ? `#${m[1]}` : null;
+}
+
+async function copyText(text: string, what: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    store.toast(`${what} copiado.`);
+  } catch (e) {
+    store.toast(errorMessage(e), "error");
+  }
+}
+
+/** Right click on the link of a linked PR (GIANO-16): open, copy the link or the number. */
+export function prContextMenu(e: MouseEvent, url: string) {
+  const number = prNumber(url);
+  store.showContextMenu(e, [
+    { label: "Abrir no navegador", run: () => api.openUrl(url).catch((err) => store.toast(errorMessage(err), "error")) },
+    { label: "Copiar link", run: () => copyText(url, "Link do PR") },
+    ...(number ? [{ label: `Copiar número (${number})`, run: () => copyText(number, "Número do PR") }] : []),
+  ]);
+}
