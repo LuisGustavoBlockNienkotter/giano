@@ -61,6 +61,14 @@ impl Giano {
         Ok(Giano { target: Some(target), ..Giano::new(db, clock) })
     }
 
+    /// Another `Giano` over the same database, only for reading (`Database::open_reader`):
+    /// the desktop app keeps a few to read while a write holds this one.
+    pub fn open_reader(&self) -> Result<Giano> {
+        let token = self.target.as_ref().and_then(|t| t.auth_token.as_deref());
+        let db = self.db.open_reader(token)?;
+        Ok(Giano { target: self.target.clone(), ..Giano::new(db, self.clock.clone()) })
+    }
+
     /// Where the database is (to open the same one in another process: the MCP server).
     pub fn target(&self) -> Option<&DbTarget> {
         self.target.as_ref()

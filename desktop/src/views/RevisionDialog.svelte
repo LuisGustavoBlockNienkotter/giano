@@ -36,8 +36,7 @@
           r ? "success" : "info",
         );
       }
-      close();
-      await store.loadProject();
+      close(); // the list's revision was patched by the command
     } catch (e) {
       store.toast(errorMessage(e), "error");
       await store.loadProject(); // e.g. opened/closed on another computer meanwhile

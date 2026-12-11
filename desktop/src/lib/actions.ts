@@ -44,9 +44,9 @@ export function newAddendum(item: ItemView) {
   store.editor = { mode: "addendum", base: item, original };
 }
 
-/** After a change: reload the list and keep `selectId` selected. */
-async function reload(selectId: number | null) {
-  await store.loadProject();
+/** After a change (the list was already patched in place by the command, GIANO-15.3): keep
+ * `selectId` selected. */
+function keepSelected(selectId: number | null) {
   if (selectId != null) store.selectedItemId = selectId;
 }
 
@@ -60,7 +60,6 @@ export async function deleteItem(item: ItemView) {
   try {
     const rev = await api.deleteItem(item.item_id);
     store.toast(`${item.code} excluído (Rev. ${rev}).`);
-    await reload(null);
   } catch (e) {
     store.toast(errorMessage(e), "error");
   }
@@ -88,7 +87,6 @@ export async function toggleArchive(items: ItemView[]): Promise<boolean> {
       ? `${changed[0].code} ${archived ? "arquivado" : "restaurado à lista"} (Rev. ${rev}).`
       : `${changed.length} itens ${archived ? "arquivados" : "restaurados à lista"} (Rev. ${rev}).`,
   );
-  await store.loadProject();
   return true;
 }
 
@@ -112,7 +110,7 @@ export async function setStatus(items: ItemView[], status: StatusValue): Promise
       ? `${changed[0].code}: status → ${label} (Rev. ${changed[0].rev_start}).`
       : `${changed.length} itens → ${label} (Rev. ${changed[0].rev_start}).`,
   );
-  await reload(items.length === 1 ? items[0].item_id : store.selectedItemId);
+  keepSelected(items.length === 1 ? items[0].item_id : store.selectedItemId);
   return true;
 }
 
@@ -136,8 +134,8 @@ export async function setControlDate(item: ItemView, day: string | null): Promis
   }
 }
 
-/** Link a pull request to items. The ones not done yet move to "Desenvolvido" (one revision),
- * so the list is reloaded. */
+/** Link a pull request to items. The ones not done yet move to "Desenvolvido" (one revision);
+ * the list is patched with them and the PRs. */
 export async function linkPr(items: ItemView[], url: string): Promise<boolean> {
   if (!items.length || items.some((v) => refuse(v))) return false;
   try {
@@ -147,7 +145,7 @@ export async function linkPr(items: ItemView[], url: string): Promise<boolean> {
     if (r.changed.length) parts.push(`${r.changed.map((v) => v.code).join(", ")} → Desenvolvido`);
     if (r.already.length && !r.linked.length) parts.push(`Esse PR já estava vinculado`);
     store.toast(parts.join(" · ") + ".");
-    await reload(items.length === 1 ? items[0].item_id : store.selectedItemId);
+    keepSelected(items.length === 1 ? items[0].item_id : store.selectedItemId);
     return true;
   } catch (e) {
     store.toast(errorMessage(e), "error");
@@ -162,11 +160,7 @@ export async function unlinkPr(item: ItemView, url: string): Promise<void> {
     return;
   }
   try {
-    await api.unlinkPr(item.item_id, url);
-    if (store.pv) {
-      const left = (store.pv.prs[item.item_id] ?? []).filter((p) => p.url !== url);
-      store.pv.prs = { ...store.pv.prs, [item.item_id]: left };
-    }
+    await api.unlinkPr(item.item_id, url); // the list's PRs are patched
   } catch (e) {
     store.toast(errorMessage(e), "error");
   }

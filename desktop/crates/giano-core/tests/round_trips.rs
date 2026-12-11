@@ -59,3 +59,26 @@ fn collecting_revision_reads_the_version_before_once() {
     let rev = g.items().close_revision(p.id, None).unwrap().unwrap();
     assert_eq!(rev.changes.len(), 4); // ids[0] went back to what it was
 }
+
+/// What the app adds to a write to patch its list in place (GIANO-15.3): one query each.
+#[test]
+fn patch_queries() {
+    let g = env();
+    let p = project(&g);
+    let a = g.items().create(p.id, &make("A"), None).unwrap();
+    let b = g.items().create(p.id, &make("B"), None).unwrap();
+    g.items().link_pr(&[a.item_id], "https://github.com/o/r/pull/1", false).unwrap();
+    g.items().open_revision(p.id, "bloco").unwrap();
+    g.items().set_status(b.item_id, ItemStatus::Approved).unwrap();
+    let mut latest = None;
+    assert_eq!(trips(&g, || latest = g.items().latest_revision_full(p.id).unwrap()), 1);
+    let latest = latest.unwrap();
+    assert!(latest.is_open);
+    assert_eq!(latest.changes.len(), 1);
+    let mut prs = Default::default();
+    assert_eq!(trips(&g, || prs = g.items().prs_of(&[a.item_id, b.item_id]).unwrap()), 1);
+    assert_eq!(prs.len(), 1);
+    assert_eq!(prs[&a.item_id][0].url, "https://github.com/o/r/pull/1");
+    let (rev, deleted) = g.items().delete_view(b.item_id).unwrap();
+    assert_eq!((rev, deleted.item_id), (latest.number, b.item_id));
+}

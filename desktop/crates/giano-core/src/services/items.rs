@@ -162,6 +162,12 @@ impl<'g> ItemService<'g> {
         repo::get_revision(self.db(), project_id, number)
     }
 
+    /// The latest revision of a project with its changes (open or not), one query: what the
+    /// list shows above the items after a change (GIANO-15.3).
+    pub fn latest_revision_full(&self, project_id: i64) -> Result<Option<Revision>> {
+        repo::get_latest_revision(self.db(), project_id)
+    }
+
     /// The open revision of a project (always its latest), if any.
     pub fn get_open_revision(&self, project_id: i64) -> Result<Option<Revision>> {
         repo::get_open_revision(self.db(), project_id)
@@ -664,12 +670,7 @@ impl<'g> ItemService<'g> {
     /// automático"; with an open revision, into it). Off, or an archived (read-only) project:
     /// nothing. One query finds them (`repo::done_before`). Returns the archived items.
     pub fn auto_archive(&self, project: &Project) -> Result<Vec<ItemView>> {
-        let Some(days) = project.auto_archive_days.filter(|d| *d > 0) else { return Ok(Vec::new()) };
-        if !project.active {
-            return Ok(Vec::new());
-        }
-        let cutoff = crate::services::iso(self.g.now() - chrono::Duration::days(days));
-        let due = repo::done_before(self.db(), project.id, &cutoff)?;
+        let due = self.auto_archive_due(project)?;
         if due.is_empty() {
             return Ok(due);
         }
@@ -685,6 +686,17 @@ impl<'g> ItemService<'g> {
             self.set_batch_summary(&format!("Arquivamento automático: {} itens", archived.len()));
             Ok(archived)
         })
+    }
+
+    /// The items `auto_archive` would archive now (one query; nothing when it is off), so a
+    /// reader can tell whether the writer is needed at all.
+    pub fn auto_archive_due(&self, project: &Project) -> Result<Vec<ItemView>> {
+        let Some(days) = project.auto_archive_days.filter(|d| *d > 0) else { return Ok(Vec::new()) };
+        if !project.active {
+            return Ok(Vec::new());
+        }
+        let cutoff = crate::services::iso(self.g.now() - chrono::Duration::days(days));
+        repo::done_before(self.db(), project.id, &cutoff)
     }
 
     fn require(&self, item_id: i64) -> Result<ItemView> {
@@ -727,6 +739,11 @@ impl<'g> ItemService<'g> {
 
     pub fn prs(&self, item_id: i64) -> Result<Vec<ItemPr>> {
         prs_repo::for_item(self.db(), item_id)
+    }
+
+    /// The PRs of these items, by item id (one query; items without PRs are absent).
+    pub fn prs_of(&self, item_ids: &[i64]) -> Result<BTreeMap<i64, Vec<ItemPr>>> {
+        prs_repo::for_items(self.db(), item_ids)
     }
 
     /// The PRs of every item of a project, by item id (one query).
@@ -878,6 +895,11 @@ impl<'g> ItemService<'g> {
 
     /// Delete an item (closes its current version). Returns the revision number.
     pub fn delete(&self, item_id: i64) -> Result<i64> {
+        Ok(self.delete_view(item_id)?.0)
+    }
+
+    /// `delete`, also returning the item as it was (its project, for the caller's list).
+    pub fn delete_view(&self, item_id: i64) -> Result<(i64, ItemView)> {
         self.db().transaction(|| {
             let current = repo::get_current(self.db(), item_id)?
                 .ok_or_else(|| Error::validation("Item não encontrado ou já excluído."))?;
@@ -905,7 +927,7 @@ impl<'g> ItemService<'g> {
                 Some(format!("{} excluído: {}", current.code(), current.data.title))
             };
             self.record(&mut target, item_id, line.as_deref())?;
-            Ok(target.number)
+            Ok((target.number, current))
         })
     }
 

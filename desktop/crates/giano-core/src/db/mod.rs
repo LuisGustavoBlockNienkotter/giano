@@ -267,6 +267,42 @@ impl Database {
         Ok(db)
     }
 
+    /// Another connection to the same database, only for reading (GIANO-15.2: the desktop
+    /// app reads while a write holds the writer). No migrations (the writer did them); a
+    /// local file is `query_only` (a write by mistake fails instead of skipping the writer's
+    /// lock); on Turso it shares this connection's HTTP agent and waits less (15 s) for an
+    /// answer. `auth_token`: the token this one was opened with.
+    pub fn open_reader(&self, auth_token: Option<&str>) -> Result<Database> {
+        let backend = match &self.backend {
+            Backend::Remote(r) => Backend::Remote(RemoteConnection::with_agent(
+                r.url(),
+                auth_token.unwrap_or(""),
+                r.agent(),
+                Duration::from_secs(15),
+            )?),
+            Backend::Local(_) => {
+                if self.location == ":memory:" {
+                    return Err(crate::Error::Database("um banco em memória não tem leitores".into()));
+                }
+                let conn = rusqlite::Connection::open(&self.location)?;
+                conn.busy_timeout(Duration::from_millis(5000))?;
+                Backend::Local(conn)
+            }
+        };
+        let db = Database {
+            backend,
+            location: self.location.clone(),
+            depth: Cell::new(0),
+            sessions: Cell::new(0),
+            round_trips: Cell::new(0),
+        };
+        if !db.is_remote() {
+            db.execute("PRAGMA foreign_keys = ON", params![])?;
+            db.execute("PRAGMA query_only = ON", params![])?;
+        }
+        Ok(db)
+    }
+
     pub fn open_local(path: impl AsRef<Path>) -> Result<Database> {
         Database::open(&path.as_ref().to_string_lossy(), None)
     }

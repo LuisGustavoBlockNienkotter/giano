@@ -29,6 +29,9 @@ pub struct ExportResult {
     pub marked: Vec<String>,
     /// Items whose control date the export set to today.
     pub control_dated: usize,
+    /// The new views of the items it marked (for the caller's list; not serialized).
+    #[serde(skip)]
+    pub marked_views: Vec<ItemView>,
 }
 
 /// Statuses that "mark as in development" moves forward; done/discarded items and the ones
@@ -258,7 +261,7 @@ impl<'g> Exporter<'g> {
         }
         fs::write(&path, &content)?;
         let summary = format!("{n_notes} anotações exportadas para {}", path.display());
-        Ok(ExportResult { path, content, summary, marked: vec![], control_dated: 0 })
+        Ok(ExportResult { path, content, summary, marked: vec![], control_dated: 0, marked_views: vec![] })
     }
 
     // ------------------------------------------------------------------
@@ -484,6 +487,7 @@ impl<'g> Exporter<'g> {
         let control_date = opts.control_date && project.active;
         let today = self.g.now().date().format("%Y-%m-%d").to_string();
         let mut exported: Vec<ItemView> = Vec::new();
+        let mut marked_views: Vec<ItemView> = Vec::new();
         items_svc.batch("Exportação: itens → Em desenvolvimento", || {
             if opts.mark_in_progress || control_date {
                 exported = items_svc
@@ -495,6 +499,9 @@ impl<'g> Exporter<'g> {
             if control_date {
                 let ids: Vec<i64> = exported.iter().map(|v| v.item_id).collect();
                 crate::db::items::set_control_date(&self.g.db, &ids, Some(&today))?;
+                for v in &mut exported {
+                    v.control_date = Some(today.clone());
+                }
             }
             if opts.mark_in_progress {
                 let todo: Vec<&ItemView> = exported.iter().filter(|v| MARKABLE.contains(&v.data.status)).collect();
@@ -506,7 +513,7 @@ impl<'g> Exporter<'g> {
                     .iter()
                     .map(|v| ((*v).clone(), crate::domain::ItemData { status: ItemStatus::InProgress, ..v.data.clone() }))
                     .collect();
-                items_svc.save_many(pairs, None)?;
+                marked_views = items_svc.save_many(pairs, None)?.into_iter().flatten().collect();
                 marked.extend(todo.iter().map(|v| v.code()));
                 if let Some(p) = progress.as_mut().filter(|_| !todo.is_empty()) {
                     p(marked.len(), todo.len());
@@ -526,7 +533,7 @@ impl<'g> Exporter<'g> {
             let _ = write!(summary, "; data de controle {} em {} itens", format_date(&today), exported.len());
         }
         let control_dated = if control_date { exported.len() } else { 0 };
-        Ok(ExportResult { path, content: doc.html, summary, marked, control_dated })
+        Ok(ExportResult { path, content: doc.html, summary, marked, control_dated, marked_views })
     }
 }
 

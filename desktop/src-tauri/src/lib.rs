@@ -4,8 +4,8 @@
 mod commands;
 
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use tauri::Manager;
 
@@ -14,10 +14,63 @@ use giano_core::config::{resolve_db_target, DbTarget};
 use giano_core::self_update::{self, BuildInfo, Startup};
 use giano_core::{system_clock, Giano};
 
+/// Readers kept besides the writer.
+const READERS: usize = 3;
+
+/// What the status shows about the open database, readable without any connection's lock.
+#[derive(Debug, Clone)]
+pub struct DbInfo {
+    pub location: String,
+    pub remote: bool,
+}
+
+/// The open database (GIANO-15.2): one connection for everything that writes (transactions,
+/// batches, exports that mark items, the demo, the push to Turso) and a few only for reading,
+/// so opening an item, the timeline or a search never waits for a write or a slow export.
+/// A `Giano` is used by one thread at a time (rusqlite and the Turso stream keep state), hence
+/// one mutex per connection. On a local file the readers see the last commit (WAL); on Turso
+/// each request outside a transaction is a stream of its own.
+pub struct Db {
+    writer: Mutex<Giano>,
+    readers: Vec<Mutex<Giano>>,
+    next: AtomicUsize,
+    pub info: DbInfo,
+}
+
+impl Db {
+    pub fn new(writer: Giano) -> Db {
+        // A reader that cannot be opened (e.g. an in-memory database) only costs parallelism:
+        // reads then use the writer.
+        let readers = (0..READERS).map_while(|_| writer.open_reader().ok()).map(Mutex::new).collect();
+        let info = DbInfo { location: writer.db_location().to_string(), remote: writer.is_remote() };
+        Db { writer: Mutex::new(writer), readers, next: AtomicUsize::new(0), info }
+    }
+
+    pub fn writer(&self) -> MutexGuard<'_, Giano> {
+        self.writer.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A free reader, or (all busy) the next one in turn; the writer when there are none.
+    pub fn reader(&self) -> MutexGuard<'_, Giano> {
+        if self.readers.is_empty() {
+            return self.writer();
+        }
+        for r in &self.readers {
+            if let Ok(guard) = r.try_lock() {
+                return guard;
+            }
+        }
+        let i = self.next.fetch_add(1, Ordering::Relaxed) % self.readers.len();
+        self.readers[i].lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 /// The open database. `None` when it could not be opened (e.g. Turso without internet): the
 /// interface shows `error` and offers to retry or to use the local file.
 pub struct AppState {
-    pub giano: Mutex<Option<Giano>>,
+    /// Replaced only by connect/reconnect/use local; commands clone the `Arc` and run with it,
+    /// so a command in progress ends with the database it started with.
+    pub db: RwLock<Option<Arc<Db>>>,
     pub error: Mutex<Option<String>>,
     /// Cancel flag of the repository check running (pull + Claude), if any.
     pub repo_check: Mutex<Option<Arc<AtomicBool>>>,
@@ -33,6 +86,17 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// The open database, if any (a short read lock).
+    pub fn db(&self) -> Option<Arc<Db>> {
+        self.db.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Switch to another database (`None` = none open).
+    pub fn set_db(&self, g: Option<Giano>) {
+        let db = g.map(|g| Arc::new(Db::new(g)));
+        *self.db.write().unwrap_or_else(|e| e.into_inner()) = db;
+    }
+
     fn open(target: Option<DbTarget>) -> (Option<Giano>, Option<String>) {
         let target = match target.map(Ok).unwrap_or_else(resolve_db_target) {
             Ok(t) => t,
@@ -47,7 +111,7 @@ impl AppState {
     /// Replace the open database (`None` = the configured one).
     pub fn reopen(&self, target: Option<DbTarget>) {
         let (g, err) = AppState::open(target);
-        *self.giano.lock().unwrap_or_else(|e| e.into_inner()) = g;
+        self.set_db(g);
         *self.error.lock().unwrap_or_else(|e| e.into_inner()) = err;
     }
 }
@@ -111,7 +175,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(AppState {
-            giano: Mutex::new(giano),
+            db: RwLock::new(giano.map(|g| Arc::new(Db::new(g)))),
             error: Mutex::new(error),
             repo_check: Mutex::new(None),
             chats: Mutex::new(HashMap::new()),
@@ -212,4 +276,101 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    //! The database of the app (GIANO-15.2): reads do not wait for a write.
+
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    use giano_core::domain::{ItemData, ItemStatus};
+    use giano_core::services::items::Archived;
+
+    use super::*;
+
+    fn temp_db(name: &str) -> (std::path::PathBuf, Db) {
+        let dir = std::env::temp_dir().join(format!("giano-db-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = Giano::open(Some(&DbTarget::local(dir.join("test.db"))), system_clock()).unwrap();
+        (dir, Db::new(g))
+    }
+
+    fn item(title: &str) -> ItemData {
+        ItemData::new(title)
+    }
+
+    #[test]
+    fn a_read_does_not_wait_for_a_write_in_progress() {
+        let (dir, db) = temp_db("hold");
+        let db = Arc::new(db);
+        assert_eq!(db.readers.len(), READERS);
+        let project = db.writer().projects().create("MERC", "Mercurius", "").unwrap();
+        let first = db.writer().items().create(project.id, &item("A"), None).unwrap();
+        // A write holds the writer: a transaction stopped in the middle (after writing).
+        let (started_tx, started) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let writer_db = db.clone();
+        let writer = std::thread::spawn(move || {
+            let g = writer_db.writer();
+            g.db()
+                .transaction(|| {
+                    g.items().set_status(first.item_id, ItemStatus::Approved)?;
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok(())
+                })
+                .unwrap();
+        });
+        started.recv().unwrap();
+        // Meanwhile a reader answers right away, with the last commit.
+        let start = Instant::now();
+        let items = db.reader().items().list_items(project.id, None, Archived::Any).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        assert_eq!(items[0].data.status, ItemStatus::Open);
+        // The status needs no connection.
+        assert!(!db.info.remote);
+        release.send(()).unwrap();
+        writer.join().unwrap();
+        let items = db.reader().items().list_items(project.id, None, Archived::Any).unwrap();
+        assert_eq!(items[0].data.status, ItemStatus::Approved);
+        // A reader never writes (a command classified wrong fails instead).
+        let err = db.reader().items().create(project.id, &item("B"), None).unwrap_err();
+        assert!(err.to_string().contains("readonly"), "{err}");
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn readers_and_the_writer_in_parallel() {
+        let (dir, db) = temp_db("parallel");
+        let db = Arc::new(db);
+        let project = db.writer().projects().create("MERC", "Mercurius", "").unwrap();
+        let ids: Vec<i64> =
+            (0..5).map(|i| db.writer().items().create(project.id, &item(&format!("I{i}")), None).unwrap().item_id).collect();
+        let mut threads = Vec::new();
+        for _ in 0..3 {
+            let db = db.clone();
+            threads.push(std::thread::spawn(move || {
+                for _ in 0..40 {
+                    let items = db.reader().items().list_items(project.id, None, Archived::No).unwrap();
+                    assert_eq!(items.len(), 5);
+                }
+            }));
+        }
+        let writer_db = db.clone();
+        threads.push(std::thread::spawn(move || {
+            for i in 0..20 {
+                let status = if i % 2 == 0 { ItemStatus::Approved } else { ItemStatus::Open };
+                writer_db.writer().items().set_status_many(&ids, status, None).unwrap();
+            }
+        }));
+        for t in threads {
+            t.join().unwrap();
+        }
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

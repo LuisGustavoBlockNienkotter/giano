@@ -37,6 +37,8 @@ pub struct StmtResult {
 
 pub struct RemoteConnection {
     agent: ureq::Agent,
+    /// Limit of each request (a reader gives up sooner than a writer).
+    timeout: Duration,
     url: String,
     token: String,
     baton: RefCell<Option<String>>,
@@ -63,12 +65,16 @@ pub fn http_url(url: &str) -> String {
 
 impl RemoteConnection {
     pub fn new(url: &str, token: &str) -> Result<RemoteConnection> {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(10))
-            .timeout(Duration::from_secs(60))
-            .build();
+        let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).build();
+        RemoteConnection::with_agent(url, token, agent, Duration::from_secs(60))
+    }
+
+    /// Another connection to the same server sharing `agent` (its TLS connections: opening
+    /// one costs ~300 ms), with its own stream state.
+    pub fn with_agent(url: &str, token: &str, agent: ureq::Agent, timeout: Duration) -> Result<RemoteConnection> {
         Ok(RemoteConnection {
             agent,
+            timeout,
             url: http_url(url),
             token: token.trim().to_string(),
             baton: RefCell::new(None),
@@ -77,6 +83,14 @@ impl RemoteConnection {
             pending: RefCell::new(Vec::new()),
             requests: Cell::new(0),
         })
+    }
+
+    pub fn agent(&self) -> ureq::Agent {
+        self.agent.clone()
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
     }
 
     /// HTTP requests made so far.
@@ -240,6 +254,7 @@ impl RemoteConnection {
         let response = self
             .agent
             .post(&format!("{}/v2/pipeline", base.trim_end_matches('/')))
+            .timeout(self.timeout)
             .set("Authorization", &format!("Bearer {}", self.token))
             .send_json(body);
         let response = match response {

@@ -34,7 +34,24 @@ import type {
   GianoUpdateInfo,
   Startup,
   TimelineEntry,
+  Patched,
+  ProjectPatch,
 } from "./types";
+
+/** Applies the patch of a write to the loaded list (set by the store; GIANO-15.3). */
+let patchHandler: ((patch: ProjectPatch) => void) | null = null;
+
+export function onPatch(fn: (patch: ProjectPatch) => void) {
+  patchHandler = fn;
+}
+
+/** A write command that returns `{ value, patch }`: the patch goes to the list, the caller
+ * gets the value. */
+async function patched<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
+  const r = await invoke<Patched<T>>(cmd, args);
+  if (r.patch) patchHandler?.(r.patch);
+  return r.value;
+}
 
 export function errorMessage(e: unknown): string {
   if (e && typeof e === "object" && "message" in e) return String((e as CmdError).message);
@@ -66,30 +83,30 @@ export const api = {
   itemMarkdown: (itemId: number, rev: number | null) => invoke<string>("item_markdown", { itemId, rev }),
   allTags: () => invoke<string[]>("all_tags"),
   createItem: (projectId: number, data: ItemData, sourceNoteId: number | null = null) =>
-    invoke<ItemView>("create_item", { projectId, data, sourceNoteId }),
-  createAddendum: (itemId: number, data: ItemData) => invoke<ItemView>("create_addendum", { itemId, data }),
+    patched<ItemView>("create_item", { projectId, data, sourceNoteId }),
+  createAddendum: (itemId: number, data: ItemData) => patched<ItemView>("create_addendum", { itemId, data }),
   updateItem: (itemId: number, data: ItemData, expectedVersionId: number | null, force = false) =>
-    invoke<UpdateResult>("update_item", { itemId, data, expectedVersionId, force }),
-  deleteItem: (itemId: number) => invoke<number>("delete_item", { itemId }),
-  archiveItem: (itemId: number) => invoke<ItemView>("archive_item", { itemId }),
-  unarchiveItem: (itemId: number) => invoke<ItemView>("unarchive_item", { itemId }),
+    patched<UpdateResult>("update_item", { itemId, data, expectedVersionId, force }),
+  deleteItem: (itemId: number) => patched<number>("delete_item", { itemId }),
+  archiveItem: (itemId: number) => patched<ItemView>("archive_item", { itemId }),
+  unarchiveItem: (itemId: number) => patched<ItemView>("unarchive_item", { itemId }),
   /** One revision for all the items that change, all or nothing. */
   setArchivedMany: (itemIds: number[], archived: boolean) =>
-    invoke<ItemView[]>("set_archived_many", { itemIds, archived }),
+    patched<ItemView[]>("set_archived_many", { itemIds, archived }),
   /** Not versioned: no revision. `day` = `YYYY-MM-DD`, or null to clear. */
   setControlDate: (itemIds: number[], day: string | null) => invoke<ItemView[]>("set_control_date", { itemIds, day }),
   linkPr: (itemIds: number[], url: string, setDeveloped = true) =>
-    invoke<PrLinkResult>("link_pr", { itemIds, url, setDeveloped }),
-  unlinkPr: (itemId: number, url: string) => invoke<void>("unlink_pr", { itemId, url }),
+    patched<PrLinkResult>("link_pr", { itemIds, url, setDeveloped }),
+  unlinkPr: (itemId: number, url: string) => patched<null>("unlink_pr", { itemId, url }),
   /** Read from GitHub (`gh`) the PRs still open or never read; not versioned. */
   checkPrs: (projectId: number) => invoke<PrCheckOutcome>("check_prs", { projectId }),
   setStatusMany: (itemIds: number[], status: StatusValue) =>
-    invoke<ItemView[]>("set_status_many", { itemIds, status }),
+    patched<ItemView[]>("set_status_many", { itemIds, status }),
 
   listRevisions: (projectId: number) => invoke<Revision[]>("list_revisions", { projectId }),
-  openRevision: (projectId: number, summary: string) => invoke<Revision>("open_revision", { projectId, summary }),
+  openRevision: (projectId: number, summary: string) => patched<Revision>("open_revision", { projectId, summary }),
   closeRevision: (projectId: number, summary: string | null) =>
-    invoke<Revision | null>("close_revision", { projectId, summary }),
+    patched<Revision | null>("close_revision", { projectId, summary }),
   diff: (projectId: number, revFrom: number, revTo: number) =>
     invoke<DiffView>("diff", { projectId, revFrom, revTo }),
 
@@ -117,7 +134,7 @@ export const api = {
     keys: [number, number][] | null;
     markInProgress: boolean;
     controlDate: boolean;
-  }) => invoke<ExportOutcome>("export_html", args),
+  }) => patched<ExportOutcome>("export_html", args),
   exportClaude: (args: {
     projectCode: string;
     since: string | null;

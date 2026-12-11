@@ -83,6 +83,28 @@ export interface ProjectView {
   auto_archived: string[];
 }
 
+/** What a write changed in a project's current list (GIANO-15.3), applied in place by
+ * `store.applyPatch` instead of reloading the project. */
+export interface ProjectPatch {
+  project_id: number;
+  /** New views of the items changed or created. */
+  items: ItemView[];
+  /** Items deleted. */
+  removed: number[];
+  latest_rev: number;
+  revision: Revision | null;
+  /** Only after linking/unlinking a PR: the PRs of the items touched (empty = none left). */
+  prs: Record<number, ItemPr[]> | null;
+  /** Their summary (null = no PR left). */
+  pr_summary: Record<number, PrSummary | null> | null;
+}
+
+/** A write command's result and its patch (null = nothing changed in the list). */
+export interface Patched<T> {
+  value: T;
+  patch: ProjectPatch | null;
+}
+
 /** Last status read from GitHub; null = never read (no `gh`, offline, not GitHub). */
 export type PrStateValue = "open" | "merged" | "closed";
 

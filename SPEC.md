@@ -102,8 +102,10 @@ Cada projeto tem a sua lista. Cada item tem:
   mais tempo que o prazo são arquivados juntos numa revisão só ("Arquivamento automático: N
   itens", ou na revisão aberta). O prazo conta da revisão em que o item passou para Concluído
   (editar o texto não reinicia; restaurar um item concluído reinicia a contagem). Roda no app
-  desktop ao carregar a lista atual do projeto (abrir, F5, depois de uma alteração), com uma
-  query só; projeto arquivado não arquiva nada. Mudar o prazo não desarquiva; diminuí-lo
+  desktop ao carregar a lista atual do projeto (abrir o projeto, F5, reconectar, depois da
+  checagem do repositório ou do Claude mexer nos itens pelo chat), com uma query só; depois
+  de uma alteração feita no próprio app a lista é atualizada no lugar (GIANO-15.3) e não roda
+  de novo (o prazo é em dias). Projeto arquivado não arquiva nada. Mudar o prazo não desarquiva; diminuí-lo
   arquiva na próxima rodada. CLI: `giano projeto arquivamento SIGLA [7|15|30|90|3m|180|6m|
   desativado] [--executar]`.
 

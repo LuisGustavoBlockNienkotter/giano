@@ -61,6 +61,21 @@ pub fn for_project(db: &Database, project_id: i64) -> Result<BTreeMap<i64, Vec<I
     Ok(out)
 }
 
+/// The PRs of these items, by item id (one query; items without PRs are absent).
+pub fn for_items(db: &Database, item_ids: &[i64]) -> Result<BTreeMap<i64, Vec<ItemPr>>> {
+    let mut out: BTreeMap<i64, Vec<ItemPr>> = BTreeMap::new();
+    if item_ids.is_empty() {
+        return Ok(out);
+    }
+    let marks = vec!["?"; item_ids.len()].join(", ");
+    let values: Vec<crate::db::Value> = item_ids.iter().map(|&id| crate::db::Value::from(id)).collect();
+    for r in db.query(&format!("SELECT * FROM item_prs WHERE item_id IN ({marks}) ORDER BY id"), &values)? {
+        let pr = row(&r);
+        out.entry(pr.item_id).or_default().push(pr);
+    }
+    Ok(out)
+}
+
 /// Which of these items already have `url` linked (one query).
 pub fn items_with(db: &Database, item_ids: &[i64], url: &str) -> Result<Vec<i64>> {
     if item_ids.is_empty() {

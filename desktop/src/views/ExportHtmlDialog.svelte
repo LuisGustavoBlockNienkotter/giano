@@ -66,8 +66,8 @@
     if (!outcome) return;
     exported = items.filter((v) => selected.has(v.item_id)).map((v) => v.code);
     result = outcome;
-    if (outcome.marked.length) await store.loadProject();
-    else if (outcome.control_dated) {
+    // Items marked "Em desenvolvimento" were patched by the command (GIANO-15.3).
+    if (outcome.control_dated) {
       // Not versioned: patch the list in place instead of reloading it.
       const today = todayIso();
       for (const v of store.pv?.items ?? []) if (selected.has(v.item_id) && !v.data.archived) v.control_date = today;
