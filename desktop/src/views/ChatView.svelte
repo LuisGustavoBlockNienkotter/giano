@@ -28,7 +28,7 @@
   import ChatCommands from "./ChatCommands.svelte";
   import { api, errorMessage, isConflict } from "../lib/api";
   import { store } from "../lib/state.svelte";
-  import { buildLabel, formatDate, relativeTime } from "../lib/format";
+  import { buildLabel, CLOSED, formatDate, relativeTime } from "../lib/format";
   import Markdown from "../lib/components/Markdown.svelte";
   import Menu from "../lib/components/Menu.svelte";
   import { editItem } from "../lib/actions";
@@ -67,6 +67,8 @@
   /** The `@...` being typed (autocomplete of items). */
   let mention = $state<{ start: number; query: string } | null>(null);
   let mentionIndex = $state(0);
+  /** "Mostrar todos" in this opening of the suggestions (done, discarded and archived too). */
+  let mentionAll = $state(false);
 
   let scroller: HTMLDivElement | undefined = $state();
   let textarea: HTMLTextAreaElement | undefined = $state();
@@ -409,8 +411,11 @@
   /** Lowercase without accents, for matching titles. */
   const fold = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 
-  /** Items offered for the `@` being typed: by number (`@33`, `@33.1`), code or title. */
-  let mentionItems = $derived.by(() => {
+  /** Still to be done: not done, not discarded, not archived. */
+  const isOpenItem = (v: ItemView) => !v.data.archived && !CLOSED.includes(v.data.status);
+
+  /** Every item matching the `@` being typed: by number (`@33`, `@33.1`), code or title. */
+  let mentionMatches = $derived.by(() => {
     if (!mention) return [];
     const all = (store.pv?.items ?? []).filter((v) => !cited.some((c) => c.item_id === v.item_id));
     const q = fold(mention.query.trim());
@@ -427,9 +432,22 @@
       .map((v) => ({ v, r: rank(v) }))
       .filter((x) => x.r >= 0)
       .sort((a, b) => a.r - b.r || Number(a.v.data.archived) - Number(b.v.data.archived) || b.v.number - a.v.number || a.v.addendum - b.v.addendum)
-      .slice(0, 8)
       .map((x) => x.v);
   });
+
+  /** Items offered: only the open ones, unless "Mostrar todos" was chosen. */
+  let mentionItems = $derived((mentionAll ? mentionMatches : mentionMatches.filter(isOpenItem)).slice(0, 8));
+
+  /** Matches hidden by the open-only filter (offers "Mostrar todos"). */
+  let mentionHidden = $derived(mentionAll ? 0 : mentionMatches.filter((v) => !isOpenItem(v)).length);
+
+  /** Options reachable by the keyboard: the items, then "Mostrar todos" when something is hidden. */
+  let mentionOptions = $derived(mentionItems.length + (mentionHidden ? 1 : 0));
+
+  function showAllMentions() {
+    mentionAll = true;
+    mentionIndex = 0;
+  }
 
   /** Is the caret right after an `@...`? */
   function updateMention() {
@@ -438,6 +456,8 @@
     const m = /(^|\s)@([^\s@]*)$/.exec(draft.slice(0, caret));
     const next = m ? { start: caret - m[2].length - 1, query: m[2] } : null;
     if (next?.start !== mention?.start || next?.query !== mention?.query) mentionIndex = 0;
+    // A new `@` (or the suggestions reopened) starts again with the open items only.
+    if (!next || next.start !== mention?.start) mentionAll = false;
     mention = next;
   }
 
@@ -495,8 +515,8 @@
   });
 
   function keydown(e: KeyboardEvent) {
-    if (mention && mentionItems.length) {
-      const n = mentionItems.length;
+    if (mention && mentionOptions) {
+      const n = mentionOptions;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         mentionIndex = (mentionIndex + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
@@ -504,7 +524,9 @@
       }
       if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
-        pick(mentionItems[Math.min(mentionIndex, n - 1)]);
+        const i = Math.min(mentionIndex, n - 1);
+        if (i < mentionItems.length) pick(mentionItems[i]);
+        else showAllMentions();
         return;
       }
     }
@@ -865,7 +887,7 @@
         </div>
       {/if}
       <div class="relative mx-auto flex max-w-3xl items-end gap-2">
-        {#if mention && mentionItems.length}
+        {#if mention && mentionOptions}
           <div class="card absolute right-11 bottom-full left-0 z-20 mb-1 overflow-hidden py-1 shadow-lg ring-1 ring-black/5" role="listbox">
             {#each mentionItems as v, i (v.item_id)}
               <button
@@ -882,6 +904,22 @@
                 <Badges status={v.data.status} />
               </button>
             {/each}
+            {#if mentionHidden}
+              {@const i = mentionItems.length}
+              <button
+                class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] text-zinc-500 dark:text-zinc-400 {mentionItems.length ? 'border-t border-zinc-100 dark:border-zinc-800' : ''} {i === mentionIndex ? 'bg-accent-50 dark:bg-accent-500/15' : ''}"
+                role="option"
+                aria-selected={i === mentionIndex}
+                title="Mostra também os itens concluídos, descartados e arquivados (só nesta busca)"
+                onmousedown={(e) => e.preventDefault()}
+                onmouseenter={() => (mentionIndex = i)}
+                onclick={showAllMentions}
+              >
+                {#if !mentionItems.length}<span>Nenhum item em aberto —</span>{/if}
+                <span class="font-medium text-accent-600 dark:text-accent-400">Mostrar todos</span>
+                <span>({mentionHidden} {mentionHidden === 1 ? "concluído, descartado ou arquivado" : "concluídos, descartados ou arquivados"})</span>
+              </button>
+            {/if}
           </div>
         {/if}
         <textarea

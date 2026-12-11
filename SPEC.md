@@ -371,7 +371,11 @@ Claude trabalha no repositório vinculado ao projeto.
 
 **Itens no chat**
 - **Citar**: no campo da mensagem, `@` abre um autocomplete dos itens do projeto (código e
-  título; aceita `@33`, `@MERC-33.1` ou parte do título). O item citado vira um chip. Ao
+  título; aceita `@33`, `@MERC-33.1` ou parte do título). A lista traz só os itens em
+  aberto (nem concluídos, nem descartados, nem arquivados); quando a busca também combina
+  com outros, a última opção "Mostrar todos" (setas + Enter, ou o mouse) traz todos, os
+  arquivados sinalizados, só até fechar aquele `@`; sem nenhum em aberto ela aparece como
+  "Nenhum item em aberto — Mostrar todos". O item citado vira um chip. Ao
   enviar, o Giano coloca o conteúdo atual do item (código, tipo, status, prioridade, tags
   e texto) junto da mensagem, para o Claude não precisar buscar. No detalhe do item, o
   botão "Citar no chat" leva o item para o chat aberto do projeto.
