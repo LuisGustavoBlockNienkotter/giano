@@ -2,6 +2,13 @@
 //!
 //! This module only knows SQL. The revision rules (when to create a revision, summaries,
 //! diffs) live in `services::items`.
+//!
+//! Writes whose result is not read use `execute_deferred` (one round trip on Turso for all of
+//! them, together with the next statement or the `COMMIT`). Revisions are referred to by
+//! `(project_id, number)` (unique), so a revision created in the same transaction does not
+//! need its id read back.
+
+use std::collections::{BTreeSet, HashMap};
 
 use crate::db::{Database, Row, Value};
 use crate::domain::{ItemData, ItemStatus, ItemType, ItemView, Priority, Revision, RevisionChange};
@@ -31,6 +38,24 @@ pub fn last_revision(db: &Database, project_id: i64) -> Result<Option<LastRevisi
         params![project_id],
     )?;
     Ok(r.map(|r| LastRevision { id: r.get("id"), number: r.get("number"), is_open: r.get("is_open") }))
+}
+
+/// The revision `(project_id, number)` inside another statement.
+const REVISION_ID: &str = "(SELECT id FROM revisions WHERE project_id = ? AND number = ?)";
+
+/// Insert a revision whose id is not needed now (deferred: no round trip of its own).
+pub fn insert_revision_deferred(
+    db: &Database,
+    project_id: i64,
+    number: i64,
+    now: &str,
+    summary: &str,
+    is_open: bool,
+) -> Result<()> {
+    db.execute_deferred(
+        "INSERT INTO revisions (project_id, number, created_at, summary, is_open) VALUES (?, ?, ?, ?, ?)",
+        params![project_id, number, now, summary, is_open],
+    )
 }
 
 pub fn insert_revision(
@@ -76,22 +101,45 @@ pub fn delete_revision(db: &Database, revision_id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Record (or replace) the net change of an item in a revision.
-pub fn set_change(db: &Database, revision_id: i64, item_id: i64, summary: &str) -> Result<()> {
-    db.execute(
-        "INSERT INTO revision_changes (revision_id, item_id, summary) VALUES (?, ?, ?)
-         ON CONFLICT (revision_id, item_id) DO UPDATE SET summary = excluded.summary",
-        params![revision_id, item_id, summary],
-    )?;
-    Ok(())
+/// Record (or replace) the net change of an item in revision `number` (deferred).
+pub fn set_change(db: &Database, project_id: i64, number: i64, item_id: i64, summary: &str) -> Result<()> {
+    db.execute_deferred(
+        &format!(
+            "INSERT INTO revision_changes (revision_id, item_id, summary) VALUES ({REVISION_ID}, ?, ?)
+             ON CONFLICT (revision_id, item_id) DO UPDATE SET summary = excluded.summary"
+        ),
+        params![project_id, number, item_id, summary],
+    )
 }
 
-pub fn delete_change(db: &Database, revision_id: i64, item_id: i64) -> Result<()> {
-    db.execute(
-        "DELETE FROM revision_changes WHERE revision_id = ? AND item_id = ?",
-        params![revision_id, item_id],
+/// The item leaves revision `number` (deferred).
+pub fn delete_change(db: &Database, project_id: i64, number: i64, item_id: i64) -> Result<()> {
+    db.execute_deferred(
+        &format!("DELETE FROM revision_changes WHERE revision_id = {REVISION_ID} AND item_id = ?"),
+        params![project_id, number, item_id],
+    )
+}
+
+/// End a batch's own revision without reading it back (deferred): removed if it ended up with
+/// no change; otherwise its summary is its only change, or `text` (more than one change), or
+/// a count (`services::items::revision_summary` in SQL).
+pub fn finish_batch_revision(db: &Database, project_id: i64, number: i64, text: &str) -> Result<()> {
+    db.execute_deferred(
+        "DELETE FROM revisions WHERE project_id = ? AND number = ?
+           AND NOT EXISTS (SELECT 1 FROM revision_changes c WHERE c.revision_id = revisions.id)",
+        params![project_id, number],
     )?;
-    Ok(())
+    db.execute_deferred(
+        "UPDATE revisions SET is_open = 0, summary = CASE
+             WHEN (SELECT COUNT(*) FROM revision_changes c WHERE c.revision_id = revisions.id) = 1
+                 THEN (SELECT c.summary FROM revision_changes c WHERE c.revision_id = revisions.id)
+             WHEN ?3 <> '' THEN ?3
+             ELSE (SELECT COUNT(*) FROM revision_changes c WHERE c.revision_id = revisions.id)
+                  || ' itens alterados'
+         END
+         WHERE project_id = ?1 AND number = ?2",
+        params![project_id, number, text],
+    )
 }
 
 pub fn change_lines(db: &Database, revision_id: i64) -> Result<Vec<String>> {
@@ -183,6 +231,34 @@ pub fn get_open_revision(db: &Database, project_id: i64) -> Result<Option<Revisi
 // Items and versions
 // ---------------------------------------------------------------------------
 
+/// Insert an item with the next number of the project (or, with `addendum_of`, the next
+/// addendum of that number) in ONE statement. Returns `(id, number, addendum)`.
+pub fn insert_next_item(
+    db: &Database,
+    project_id: i64,
+    addendum_of: Option<i64>,
+    source_note_id: Option<i64>,
+    now: &str,
+) -> Result<(i64, i64, i64)> {
+    let row = match addendum_of {
+        None => db.query_one(
+            "INSERT INTO items (project_id, number, addendum, source_note_id, created_at)
+             VALUES (?1, (SELECT COALESCE(MAX(number), 0) + 1 FROM items WHERE project_id = ?1), 0, ?2, ?3)
+             RETURNING id, number, addendum",
+            params![project_id, source_note_id, now],
+        )?,
+        Some(number) => db.query_one(
+            "INSERT INTO items (project_id, number, addendum, source_note_id, created_at)
+             VALUES (?1, ?2, (SELECT COALESCE(MAX(addendum), 0) + 1 FROM items
+                              WHERE project_id = ?1 AND number = ?2), ?3, ?4)
+             RETURNING id, number, addendum",
+            params![project_id, number, source_note_id, now],
+        )?,
+    };
+    let row = row.ok_or_else(|| Error::Database("INSERT sem RETURNING".into()))?;
+    Ok((row.get("id"), row.get("number"), row.get("addendum")))
+}
+
 pub fn next_item_number(db: &Database, project_id: i64) -> Result<i64> {
     let r = db.query_one("SELECT MAX(number) FROM items WHERE project_id = ?", params![project_id])?;
     Ok(r.and_then(|r| r.at::<Option<i64>>(0)).unwrap_or(0) + 1)
@@ -213,44 +289,97 @@ pub fn insert_item(
         .last_insert_rowid)
 }
 
-fn tag_id(db: &Database, name: &str) -> Result<i64> {
-    if let Some(r) = db.query_one("SELECT id FROM tags WHERE name = ?", params![name])? {
-        return Ok(r.at(0));
-    }
-    Ok(db.execute("INSERT INTO tags (name) VALUES (?)", params![name])?.last_insert_rowid)
-}
+/// Rows per multi-row INSERT (10 parameters each, far below SQLite's limit).
+const CHUNK: usize = 200;
 
 pub fn insert_version(db: &Database, item_id: i64, rev_start: i64, data: &ItemData) -> Result<i64> {
-    let version_id = db
-        .execute(
-            "INSERT INTO item_versions
-                 (item_id, rev_start, rev_end, title, type, priority, difficulty, status, body, archived)
-             VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)",
-            params![
-                item_id,
-                rev_start,
-                data.title.as_str(),
-                data.kind.value(),
-                data.priority.value(),
-                data.difficulty,
-                data.status.value(),
-                data.body.as_str(),
-                data.archived
-            ],
-        )?
-        .last_insert_rowid;
-    for tag in &data.tags {
-        let tid = tag_id(db, tag)?;
-        db.execute(
-            "INSERT INTO item_version_tags (version_id, tag_id) VALUES (?, ?)",
-            params![version_id, tid],
+    Ok(insert_versions(db, &[(item_id, rev_start, data)])?[0])
+}
+
+/// Insert new versions (at most one per item), returning their ids in the same order: ONE
+/// round trip per 200 versions; their tags and search rows are deferred (no round trip).
+pub fn insert_versions(db: &Database, versions: &[(i64, i64, &ItemData)]) -> Result<Vec<i64>> {
+    let mut ids: HashMap<i64, i64> = HashMap::new();
+    for chunk in versions.chunks(CHUNK) {
+        let marks = vec!["(?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)"; chunk.len()].join(", ");
+        let mut values: Vec<Value> = Vec::with_capacity(chunk.len() * 9);
+        for (item_id, rev_start, data) in chunk {
+            values.extend([
+                Value::from(*item_id),
+                Value::from(*rev_start),
+                Value::from(data.title.as_str()),
+                Value::from(data.kind.value()),
+                Value::from(data.priority.value()),
+                Value::from(data.difficulty),
+                Value::from(data.status.value()),
+                Value::from(data.body.as_str()),
+                Value::from(data.archived),
+            ]);
+        }
+        let rows = db.query(
+            &format!(
+                "INSERT INTO item_versions
+                     (item_id, rev_start, rev_end, title, type, priority, difficulty, status, body, archived)
+                 VALUES {marks} RETURNING id, item_id"
+            ),
+            &values,
+        )?;
+        for r in rows {
+            ids.insert(r.get("item_id"), r.get("id"));
+        }
+    }
+    let ids: Vec<i64> = versions
+        .iter()
+        .map(|(item_id, _, _)| ids.get(item_id).copied().ok_or_else(|| Error::Database("versão sem id".into())))
+        .collect::<Result<_>>()?;
+    let pairs: Vec<(i64, &ItemData)> = ids.iter().copied().zip(versions.iter().map(|v| v.2)).collect();
+    insert_tags(db, &pairs)?;
+    for chunk in pairs.chunks(CHUNK) {
+        let marks = vec!["(?, ?, ?, ?)"; chunk.len()].join(", ");
+        let mut values: Vec<Value> = Vec::with_capacity(chunk.len() * 4);
+        for (version_id, data) in chunk {
+            values.extend([
+                Value::from(*version_id),
+                Value::from(data.title.as_str()),
+                Value::from(data.body.as_str()),
+                Value::from(data.tags.join(" ")),
+            ]);
+        }
+        db.execute_deferred(&format!("INSERT INTO item_fts (rowid, title, body, tags) VALUES {marks}"), &values)?;
+    }
+    Ok(ids)
+}
+
+/// The tags of new versions, without reading the tag ids (deferred): create the missing names,
+/// then link by name (`tags.name` is unique, case-insensitive).
+fn insert_tags(db: &Database, versions: &[(i64, &ItemData)]) -> Result<()> {
+    let names: BTreeSet<&str> = versions.iter().flat_map(|(_, d)| d.tags.iter().map(String::as_str)).collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> = names.into_iter().collect();
+    for chunk in names.chunks(CHUNK) {
+        let marks = vec!["(?)"; chunk.len()].join(", ");
+        let values: Vec<Value> = chunk.iter().map(|n| Value::from(*n)).collect();
+        db.execute_deferred(&format!("INSERT OR IGNORE INTO tags (name) VALUES {marks}"), &values)?;
+    }
+    let links: Vec<(i64, &str)> =
+        versions.iter().flat_map(|(id, d)| d.tags.iter().map(move |t| (*id, t.as_str()))).collect();
+    for chunk in links.chunks(CHUNK) {
+        let marks = vec!["(?, ?)"; chunk.len()].join(", ");
+        let mut values: Vec<Value> = Vec::with_capacity(chunk.len() * 2);
+        for (id, name) in chunk {
+            values.extend([Value::from(*id), Value::from(*name)]);
+        }
+        db.execute_deferred(
+            &format!(
+                "INSERT INTO item_version_tags (version_id, tag_id)
+                 SELECT x.column1, t.id FROM (VALUES {marks}) x JOIN tags t ON t.name = x.column2"
+            ),
+            &values,
         )?;
     }
-    db.execute(
-        "INSERT INTO item_fts (rowid, title, body, tags) VALUES (?, ?, ?, ?)",
-        params![version_id, data.title.as_str(), data.body.as_str(), data.tags.join(" ")],
-    )?;
-    Ok(version_id)
+    Ok(())
 }
 
 /// Set (or clear, `None`) the control date of these items. Not versioned. One statement for all
@@ -266,42 +395,40 @@ pub fn set_control_date(db: &Database, item_ids: &[i64], day: Option<&str>) -> R
     Ok(())
 }
 
+/// Close the current version (deferred). The caller read it as current in the same
+/// transaction (`BEGIN IMMEDIATE`), so it still is.
 pub fn close_version(db: &Database, version_id: i64, rev_end: i64) -> Result<()> {
-    let res = db.execute(
+    db.execute_deferred(
         "UPDATE item_versions SET rev_end = ? WHERE id = ? AND rev_end IS NULL",
         params![rev_end, version_id],
-    )?;
-    if res.rows_affected != 1 {
-        return Err(Error::Database(format!("Versão {version_id} não está vigente")));
-    }
-    Ok(())
+    )
 }
 
 /// Make a closed version current again (its successor, created in a revision that is still
-/// collecting changes, was undone).
+/// collecting changes, was undone). Deferred.
 pub fn reopen_version(db: &Database, version_id: i64) -> Result<()> {
-    db.execute("UPDATE item_versions SET rev_end = NULL WHERE id = ?", params![version_id])?;
-    Ok(())
+    db.execute_deferred("UPDATE item_versions SET rev_end = NULL WHERE id = ?", params![version_id])
 }
 
 /// Remove a version created by a revision that is still collecting changes (an open revision
 /// or a batch), when the same item changes again in that revision. Versions of finished
-/// revisions are never deleted.
+/// revisions are never deleted. Deferred.
 pub fn delete_version(db: &Database, version_id: i64) -> Result<()> {
-    db.execute("DELETE FROM item_version_tags WHERE version_id = ?", params![version_id])?;
-    db.execute("DELETE FROM item_fts WHERE rowid = ?", params![version_id])?;
-    db.execute("DELETE FROM item_versions WHERE id = ?", params![version_id])?;
-    Ok(())
+    db.execute_deferred("DELETE FROM item_version_tags WHERE version_id = ?", params![version_id])?;
+    db.execute_deferred("DELETE FROM item_fts WHERE rowid = ?", params![version_id])?;
+    db.execute_deferred("DELETE FROM item_versions WHERE id = ?", params![version_id])
 }
 
-const SELECT: &str = "
+const COLUMNS: &str = "
 SELECT i.id AS item_id, i.project_id, p.code AS project_code, i.number, i.addendum,
        i.source_note_id, i.created_at, i.control_date,
        v.id AS version_id, v.rev_start, v.rev_end, v.title, v.type, v.priority,
        v.difficulty, v.status, v.body, v.archived,
        (SELECT group_concat(name, char(31)) FROM (
             SELECT t.name FROM item_version_tags vt JOIN tags t ON t.id = vt.tag_id
-            WHERE vt.version_id = v.id ORDER BY t.name)) AS tags
+            WHERE vt.version_id = v.id ORDER BY t.name)) AS tags";
+
+const FROM: &str = "
 FROM items i
 JOIN projects p ON p.id = i.project_id
 JOIN item_versions v ON v.item_id = i.id
@@ -350,17 +477,72 @@ fn views(rows: Vec<Row>) -> Vec<ItemView> {
 }
 
 pub fn list_at_revision(db: &Database, project_id: i64, rev: i64) -> Result<Vec<ItemView>> {
-    let sql = format!("{SELECT} WHERE i.project_id = ?2 AND {AT_REVISION} ORDER BY i.number, i.addendum");
+    let sql = format!("{COLUMNS}{FROM} WHERE i.project_id = ?2 AND {AT_REVISION} ORDER BY i.number, i.addendum");
     Ok(views(db.query(&sql, params![rev, project_id])?))
 }
 
 pub fn get_current(db: &Database, item_id: i64) -> Result<Option<ItemView>> {
-    let sql = format!("{SELECT} WHERE i.id = ? AND v.rev_end IS NULL");
+    let sql = format!("{COLUMNS}{FROM} WHERE i.id = ? AND v.rev_end IS NULL");
     Ok(db.query_one(&sql, params![item_id])?.as_ref().map(view))
 }
 
+/// An item about to change, read in ONE query with what the change needs: whether its
+/// project is active and the project's latest revision.
+pub struct Current {
+    pub view: ItemView,
+    pub project_active: bool,
+    pub last: Option<LastRevision>,
+}
+
+pub fn get_current_for_change(db: &Database, item_id: i64) -> Result<Option<Current>> {
+    let sql = format!(
+        "{COLUMNS}, p.active AS project_active,
+                lr.id AS last_id, lr.number AS last_number, lr.is_open AS last_open
+         {FROM}
+         LEFT JOIN revisions lr ON lr.project_id = i.project_id
+              AND lr.number = (SELECT MAX(number) FROM revisions WHERE project_id = i.project_id)
+         WHERE i.id = ? AND v.rev_end IS NULL"
+    );
+    Ok(db.query_one(&sql, params![item_id])?.map(|r| Current {
+        view: view(&r),
+        project_active: r.get("project_active"),
+        last: r.get::<Option<i64>>("last_id").map(|id| LastRevision {
+            id,
+            number: r.get("last_number"),
+            is_open: r.get("last_open"),
+        }),
+    }))
+}
+
+/// The current versions of these items, in ONE query (missing or deleted ones are absent).
+/// Order: the list's (number, addendum).
+pub fn get_current_many(db: &Database, item_ids: &[i64]) -> Result<Vec<ItemView>> {
+    many(db, item_ids, "v.rev_end IS NULL", None)
+}
+
+/// These items at revision `rev`, in ONE query.
+pub fn get_many_at_revision(db: &Database, item_ids: &[i64], rev: i64) -> Result<Vec<ItemView>> {
+    many(db, item_ids, AT_REVISION, Some(rev))
+}
+
+fn many(db: &Database, item_ids: &[i64], cond: &str, rev: Option<i64>) -> Result<Vec<ItemView>> {
+    let mut out = Vec::new();
+    let first = if rev.is_some() { 2 } else { 1 }; // `?1` is the revision, when there is one
+    for chunk in item_ids.chunks(500) {
+        let mut values: Vec<Value> = rev.map(Value::from).into_iter().collect();
+        values.extend(chunk.iter().map(|&id| Value::from(id)));
+        let marks: Vec<String> = (0..chunk.len()).map(|i| format!("?{}", i + first)).collect();
+        let sql = format!(
+            "{COLUMNS}{FROM} WHERE i.id IN ({}) AND {cond} ORDER BY i.number, i.addendum",
+            marks.join(", ")
+        );
+        out.extend(views(db.query(&sql, &values)?));
+    }
+    Ok(out)
+}
+
 pub fn get_at_revision(db: &Database, item_id: i64, rev: i64) -> Result<Option<ItemView>> {
-    let sql = format!("{SELECT} WHERE i.id = ?2 AND {AT_REVISION}");
+    let sql = format!("{COLUMNS}{FROM} WHERE i.id = ?2 AND {AT_REVISION}");
     Ok(db.query_one(&sql, params![rev, item_id])?.as_ref().map(view))
 }
 
@@ -371,7 +553,7 @@ pub fn get_current_by_number(
     addendum: i64,
 ) -> Result<Option<ItemView>> {
     let sql = format!(
-        "{SELECT} WHERE i.project_id = ? AND i.number = ? AND i.addendum = ? AND v.rev_end IS NULL"
+        "{COLUMNS}{FROM} WHERE i.project_id = ? AND i.number = ? AND i.addendum = ? AND v.rev_end IS NULL"
     );
     Ok(db.query_one(&sql, params![project_id, number, addendum])?.as_ref().map(view))
 }
@@ -384,7 +566,7 @@ pub fn get_by_number_at_revision(
     rev: i64,
 ) -> Result<Option<ItemView>> {
     let sql = format!(
-        "{SELECT} WHERE i.project_id = ?2 AND i.number = ?3 AND i.addendum = ?4 AND {AT_REVISION}"
+        "{COLUMNS}{FROM} WHERE i.project_id = ?2 AND i.number = ?3 AND i.addendum = ?4 AND {AT_REVISION}"
     );
     Ok(db.query_one(&sql, params![rev, project_id, number, addendum])?.as_ref().map(view))
 }
@@ -392,14 +574,14 @@ pub fn get_by_number_at_revision(
 /// The addenda of item `number` (`number.1`, `number.2`…) at revision `rev`.
 pub fn addenda_at_revision(db: &Database, project_id: i64, number: i64, rev: i64) -> Result<Vec<ItemView>> {
     let sql = format!(
-        "{SELECT} WHERE i.project_id = ?2 AND i.number = ?3 AND i.addendum > 0 AND {AT_REVISION}
+        "{COLUMNS}{FROM} WHERE i.project_id = ?2 AND i.number = ?3 AND i.addendum > 0 AND {AT_REVISION}
          ORDER BY i.addendum"
     );
     Ok(views(db.query(&sql, params![rev, project_id, number])?))
 }
 
 pub fn item_history(db: &Database, item_id: i64) -> Result<Vec<ItemView>> {
-    let sql = format!("{SELECT} WHERE i.id = ? ORDER BY v.rev_start");
+    let sql = format!("{COLUMNS}{FROM} WHERE i.id = ? ORDER BY v.rev_start");
     Ok(views(db.query(&sql, params![item_id])?))
 }
 
@@ -423,7 +605,7 @@ pub fn all_tags(db: &Database) -> Result<Vec<String>> {
 /// count), or the item's first version.
 pub fn done_before(db: &Database, project_id: i64, cutoff: &str) -> Result<Vec<ItemView>> {
     let sql = format!(
-        "{SELECT}
+        "{COLUMNS}{FROM}
          JOIN revisions r ON r.project_id = i.project_id AND r.number = COALESCE(
              (SELECT MAX(p.rev_end) FROM item_versions p
               WHERE p.item_id = i.id AND p.rev_end IS NOT NULL

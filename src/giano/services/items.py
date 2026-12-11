@@ -74,9 +74,14 @@ class _Target:
 
     project_id: int
     number: int
-    id: int | None  # None: the row is written together with the first change
+    # False: the row is written together with the first change. Rows are referred to by
+    # (project_id, number), so a new one never needs its id read back.
+    exists: bool
     collecting: bool  # an open revision or a batch: several changes, net per item
     is_open: bool = False
+
+
+_UNKNOWN = object()  # _target(): the latest revision was not read with the item
 
 
 @dataclass
@@ -187,42 +192,43 @@ class ItemService:
                 yield batch
             finally:
                 self._batch = None
+            # Summaries (or removal, if empty) written without reading the lines back.
             for t in batch.targets.values():
-                if t.id is not None and not t.is_open:
-                    lines = repo.change_lines(self.db, t.id)
-                    if not lines:
-                        repo.delete_revision(self.db, t.id)
-                    else:
-                        text = batch.summary if len(lines) > 1 else ""
-                        repo.update_revision(self.db, t.id, _summary(text, lines), False)
+                if t.exists and not t.is_open:
+                    repo.finish_batch_revision(self.db, t.project_id, t.number, batch.summary)
 
-    def _target(self, project_id: int) -> _Target:
-        """The revision a change of ``project_id`` goes into (one query)."""
+    def _target(self, project_id: int, last=_UNKNOWN) -> _Target:
+        """The revision a change of ``project_id`` goes into (one query, unless the batch
+        already knows it or ``last`` brings the project's latest revision, read with the
+        item)."""
         if self._batch is not None and project_id in self._batch.targets:
             return self._batch.targets[project_id]
-        last = repo.last_revision(self.db, project_id)
+        if last is _UNKNOWN:
+            last = repo.last_revision(self.db, project_id)
         if last and last[2]:
-            target = _Target(project_id, last[1], last[0], collecting=True, is_open=True)
+            target = _Target(project_id, last[1], True, collecting=True, is_open=True)
         else:
             number = (last[1] if last else 0) + 1
-            target = _Target(project_id, number, None, collecting=self._batch is not None)
+            target = _Target(project_id, number, False, collecting=self._batch is not None)
         if self._batch is not None:
             self._batch.targets[project_id] = target
         return target
 
+    def _ensure_revision(self, target: _Target, line: str) -> None:
+        """Write the target's revision row with its first change."""
+        if not target.exists:
+            summary = "" if target.collecting else line
+            repo.insert_revision(self.db, target.project_id, target.number, self._now(), summary)
+            target.exists = True
+
     def _record(self, target: _Target, item_id: int, line: str | None) -> None:
         """Record the net change of an item in ``target`` (``None``: no net change)."""
-        if target.id is None:
-            if line is None:
-                return
-            summary = "" if target.collecting else line
-            target.id = repo.insert_revision(
-                self.db, target.project_id, target.number, self._now(), summary
-            )
         if line is None:
-            repo.delete_change(self.db, target.id, item_id)
-        else:
-            repo.set_change(self.db, target.id, item_id, line)
+            if target.exists:
+                repo.delete_change_in(self.db, target.project_id, target.number, item_id)
+            return
+        self._ensure_revision(target, line)
+        repo.set_changes(self.db, target.project_id, target.number, [(item_id, line)])
 
     @staticmethod
     def _created_line(view: ItemView, title: str) -> str:
@@ -294,11 +300,24 @@ class ItemService:
             if not project.active:
                 raise ValidationError("Projeto arquivado: não é possível criar itens.")
             target = self._target(project_id)
-            number = repo.next_item_number(self.db, project_id)
-            item_id = repo.insert_item(self.db, project_id, number, source_note_id, self._now())
-            repo.insert_version(self.db, item_id, target.number, data)
+            now = self._now()
+            item_id, number, _ = repo.insert_next_item(self.db, project_id, None, source_note_id, now)
+            version_id = repo.insert_version(self.db, item_id, target.number, data)
             self._record(target, item_id, f"{project.code}-{number} criado: {data.title}")
-            return repo.get_current(self.db, item_id)  # type: ignore[return-value]
+            return ItemView(
+                item_id=item_id,
+                project_id=project_id,
+                project_code=project.code,
+                number=number,
+                version_id=version_id,
+                rev_start=target.number,
+                rev_end=None,
+                source_note_id=source_note_id,
+                addendum=0,
+                created_at=now,
+                control_date=None,
+                data=data,
+            )
 
     def create_addendum(
         self, item_id: int, data: ItemData, source_note_id: int | None = None
@@ -310,70 +329,147 @@ class ItemService:
         """
         data = data.normalized()
         with self.db.transaction():
-            base = repo.get_current(self.db, item_id)
-            if base is None:
+            found = repo.get_current_for_change(self.db, item_id)
+            if found is None:
                 raise ValidationError("Item não encontrado ou excluído.")
-            project = self._project(base.project_id)
-            if not project.active:
+            base, active, last = found
+            if not active:
                 raise ValidationError("Projeto arquivado: não é possível criar adendos.")
-            original = (
-                repo.get_current_by_number(self.db, base.project_id, base.number)
-                if base.is_addendum else base
-            )
-            if original is None:
+            if base.is_addendum and repo.get_current_by_number(
+                self.db, base.project_id, base.number
+            ) is None:
                 raise ValidationError(f"O item original {base.parent_code} foi excluído.")
-            target = self._target(base.project_id)
-            addendum = repo.next_addendum_number(self.db, base.project_id, base.number)
-            new_id = repo.insert_item(
-                self.db, base.project_id, base.number, source_note_id, self._now(), addendum
+            target = self._target(base.project_id, last)
+            now = self._now()
+            new_id, number, addendum = repo.insert_next_item(
+                self.db, base.project_id, base.number, source_note_id, now
             )
-            repo.insert_version(self.db, new_id, target.number, data)
-            new = repo.get_current(self.db, new_id)
-            assert new is not None
+            version_id = repo.insert_version(self.db, new_id, target.number, data)
+            new = ItemView(
+                item_id=new_id,
+                project_id=base.project_id,
+                project_code=base.project_code,
+                number=number,
+                version_id=version_id,
+                rev_start=target.number,
+                rev_end=None,
+                source_note_id=source_note_id,
+                addendum=addendum,
+                created_at=now,
+                control_date=None,
+                data=data,
+            )
             self._record(target, new_id, self._created_line(new, data.title))
             return new
 
     def update(self, item_id: int, data: ItemData) -> ItemView | None:
         """Save new content. Returns the new view, or ``None`` if nothing changed."""
         data = data.normalized()
+        return self._change(item_id, lambda _: data)
+
+    def _change(self, item_id: int, edit: Callable[[ItemData], ItemData]) -> ItemView | None:
+        """Change an item from its current content: one query reads the item and its
+        project's latest revision, and the view returned is built in memory (nothing is
+        read back). Refuses archived items; never archives or restores."""
         with self.db.transaction():
-            current = repo.get_current(self.db, item_id)
-            if current is None:
+            found = repo.get_current_for_change(self.db, item_id)
+            if found is None:
                 raise ValidationError("Item não encontrado ou excluído.")
+            current, _, last = found
             if current.data.archived:
                 raise ValidationError(
                     f"{current.code} está arquivado: restaure-o para a lista antes de editar."
                 )
             # Archiving has its own operation; an edit never archives or restores.
-            return self._save(current, replace(data, archived=False))
+            data = replace(edit(current.data).normalized(), archived=False)
+            return self._save_many([(current, data)], last)[0]
 
-    def _save(self, current: ItemView, data: ItemData) -> ItemView | None:
-        changes = compare_items(current.data, data)
-        if not changes:
-            return None
-        target = self._target(current.project_id)
-        if current.rev_start == target.number:
-            # Already changed in this revision (open revision or batch): keep only the
-            # net change, rewriting the version this revision created.
-            before = repo.get_at_revision(self.db, current.item_id, target.number - 1)
+    def _save_many(
+        self, todo: list[tuple[ItemView, ItemData]], last=_UNKNOWN
+    ) -> list[ItemView | None]:
+        """Save new content for several items (at most once each, inside a transaction or a
+        batch). Returns, for each, the new view, or ``None`` if nothing changed.
+
+        A fixed number of statements whatever the number of items (see the Rust
+        ``ItemService::save_many``): the current versions are closed in one UPDATE, the new
+        versions go in one INSERT, the revision lines in another, and the views are built in
+        memory. Items already changed in the target revision (an open revision or a batch
+        that collects) need the version before it: one more query for all of them."""
+        out: list[ItemView | None] = [None] * len(todo)
+        targets: dict[int, _Target] = {}
+        inserts: list[tuple[int, str]] = []
+        rewrites: list[int] = []
+        for i, (current, data) in enumerate(todo):
+            changes = compare_items(current.data, data)
+            if not changes:
+                continue
+            if current.project_id not in targets:
+                targets[current.project_id] = self._target(current.project_id, last)
+            if current.rev_start == targets[current.project_id].number:
+                rewrites.append(i)
+            else:
+                inserts.append((i, self._change_line(current, changes)))
+        # Already changed in this revision: keep only the net change, rewriting the version
+        # this revision created (or dropping it, back to what it was).
+        befores: dict[int, ItemView] = {}
+        by_rev: dict[int, list[int]] = {}
+        for i in rewrites:
+            by_rev.setdefault(todo[i][0].rev_start - 1, []).append(todo[i][0].item_id)
+        for rev, ids in by_rev.items():
+            befores.update({v.item_id: v for v in repo.get_many_at_revision(self.db, ids, rev)})
+        for i in rewrites:
+            current, data = todo[i]
+            target = targets[current.project_id]
             repo.delete_version(self.db, current.version_id)
+            before = befores.get(current.item_id)
             if before is not None and not compare_items(before.data, data):
                 # Back to what it was: the item leaves the revision.
                 repo.reopen_version(self.db, before.version_id)
                 self._record(target, current.item_id, None)
-                return repo.get_current(self.db, current.item_id)
-            repo.insert_version(self.db, current.item_id, target.number, data)
-            if before is None:  # created in this revision
-                line = self._created_line(current, data.title)
+                out[i] = replace(before, rev_end=None, control_date=current.control_date)
+            elif before is None:  # created in this revision
+                inserts.append((i, self._created_line(current, data.title)))
             else:
-                changes = compare_items(before.data, data)
-                line = f"{current.code}: " + "; ".join(c.describe() for c in changes)
-        else:
-            repo.close_version(self.db, current.version_id, target.number)
-            repo.insert_version(self.db, current.item_id, target.number, data)
-            line = f"{current.code}: " + "; ".join(c.describe() for c in changes)
-        self._record(target, current.item_id, line)
-        return repo.get_current(self.db, current.item_id)
+                inserts.append((i, self._change_line(current, compare_items(before.data, data))))
+        closing: dict[int, list[int]] = {}
+        for i, _ in inserts:
+            current = todo[i][0]
+            number = targets[current.project_id].number
+            if current.rev_start != number:
+                closing.setdefault(number, []).append(current.version_id)
+        for number, version_ids in closing.items():
+            repo.close_versions(self.db, version_ids, number)
+        version_ids = repo.insert_versions(
+            self.db,
+            [(todo[i][0].item_id, targets[todo[i][0].project_id].number, todo[i][1]) for i, _ in inserts],
+        )
+        lines: dict[int, list[tuple[int, str]]] = {}
+        for (i, line), version_id in zip(inserts, version_ids):
+            current, data = todo[i]
+            target = targets[current.project_id]
+            self._ensure_revision(target, line)
+            lines.setdefault(current.project_id, []).append((current.item_id, line))
+            out[i] = replace(
+                current, version_id=version_id, rev_start=target.number, rev_end=None, data=data
+            )
+        for project_id, project_lines in lines.items():
+            t = targets[project_id]
+            repo.set_changes(self.db, t.project_id, t.number, project_lines)
+        return out
+
+    @staticmethod
+    def _change_line(view: ItemView, changes) -> str:
+        return f"{view.code}: " + "; ".join(c.describe() for c in changes)
+
+    def _require_many(self, item_ids: list[int]) -> list[ItemView]:
+        """The current views of these items (each once, in the order given), in ONE query;
+        a missing or deleted item is refused."""
+        ids = list(dict.fromkeys(item_ids))
+        found = {v.item_id: v for v in repo.get_current_many(self.db, ids)}
+        missing = [i for i in ids if i not in found]
+        if missing:
+            raise ValidationError("Item não encontrado ou excluído.")
+        return [found[i] for i in ids]
 
     def archive(self, item_id: int) -> ItemView:
         """Move an item to the archive, keeping all its content (new revision)."""
@@ -385,15 +481,16 @@ class ItemService:
 
     def _set_archived(self, item_id: int, archived: bool) -> ItemView:
         with self.db.transaction():
-            current = repo.get_current(self.db, item_id)
-            if current is None:
+            found = repo.get_current_for_change(self.db, item_id)
+            if found is None:
                 raise ValidationError("Item não encontrado ou excluído.")
+            current, active, last = found
             if current.data.archived == archived:
                 state = "já está arquivado" if archived else "não está arquivado"
                 raise ValidationError(f"{current.code} {state}.")
-            if not self._project(current.project_id).active:
+            if not active:
                 raise ValidationError("Projeto arquivado: somente leitura.")
-            return self._save(current, replace(current.data, archived=archived))  # type: ignore[return-value]
+            return self._save_many([(current, replace(current.data, archived=archived))], last)[0]  # type: ignore[return-value]
 
     def auto_archive(self, project: Project) -> list[ItemView]:
         """Automatic archiving (GIANO-4): archive the items of the project that have been
@@ -408,10 +505,8 @@ class ItemService:
         if not due:
             return []
         with self.batch() as batch:
-            archived = [
-                new for current in due
-                if (new := self._save(current, replace(current.data, archived=True))) is not None
-            ]
+            saved = self._save_many([(v, replace(v.data, archived=True)) for v in due])
+            archived = [v for v in saved if v is not None]
             batch.summary = f"Arquivamento automático: {len(archived)} itens"
         return archived
 
@@ -456,23 +551,26 @@ class ItemService:
             raise ValidationError("Informe ao menos um item.")
         result = PrLinkResult(url)
         with self.batch(f"PR {pr_label(url)}"):
-            for item_id in ids:
-                current = self._require(item_id)
-                if not self._project(current.project_id).active:
+            views = self._require_many(ids)
+            for project_id in {v.project_id for v in views}:
+                if not self._project(project_id).active:
                     raise ValidationError("Projeto arquivado: somente leitura.")
-                if current.data.archived:
+            for v in views:
+                if v.data.archived:
                     raise ValidationError(
-                        f"{current.code} está arquivado: restaure-o antes de vincular um PR."
+                        f"{v.code} está arquivado: restaure-o antes de vincular um PR."
                     )
-                if any(p.url == url for p in prs_repo.for_item(self.db, item_id)):
+            has = prs_repo.items_with(self.db, ids, url)
+            todo = []
+            for current in views:
+                if current.item_id in has:
                     result.already.append(current)
                     continue
-                prs_repo.insert(self.db, item_id, url, self._now())
                 result.linked.append(current)
                 if set_developed and current.data.status in BEFORE_DEVELOPED:
-                    new = self.update(item_id, replace(current.data, status=ItemStatus.DEVELOPED))
-                    if new is not None:
-                        result.changed.append(new)
+                    todo.append((current, replace(current.data, status=ItemStatus.DEVELOPED).normalized()))
+            prs_repo.insert_many(self.db, [v.item_id for v in result.linked], url, self._now())
+            result.changed = [v for v in self._save_many(todo) if v is not None]
         return result
 
     def unlink_pr(self, item_id: int, url: str) -> None:
@@ -484,8 +582,7 @@ class ItemService:
             raise ValidationError(f"Esse PR não está vinculado a {current.code}.")
 
     def set_status(self, item_id: int, status: ItemStatus) -> ItemView | None:
-        current = self._require(item_id)
-        return self.update(item_id, replace(current.data, status=status))
+        return self._change(item_id, lambda d: replace(d, status=status))
 
     def set_status_many(
         self,
@@ -500,36 +597,30 @@ class ItemService:
 
         ``progress(done, total)`` is called before the first change and after each one
         (``total`` = items that change): on Turso every change is several round trips."""
-        changed: list[ItemView] = []
         with self.batch() as batch:
-            todo = []
-            for item_id in dict.fromkeys(item_ids):
-                current = self._require(item_id)
+            views = self._require_many(item_ids)
+            for current in views:
                 if current.data.archived:
                     raise ValidationError(
                         f"{current.code} está arquivado: restaure-o para a lista antes de editar."
                     )
-                if current.data.status != status:
-                    todo.append(current)
+            todo = [
+                (v, replace(v.data, status=status).normalized())
+                for v in views if v.data.status != status
+            ]
             batch.summary = f"{len(todo)} itens → {status.label}"
             if progress:
                 progress(0, len(todo))
-            for current in todo:
-                # _save (not update) reuses the view just loaded: one query less per item.
-                new = self._save(current, replace(current.data, status=status).normalized())
-                if new is not None:
-                    changed.append(new)
-                if progress:
-                    progress(len(changed), len(todo))
+            changed = [v for v in self._save_many(todo) if v is not None]
+            if progress and todo:
+                progress(len(changed), len(todo))
         return changed
 
     def set_priority(self, item_id: int, priority: Priority) -> ItemView | None:
-        current = self._require(item_id)
-        return self.update(item_id, replace(current.data, priority=priority))
+        return self._change(item_id, lambda d: replace(d, priority=priority))
 
     def set_tags(self, item_id: int, tags) -> ItemView | None:
-        current = self._require(item_id)
-        return self.update(item_id, replace(current.data, tags=tags))
+        return self._change(item_id, lambda d: replace(d, tags=tags))
 
     def delete(self, item_id: int) -> int:
         """Delete an item (closes its current version). Returns the revision number."""

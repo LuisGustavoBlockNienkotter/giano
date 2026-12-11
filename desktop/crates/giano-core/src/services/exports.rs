@@ -501,13 +501,15 @@ impl<'g> Exporter<'g> {
                 if let Some(p) = progress.as_mut() {
                     p(0, todo.len());
                 }
-                for v in todo.iter().copied() {
-                    let data = crate::domain::ItemData { status: ItemStatus::InProgress, ..v.data.clone() };
-                    items_svc.update(v.item_id, &data)?;
-                    marked.push(v.code());
-                    if let Some(p) = progress.as_mut() {
-                        p(marked.len(), todo.len());
-                    }
+                // All of them in a fixed number of round trips (`save_many`).
+                let pairs = todo
+                    .iter()
+                    .map(|v| ((*v).clone(), crate::domain::ItemData { status: ItemStatus::InProgress, ..v.data.clone() }))
+                    .collect();
+                items_svc.save_many(pairs, None)?;
+                marked.extend(todo.iter().map(|v| v.code()));
+                if let Some(p) = progress.as_mut().filter(|_| !todo.is_empty()) {
+                    p(marked.len(), todo.len());
                 }
             }
             // Written inside the transaction: if the file fails, no status changes.

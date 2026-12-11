@@ -40,6 +40,9 @@ class Database:
             if location != ":memory:":
                 self.conn.execute("PRAGMA journal_mode = WAL")
         self._depth = 0
+        # Statements run through execute/query/query_one (each one is a round trip on
+        # Turso); BEGIN/COMMIT are not counted. For tests (GIANO-15.1).
+        self.statements = 0
         migrate(self)
 
     @contextmanager
@@ -71,12 +74,15 @@ class Database:
             pass
 
     def execute(self, sql: str, params=()) -> sqlite3.Cursor:
+        self.statements += 1
         return self.conn.execute(sql, params)
 
     def query(self, sql: str, params=()) -> list[sqlite3.Row]:
+        self.statements += 1
         return self.conn.execute(sql, params).fetchall()
 
     def query_one(self, sql: str, params=()) -> sqlite3.Row | None:
+        self.statements += 1
         return self.conn.execute(sql, params).fetchone()
 
     def close(self) -> None:
