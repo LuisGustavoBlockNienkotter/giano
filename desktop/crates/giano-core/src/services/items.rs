@@ -664,12 +664,7 @@ impl<'g> ItemService<'g> {
     /// automático"; with an open revision, into it). Off, or an archived (read-only) project:
     /// nothing. One query finds them (`repo::done_before`). Returns the archived items.
     pub fn auto_archive(&self, project: &Project) -> Result<Vec<ItemView>> {
-        let Some(days) = project.auto_archive_days.filter(|d| *d > 0) else { return Ok(Vec::new()) };
-        if !project.active {
-            return Ok(Vec::new());
-        }
-        let cutoff = crate::services::iso(self.g.now() - chrono::Duration::days(days));
-        let due = repo::done_before(self.db(), project.id, &cutoff)?;
+        let due = self.auto_archive_due(project)?;
         if due.is_empty() {
             return Ok(due);
         }
@@ -685,6 +680,17 @@ impl<'g> ItemService<'g> {
             self.set_batch_summary(&format!("Arquivamento automático: {} itens", archived.len()));
             Ok(archived)
         })
+    }
+
+    /// The items `auto_archive` would archive now (one query; nothing when it is off), so a
+    /// reader can tell whether the writer is needed at all.
+    pub fn auto_archive_due(&self, project: &Project) -> Result<Vec<ItemView>> {
+        let Some(days) = project.auto_archive_days.filter(|d| *d > 0) else { return Ok(Vec::new()) };
+        if !project.active {
+            return Ok(Vec::new());
+        }
+        let cutoff = crate::services::iso(self.g.now() - chrono::Duration::days(days));
+        repo::done_before(self.db(), project.id, &cutoff)
     }
 
     fn require(&self, item_id: i64) -> Result<ItemView> {

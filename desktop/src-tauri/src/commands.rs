@@ -62,23 +62,34 @@ impl From<giano_core::Error> for CmdError {
 
 type CmdResult<T> = Result<T, CmdError>;
 
-/// Run `f` with the open database on a blocking thread (SQLite and Turso calls block).
+/// Run `f` with the WRITER of the open database on a blocking thread (SQLite and Turso calls
+/// block): everything that may write. Writes run one at a time; reads (`read`) do not wait.
 async fn run<T, F>(app: &AppHandle, f: F) -> CmdResult<T>
 where
     T: Send + 'static,
     F: FnOnce(&Giano) -> CmdResult<T> + Send + 'static,
 {
-    let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let guard = state.giano.lock().unwrap_or_else(|e| e.into_inner());
-        match guard.as_ref() {
-            Some(g) => f(g),
-            None => Err(CmdError::new("closed", "Nenhum banco de dados aberto.")),
-        }
-    })
-    .await
-    .map_err(|e| CmdError::new("internal", e.to_string()))?
+    let db = open_db(app)?;
+    tauri::async_runtime::spawn_blocking(move || f(&db.writer()))
+        .await
+        .map_err(|e| CmdError::new("internal", e.to_string()))?
+}
+
+/// Like `run`, with a READER: only for commands that never write (a reader of a local file is
+/// `query_only`, so a write by mistake fails). It sees the last commit.
+async fn read<T, F>(app: &AppHandle, f: F) -> CmdResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&Giano) -> CmdResult<T> + Send + 'static,
+{
+    let db = open_db(app)?;
+    tauri::async_runtime::spawn_blocking(move || f(&db.reader()))
+        .await
+        .map_err(|e| CmdError::new("internal", e.to_string()))?
+}
+
+fn open_db(app: &AppHandle) -> CmdResult<Arc<crate::Db>> {
+    app.state::<AppState>().db().ok_or_else(|| CmdError::new("closed", "Nenhum banco de dados aberto."))
 }
 
 /// Like `run`, for the commands that change which database is open.
@@ -122,14 +133,15 @@ pub struct AppStatus {
     build: BuildInfo,
 }
 
+/// Never waits for a connection: what it shows of the database was kept when it was opened.
 fn status(state: &AppState) -> AppStatus {
-    let guard = state.giano.lock().unwrap_or_else(|e| e.into_inner());
+    let info = state.db().map(|db| db.info.clone());
     let turso = config::turso_target().ok().flatten();
     AppStatus {
-        open: guard.is_some(),
+        open: info.is_some(),
         error: state.error.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-        location: guard.as_ref().map(|g| g.db_location().to_string()),
-        remote: guard.as_ref().is_some_and(Giano::is_remote),
+        location: info.as_ref().map(|i| i.location.clone()),
+        remote: info.as_ref().is_some_and(|i| i.remote),
         turso_configured: turso.is_some(),
         turso_url: turso.map(|t| t.location),
         turso_source: config::turso_source(),
@@ -218,7 +230,7 @@ pub fn meta() -> Meta {
 
 #[tauri::command]
 pub async fn list_projects(app: AppHandle) -> CmdResult<Vec<Project>> {
-    run(&app, |g| Ok(g.projects().list(true)?)).await
+    read(&app, |g| Ok(g.projects().list(true)?)).await
 }
 
 #[tauri::command]
@@ -273,19 +285,27 @@ pub struct ProjectView {
 
 #[tauri::command]
 pub async fn load_project(app: AppHandle, project_id: i64, rev: Option<i64>) -> CmdResult<ProjectView> {
-    run(&app, move |g| {
-        let project = g
-            .projects()
-            .get(project_id)?
-            .ok_or_else(|| CmdError::new("validation", "Projeto não encontrado."))?;
-        let items = g.items();
-        // Automatic archiving (GIANO-4) runs when the current list is shown (open, F5, after
-        // a change): one query when the project has a deadline, none otherwise.
-        let auto_archived = if rev.is_none() {
-            items.auto_archive(&project)?.iter().map(|v| v.code()).collect()
+    let project = read(&app, move |g| {
+        g.projects().get(project_id)?.ok_or_else(|| CmdError::new("validation", "Projeto não encontrado."))
+    })
+    .await?;
+    // Automatic archiving (GIANO-4) runs when the current list is shown (open, F5): a reader
+    // finds the due items (one query when the project has a deadline, none otherwise) and the
+    // writer is only taken when there are some.
+    let auto_archived = if rev.is_none() {
+        let p = project.clone();
+        let due = read(&app, move |g| Ok(!g.items().auto_archive_due(&p)?.is_empty())).await?;
+        if due {
+            let p = project.clone();
+            run(&app, move |g| Ok(g.items().auto_archive(&p)?.iter().map(|v| v.code()).collect())).await?
         } else {
             Vec::new()
-        };
+        }
+    } else {
+        Vec::new()
+    };
+    read(&app, move |g| {
+        let items = g.items();
         let latest_rev = items.latest_revision(project_id)?;
         let rev = rev.filter(|r| (0..=latest_rev).contains(r)).unwrap_or(latest_rev);
         let prs = items.prs_by_item(project_id)?;
@@ -309,23 +329,23 @@ pub async fn load_project(app: AppHandle, project_id: i64, rev: Option<i64>) -> 
 
 #[tauri::command]
 pub async fn get_item(app: AppHandle, item_id: i64, rev: Option<i64>) -> CmdResult<Option<ItemView>> {
-    run(&app, move |g| Ok(g.items().get(item_id, rev)?)).await
+    read(&app, move |g| Ok(g.items().get(item_id, rev)?)).await
 }
 
 #[tauri::command]
 pub async fn item_timeline(app: AppHandle, item_id: i64) -> CmdResult<Vec<TimelineEntry>> {
-    run(&app, move |g| Ok(g.items().timeline(item_id)?)).await
+    read(&app, move |g| Ok(g.items().timeline(item_id)?)).await
 }
 
 #[tauri::command]
 pub async fn item_history(app: AppHandle, item_id: i64) -> CmdResult<Vec<ItemView>> {
-    run(&app, move |g| Ok(g.items().history(item_id)?)).await
+    read(&app, move |g| Ok(g.items().history(item_id)?)).await
 }
 
 /// The item as Markdown (to copy), with its original/addenda and source note.
 #[tauri::command]
 pub async fn item_markdown(app: AppHandle, item_id: i64, rev: Option<i64>) -> CmdResult<String> {
-    run(&app, move |g| {
+    read(&app, move |g| {
         let items = g.items();
         let v = items.get(item_id, rev)?.ok_or_else(|| CmdError::new("validation", "Item não encontrado."))?;
         let note = match v.source_note_id {
@@ -341,7 +361,7 @@ pub async fn item_markdown(app: AppHandle, item_id: i64, rev: Option<i64>) -> Cm
 
 #[tauri::command]
 pub async fn all_tags(app: AppHandle) -> CmdResult<Vec<String>> {
-    run(&app, |g| Ok(g.items().all_tags()?)).await
+    read(&app, |g| Ok(g.items().all_tags()?)).await
 }
 
 #[tauri::command]
@@ -490,7 +510,7 @@ pub async fn check_prs(app: AppHandle, project_id: i64) -> CmdResult<PrCheckOutc
         return Ok(PrCheckOutcome::default());
     }
     let result = async {
-        let urls = run(&app, move |g| Ok(g.items().prs_to_check(project_id)?)).await?;
+        let urls = read(&app, move |g| Ok(g.items().prs_to_check(project_id)?)).await?;
         if urls.is_empty() {
             return Ok(PrCheckOutcome::default());
         }
@@ -521,7 +541,7 @@ pub async fn set_status_many(app: AppHandle, item_ids: Vec<i64>, status: ItemSta
 
 #[tauri::command]
 pub async fn list_revisions(app: AppHandle, project_id: i64) -> CmdResult<Vec<Revision>> {
-    run(&app, move |g| Ok(g.items().revisions(project_id)?)).await
+    read(&app, move |g| Ok(g.items().revisions(project_id)?)).await
 }
 
 /// Open a revision: every change to the project goes into it until `close_revision`.
@@ -544,7 +564,7 @@ pub struct DiffView {
 
 #[tauri::command]
 pub async fn diff(app: AppHandle, project_id: i64, rev_from: i64, rev_to: i64) -> CmdResult<DiffView> {
-    run(&app, move |g| {
+    read(&app, move |g| {
         let diff = g.items().diff(project_id, rev_from, rev_to, true)?;
         let markdown = diff_markdown(&diff);
         Ok(DiffView { diff, markdown })
@@ -563,7 +583,7 @@ pub async fn list_notes(
     statuses: Vec<NoteStatus>,
     include_unassigned: bool,
 ) -> CmdResult<Vec<Note>> {
-    run(&app, move |g| {
+    read(&app, move |g| {
         Ok(g.notes().list(&NoteFilter { project_id, statuses, include_unassigned, ..Default::default() })?)
     })
     .await
@@ -571,7 +591,7 @@ pub async fn list_notes(
 
 #[tauri::command]
 pub async fn get_note(app: AppHandle, note_id: i64) -> CmdResult<Option<Note>> {
-    run(&app, move |g| Ok(g.notes().get(note_id)?)).await
+    read(&app, move |g| Ok(g.notes().get(note_id)?)).await
 }
 
 #[tauri::command]
@@ -603,7 +623,7 @@ pub async fn delete_note(app: AppHandle, note_id: i64) -> CmdResult<()> {
 
 #[tauri::command]
 pub async fn note_links(app: AppHandle, note_id: i64) -> CmdResult<Vec<String>> {
-    run(&app, move |g| Ok(g.notes().linked_items(note_id)?)).await
+    read(&app, move |g| Ok(g.notes().linked_items(note_id)?)).await
 }
 
 #[tauri::command]
@@ -617,7 +637,7 @@ pub async fn create_item_from_note(app: AppHandle, note_id: i64, project_id: i64
 
 #[tauri::command]
 pub async fn search(app: AppHandle, text: String, project_id: Option<i64>) -> CmdResult<Vec<SearchHit>> {
-    run(&app, move |g| Ok(g.search().search(&text, project_id, 50)?)).await
+    read(&app, move |g| Ok(g.search().search(&text, project_id, 50)?)).await
 }
 
 /// Same renderer as the HTML export (raw HTML in the text is escaped).
@@ -697,7 +717,7 @@ pub async fn export_claude(
     include_unassigned: bool,
     note_ids: Option<Vec<i64>>,
 ) -> CmdResult<ExportOutcome> {
-    run(&app, move |g| {
+    read(&app, move |g| {
         let opts = ClaudeOptions { since, all_notes, include_unassigned, note_ids, output: None };
         let r = g.exports().export_claude(&project_code, &opts)?;
         Ok(ExportOutcome {
@@ -730,7 +750,7 @@ pub struct SettingsView {
 
 #[tauri::command]
 pub async fn get_settings(app: AppHandle) -> CmdResult<SettingsView> {
-    run(&app, |g| {
+    read(&app, |g| {
         let s = g.settings();
         Ok(SettingsView {
             export_dir: s.export_dir()?.display().to_string(),
@@ -780,7 +800,7 @@ pub async fn turso_connect(app: AppHandle, url: String, token: String) -> CmdRes
         let local = config::default_db_path();
         let can_push_local = projects == 0 && local.exists();
         let state = app.state::<AppState>();
-        *state.giano.lock().unwrap_or_else(|e| e.into_inner()) = Some(g);
+        state.set_db(Some(g));
         *state.error.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(TursoConnected { status: status(&state), projects, can_push_local })
     })
@@ -851,7 +871,7 @@ pub async fn set_local_setting(key: String, value: Option<String>) -> CmdResult<
 
 #[tauri::command]
 pub async fn repo_info(app: AppHandle, project_id: i64) -> CmdResult<RepoInfo> {
-    run(&app, move |g| Ok(g.repo().info(project_id)?)).await
+    read(&app, move |g| Ok(g.repo().info(project_id)?)).await
 }
 
 #[tauri::command]
@@ -866,7 +886,7 @@ pub async fn unlink_repo(app: AppHandle, project_id: i64) -> CmdResult<()> {
 
 #[tauri::command]
 pub async fn list_repo_checks(app: AppHandle, project_id: i64) -> CmdResult<Vec<RepoCheck>> {
-    run(&app, move |g| Ok(g.repo().checks(project_id, 50)?)).await
+    read(&app, move |g| Ok(g.repo().checks(project_id, 50)?)).await
 }
 
 #[derive(Serialize)]
@@ -935,13 +955,13 @@ pub fn cancel_repo_check(app: AppHandle) {
 /// The paths (relative to the repository) that exist: the interface links only those.
 #[tauri::command]
 pub async fn repo_files_exist(app: AppHandle, project_id: i64, paths: Vec<String>) -> CmdResult<Vec<String>> {
-    run(&app, move |g| Ok(g.repo().existing_files(project_id, &paths)?)).await
+    read(&app, move |g| Ok(g.repo().existing_files(project_id, &paths)?)).await
 }
 
 /// Open a file of the repository in the editor (or with the default program).
 #[tauri::command]
 pub async fn open_repo_file(app: AppHandle, project_id: i64, path: String, line: Option<u32>) -> CmdResult<()> {
-    let file = run(&app, move |g| Ok(g.repo().resolve_file(project_id, &path)?)).await?;
+    let file = read(&app, move |g| Ok(g.repo().resolve_file(project_id, &path)?)).await?;
     let target = file.clone();
     let opened = blocking(move || Ok(repo_service::open_in_editor(&target, line)?)).await?;
     if !opened {
@@ -1000,13 +1020,13 @@ fn remember_seen(app: &AppHandle, chat_id: i64, mtime: Option<u64>) {
 
 #[tauri::command]
 pub async fn list_chats(app: AppHandle, project_id: i64) -> CmdResult<Vec<ProjectChat>> {
-    run(&app, move |g| Ok(g.chats().list(project_id)?)).await
+    read(&app, move |g| Ok(g.chats().list(project_id)?)).await
 }
 
 /// The conversation of a chat (its session file) and the state of its process.
 #[tauri::command]
 pub async fn chat_history(app: AppHandle, chat_id: i64) -> CmdResult<ChatHistory> {
-    let chat = run(&app, move |g| Ok(g.chats().get(chat_id)?)).await?;
+    let chat = read(&app, move |g| Ok(g.chats().get(chat_id)?)).await?;
     let session = live_session(&app, chat_id);
     let events = app.clone();
     blocking(move || {
@@ -1119,7 +1139,7 @@ pub async fn chat_send(
         return Err(CmdError::new("validation", "Escreva a mensagem."));
     }
     // The current content of the cited items goes along with the message.
-    let items = run(&app, move |g| Ok(g.chats().cited(project_id, &cited)?)).await?;
+    let items = read(&app, move |g| Ok(g.chats().cited(project_id, &cited)?)).await?;
     let text = claude_session::with_cited(&typed, &items);
     let title_source = match items.first() {
         // A chat started for an item ("Desenvolver em novo chat") is named after it.
@@ -1131,7 +1151,7 @@ pub async fn chat_send(
         _ => typed.clone(),
     };
     let Some(chat_id) = chat_id else {
-        let plan = run(&app, move |g| Ok(g.chats().new_chat_plan(project_id)?)).await?;
+        let plan = read(&app, move |g| Ok(g.chats().new_chat_plan(project_id)?)).await?;
         let exe = claude_exe()?;
         let session_id = claude_session::new_session_id();
         let cwd = plan.cwd.to_string_lossy().into_owned();
@@ -1171,7 +1191,7 @@ pub async fn chat_send(
     let session = match live_session(&app, chat_id) {
         Some(s) => s,
         None => {
-            let (chat, project) = run(&app, move |g| Ok(g.chats().resume_plan(chat_id)?)).await?;
+            let (chat, project) = read(&app, move |g| Ok(g.chats().resume_plan(chat_id)?)).await?;
             let seen = app.state::<AppState>().chat_seen.lock().unwrap_or_else(|e| e.into_inner()).get(&chat_id).copied();
             let now = transcript_mtime_of(&chat);
             if seen.is_some() && now != seen {
@@ -1278,10 +1298,10 @@ pub async fn chat_sessions(
     let folder = if all_folders {
         None
     } else {
-        Some(run(&app, move |g| Ok(g.chats().suggestions_folder(project_id)?)).await?)
+        Some(read(&app, move |g| Ok(g.chats().suggestions_folder(project_id)?)).await?)
     };
     let sessions = blocking(move || Ok(claude_session::list_sessions(folder.as_deref(), SESSION_LIMIT))).await?;
-    run(&app, move |g| Ok(g.chats().choices(sessions)?)).await
+    read(&app, move |g| Ok(g.chats().choices(sessions)?)).await
 }
 
 /// Link existing sessions of this computer to the project (all or nothing).
@@ -1360,7 +1380,7 @@ pub struct GianoUpdateInfo {
 
 /// The repository of the project when it is the Giano's code.
 async fn giano_repo(app: &AppHandle, project_id: i64) -> CmdResult<Option<PathBuf>> {
-    let path = run(app, move |g| {
+    let path = read(app, move |g| {
         let project = g.projects().get(project_id)?.ok_or_else(|| CmdError::new("validation", "Projeto não encontrado."))?;
         Ok(config::repo_path(&project.code)?)
     })
@@ -1450,7 +1470,7 @@ pub async fn restart_giano(
 ) -> CmdResult<()> {
     // The chat's project (the screen may show another one by now).
     let project_id = match chat_id {
-        Some(id) => run(&app, move |g| Ok(g.chats().get(id)?.project_id)).await?,
+        Some(id) => read(&app, move |g| Ok(g.chats().get(id)?.project_id)).await?,
         None => project_id,
     };
     let repo = require_giano_repo(&app, project_id).await?;

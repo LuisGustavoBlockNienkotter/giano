@@ -85,7 +85,12 @@ desktop/
                        process.rs (PATH lookup, no console window, cancel/timeout)
     tests/             port of the pytest service tests (`cargo test -p giano-core`)
   src-tauri/           Tauri app: commands.rs = thin async commands over giano-core
-                       (spawn_blocking, errors as {kind, message}, `progress` events)
+                       (spawn_blocking, errors as {kind, message}, `progress` events).
+                       lib.rs `Db` (GIANO-15.2): one writer `Giano` + 3 readers
+                       (`Giano::open_reader`: no migrations, `query_only` on a local file);
+                       `run` = writer (anything that may write), `read` = a free reader
+                       (commands that never write), so reads never wait for a write;
+                       `AppState.db` is an `RwLock<Option<Arc<Db>>>` swapped on reconnect
   src/                 Svelte 5 (runes) + Tailwind 4: lib/state.svelte.ts (global store),
                        lib/api.ts (typed invoke), views/ (one file per screen/dialog)
 ```
