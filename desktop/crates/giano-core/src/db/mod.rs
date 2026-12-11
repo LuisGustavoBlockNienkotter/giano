@@ -7,6 +7,13 @@
 //! (the TUI, the CLI and this app may run at the same time, on this or other computers).
 //!
 //! Parameters are positional (`?`, or `?N` to reuse one); both drivers accept them.
+//!
+//! On Turso every statement is an HTTP round trip, so writes use
+//! [`Database::execute_deferred`] for statements whose result is not read: inside a session
+//! they wait and go together with the next statement (and the `COMMIT`). The transaction's
+//! `BEGIN IMMEDIATE` is deferred too. [`Database::round_trips`] counts the round trips the
+//! same way on both drivers (a local file runs everything at once, but counts as Turso would),
+//! so the tests can pin how many each operation needs.
 
 pub mod chats;
 pub mod items;
@@ -223,6 +230,9 @@ pub struct Database {
     backend: Backend,
     location: String,
     depth: Cell<u32>,
+    /// Nesting of `session` (deferred statements wait only inside one).
+    sessions: Cell<u32>,
+    round_trips: Cell<u64>,
 }
 
 impl Database {
@@ -242,7 +252,13 @@ impl Database {
             conn.busy_timeout(Duration::from_millis(5000))?;
             Backend::Local(conn)
         };
-        let db = Database { backend, location: location.to_string(), depth: Cell::new(0) };
+        let db = Database {
+            backend,
+            location: location.to_string(),
+            depth: Cell::new(0),
+            sessions: Cell::new(0),
+            round_trips: Cell::new(0),
+        };
         db.execute("PRAGMA foreign_keys = ON", params![])?;
         if !db.is_remote() && location != ":memory:" {
             db.query("PRAGMA journal_mode = WAL", params![])?;
@@ -264,15 +280,38 @@ impl Database {
         matches!(self.backend, Backend::Remote(_))
     }
 
-    pub fn execute(&self, sql: &str, params: &[Value]) -> Result<Exec> {
+    /// Round trips to the database so far (HTTP requests on Turso; on a local file, the
+    /// statements that would be one on Turso). For tests and diagnostics.
+    pub fn round_trips(&self) -> u64 {
+        self.round_trips.get()
+    }
+
+    fn count(&self) {
+        self.round_trips.set(self.round_trips.get() + 1);
+    }
+
+    /// Run a statement whose result is not needed (no `last_insert_rowid`/`rows_affected`).
+    /// On Turso, inside a session (a transaction), it waits and goes with the next statement
+    /// or the `COMMIT`, in the same round trip; an error shows up there and the transaction
+    /// rolls back. On a local file it runs now.
+    pub fn execute_deferred(&self, sql: &str, params: &[Value]) -> Result<()> {
+        if self.sessions.get() == 0 {
+            self.execute(sql, params)?;
+            return Ok(());
+        }
         match &self.backend {
-            Backend::Local(conn) => {
-                let mut stmt = conn.prepare_cached(sql)?;
-                // query() instead of execute(): PRAGMAs may return a row.
-                let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
-                while rows.next()?.is_some() {}
-                Ok(Exec { rows_affected: conn.changes(), last_insert_rowid: conn.last_insert_rowid() })
+            Backend::Local(_) => {
+                self.run_local(sql, params)?;
             }
+            Backend::Remote(r) => r.defer(sql, params)?,
+        }
+        Ok(())
+    }
+
+    pub fn execute(&self, sql: &str, params: &[Value]) -> Result<Exec> {
+        self.count();
+        match &self.backend {
+            Backend::Local(_) => self.run_local(sql, params),
             Backend::Remote(r) => {
                 let res = r.execute(sql, params)?;
                 Ok(Exec {
@@ -283,7 +322,21 @@ impl Database {
         }
     }
 
+    fn run_local(&self, sql: &str, params: &[Value]) -> Result<Exec> {
+        match &self.backend {
+            Backend::Local(conn) => {
+                let mut stmt = conn.prepare_cached(sql)?;
+                // query() instead of execute(): PRAGMAs may return a row.
+                let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+                while rows.next()?.is_some() {}
+                Ok(Exec { rows_affected: conn.changes(), last_insert_rowid: conn.last_insert_rowid() })
+            }
+            Backend::Remote(_) => unreachable!("run_local on Turso"),
+        }
+    }
+
     pub fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {
+        self.count();
         match &self.backend {
             Backend::Local(conn) => {
                 let mut stmt = conn.prepare_cached(sql)?;
@@ -315,6 +368,7 @@ impl Database {
 
     /// Several statements separated by `;` (migrations).
     pub fn execute_script(&self, sql: &str) -> Result<()> {
+        self.count();
         match &self.backend {
             Backend::Local(conn) => Ok(conn.execute_batch(sql)?),
             Backend::Remote(r) => r.execute_script(sql),
@@ -324,6 +378,13 @@ impl Database {
     /// Keep one connection state for the whole block. A no-op on a local file; on Turso it
     /// keeps the same Hrana stream (a transaction and `PRAGMA`s only live in their stream).
     pub fn session<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.sessions.set(self.sessions.get() + 1);
+        let result = self.pinned(f);
+        self.sessions.set(self.sessions.get() - 1);
+        result
+    }
+
+    fn pinned<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
         match &self.backend {
             Backend::Local(_) => f(),
             Backend::Remote(r) => {
@@ -348,13 +409,14 @@ impl Database {
             return result;
         }
         self.session(|| {
-            self.execute("BEGIN IMMEDIATE", params![])?;
+            // Goes with the first statement of the block (or with the COMMIT).
+            self.execute_deferred("BEGIN IMMEDIATE", params![])?;
             self.depth.set(1);
             let result = f();
             self.depth.set(0);
             match result {
-                Ok(v) => match self.execute("COMMIT", params![]) {
-                    Ok(_) => Ok(v),
+                Ok(v) => match self.commit() {
+                    Ok(()) => Ok(v),
                     Err(e) => {
                         self.rollback();
                         Err(e)
@@ -372,8 +434,268 @@ impl Database {
         self.depth.get() > 0
     }
 
+    /// `COMMIT`, with the deferred statements still waiting (one round trip).
+    fn commit(&self) -> Result<()> {
+        self.count();
+        match &self.backend {
+            Backend::Local(_) => self.run_local("COMMIT", params![]).map(|_| ()),
+            Backend::Remote(r) => r.commit(),
+        }
+    }
+
     fn rollback(&self) {
         // Never hide the original error (e.g. the network dropped and ROLLBACK fails too).
-        let _ = self.execute("ROLLBACK", params![]);
+        let _ = match &self.backend {
+            Backend::Local(_) => self.run_local("ROLLBACK", params![]).map(|_| ()),
+            Backend::Remote(r) => r.rollback(),
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The deferred statements against a fake Hrana server (no network): what goes in each
+    //! request, and that an error in the middle of the queue never commits.
+
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{json, Value as Json};
+
+    use super::*;
+
+    /// A server answering every pipeline; a statement containing `FAIL` fails, and the batch
+    /// steps after it are skipped (as Hrana does with `condition: ok`). Returns the URL and
+    /// the request bodies received.
+    fn fake_server() -> (String, Arc<Mutex<Vec<Json>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let body: Json = serde_json::from_slice(&body).unwrap();
+                let out = answer(&body);
+                log.lock().unwrap().push(body);
+                let text = out.to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    text.len()
+                );
+            }
+        });
+        (url, seen)
+    }
+
+    fn stmt_result(sql: &str) -> Result<Json, Json> {
+        if sql.contains("FAIL") {
+            Err(json!({"message": "UNIQUE constraint failed: x", "code": "SQLITE_CONSTRAINT"}))
+        } else {
+            Ok(json!({"cols": [], "rows": [], "affected_row_count": 1, "last_insert_rowid": null}))
+        }
+    }
+
+    fn answer(body: &Json) -> Json {
+        let results: Vec<Json> = body["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| match r["type"].as_str().unwrap() {
+                "execute" => match stmt_result(r["stmt"]["sql"].as_str().unwrap()) {
+                    Ok(res) => json!({"type": "ok", "response": {"type": "execute", "result": res}}),
+                    Err(e) => json!({"type": "error", "error": e}),
+                },
+                "batch" => {
+                    let (mut results, mut errors, mut failed) = (Vec::new(), Vec::new(), false);
+                    for step in r["batch"]["steps"].as_array().unwrap() {
+                        if failed {
+                            results.push(Json::Null);
+                            errors.push(Json::Null);
+                            continue;
+                        }
+                        match stmt_result(step["stmt"]["sql"].as_str().unwrap()) {
+                            Ok(res) => {
+                                results.push(res);
+                                errors.push(Json::Null);
+                            }
+                            Err(e) => {
+                                failed = true;
+                                results.push(Json::Null);
+                                errors.push(e);
+                            }
+                        }
+                    }
+                    json!({"type": "ok", "response": {"type": "batch",
+                        "result": {"step_results": results, "step_errors": errors}}})
+                }
+                other => json!({"type": "ok", "response": {"type": other}}),
+            })
+            .collect();
+        json!({"baton": "b1", "base_url": null, "results": results})
+    }
+
+    fn remote(url: &str) -> Database {
+        Database {
+            backend: Backend::Remote(RemoteConnection::new(url, "token").unwrap()),
+            location: url.to_string(),
+            depth: Cell::new(0),
+            sessions: Cell::new(0),
+            round_trips: Cell::new(0),
+        }
+    }
+
+    /// The SQL of each step of a request (`execute` = one step), `close` as "close".
+    fn sqls(request: &Json) -> Vec<String> {
+        let mut out = Vec::new();
+        for r in request["requests"].as_array().unwrap() {
+            match r["type"].as_str().unwrap() {
+                "execute" => out.push(r["stmt"]["sql"].as_str().unwrap().to_string()),
+                "batch" => {
+                    for (i, step) in r["batch"]["steps"].as_array().unwrap().iter().enumerate() {
+                        // Every step after the first runs only if the previous one succeeded.
+                        if i > 0 {
+                            assert_eq!(step["condition"], json!({"type": "ok", "step": i - 1}));
+                        }
+                        out.push(step["stmt"]["sql"].as_str().unwrap().to_string());
+                    }
+                }
+                other => out.push(other.to_string()),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn deferred_statements_go_with_the_next_one_and_the_commit() {
+        let (url, seen) = fake_server();
+        let db = remote(&url);
+        db.transaction(|| {
+            db.execute_deferred("INSERT a", params![])?;
+            db.query("SELECT x", params![])?;
+            db.execute_deferred("INSERT b", params![1])?;
+            db.execute_deferred("INSERT c", params![])?;
+            Ok(())
+        })
+        .unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(db.round_trips(), 2);
+        assert_eq!(
+            sqls(&seen[0]),
+            ["PRAGMA foreign_keys = ON", "BEGIN IMMEDIATE", "INSERT a", "SELECT x"]
+        );
+        assert_eq!(seen[1]["baton"], "b1");
+        assert_eq!(sqls(&seen[1]), ["INSERT b", "INSERT c", "COMMIT", "close"]);
+    }
+
+    #[test]
+    fn an_error_in_the_queue_never_commits() {
+        let (url, seen) = fake_server();
+        let db = remote(&url);
+        let result = db.transaction(|| {
+            db.execute_deferred("INSERT FAIL", params![])?;
+            db.execute_deferred("INSERT after", params![])?;
+            Ok(())
+        });
+        assert!(matches!(result, Err(crate::Error::Integrity(_))), "{result:?}");
+        let seen = seen.lock().unwrap();
+        // One request: the COMMIT step is skipped (its condition fails) and the stream is
+        // closed in the same request, which rolls the transaction back on the server.
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            sqls(&seen[0]),
+            ["PRAGMA foreign_keys = ON", "BEGIN IMMEDIATE", "INSERT FAIL", "INSERT after", "COMMIT", "close"]
+        );
+    }
+
+    #[test]
+    fn an_error_in_the_middle_rolls_back() {
+        let (url, seen) = fake_server();
+        let db = remote(&url);
+        let result = db.transaction(|| {
+            db.execute_deferred("INSERT a", params![])?;
+            db.query("SELECT FAIL", params![])?;
+            db.execute_deferred("INSERT never", params![])?;
+            Ok(())
+        });
+        assert!(result.is_err());
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 2);
+            assert_eq!(sqls(&seen[0]), ["PRAGMA foreign_keys = ON", "BEGIN IMMEDIATE", "INSERT a", "SELECT FAIL"]);
+            assert_eq!(sqls(&seen[1]), ["ROLLBACK", "close"]);
+        }
+        // Nothing queued is left for the next transaction.
+        db.transaction(|| db.execute_deferred("INSERT next", params![])).unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            sqls(&seen[2]),
+            ["PRAGMA foreign_keys = ON", "BEGIN IMMEDIATE", "INSERT next", "COMMIT", "close"]
+        );
+    }
+
+    /// Against a real Turso, read-only (`GIANO_TEST_TURSO_URL` / `GIANO_TEST_TURSO_TOKEN`):
+    /// `cargo test -p giano-core --lib real_turso -- --ignored`.
+    #[test]
+    #[ignore]
+    fn real_turso_batches() {
+        let url = std::env::var("GIANO_TEST_TURSO_URL").expect("GIANO_TEST_TURSO_URL");
+        let token = std::env::var("GIANO_TEST_TURSO_TOKEN").expect("GIANO_TEST_TURSO_TOKEN");
+        let db = Database {
+            backend: Backend::Remote(RemoteConnection::new(&url, &token).unwrap()),
+            location: url.clone(),
+            depth: Cell::new(0),
+            sessions: Cell::new(0),
+            round_trips: Cell::new(0),
+        };
+        let start = std::time::Instant::now();
+        let x: i64 = db
+            .transaction(|| {
+                db.execute_deferred("SELECT 1", params![])?;
+                let r = db.query_one("SELECT ? + 1 AS x", params![41])?.unwrap();
+                db.execute_deferred("SELECT 2", params![])?;
+                Ok(r.get("x"))
+            })
+            .unwrap();
+        assert_eq!(x, 42);
+        assert_eq!(db.round_trips(), 2);
+        eprintln!("transaction: 2 round trips in {:?}", start.elapsed());
+        let err = db
+            .transaction(|| {
+                db.execute_deferred("SELECT * FROM no_such_table_giano", params![])?;
+                db.query("SELECT 3", params![])
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("no_such_table_giano"), "{err}");
+        // The connection is fine afterwards.
+        let r = db.query_one("SELECT 7 AS y", params![]).unwrap().unwrap();
+        assert_eq!(r.get::<i64>("y"), 7);
+    }
+
+    #[test]
+    fn deferred_outside_a_transaction_runs_now() {
+        let (url, seen) = fake_server();
+        let db = remote(&url);
+        db.execute_deferred("INSERT a", params![]).unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(sqls(&seen[0]), ["PRAGMA foreign_keys = ON", "INSERT a", "close"]);
     }
 }

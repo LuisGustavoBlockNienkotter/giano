@@ -136,7 +136,7 @@ def test_change_is_atomic(g, project, monkeypatch):
 
     def boom(*args, **kwargs):
         raise RuntimeError("falha simulada")
-
+    monkeypatch.setattr(repo, "insert_versions", boom)  # after the current version was closed
     monkeypatch.setattr(repo, "insert_version", boom)
     with pytest.raises(RuntimeError):
         g.items.update(a.item_id, replace(a.data, title="B"))
@@ -198,7 +198,7 @@ def test_set_status_many_one_revision_for_the_block(g, project):
     )
     assert [v.code for v in changed] == ["MERC-1", "MERC-3"]  # B already was; A once
     assert [v.rev_start for v in changed] == [4, 4]
-    assert seen == [(0, 2), (1, 2), (2, 2)]
+    assert seen == [(0, 2), (2, 2)]  # one write for all (GIANO-15.1)
     rev = g.items.revisions(project.id)[0]
     assert (rev.number, rev.summary) == (4, "2 itens → Em desenvolvimento")
     assert [c.summary for c in rev.changes] == [

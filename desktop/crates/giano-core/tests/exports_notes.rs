@@ -210,7 +210,7 @@ fn html_mark_in_progress() {
     let opts = HtmlOptions { keys: keys(&[1, 2, 4, 5]), mark_in_progress: true, ..Default::default() };
     let r = g.exports().export_html("MERC", &opts, Some(&mut progress)).unwrap();
     assert_eq!(r.marked, ["MERC-1", "MERC-2"]);
-    assert_eq!(calls, [(0, 2), (1, 2), (2, 2)]);
+    assert_eq!(calls, [(0, 2), (2, 2)]); // one write for all (GIANO-15.1)
     assert!(r.summary.contains("2 itens marcados como Em desenvolvimento (MERC-1, MERC-2)"));
     assert!(r.path.file_name().unwrap().to_string_lossy().starts_with("giano_MERC_rev10_"));
     use ItemStatus::*;

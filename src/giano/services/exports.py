@@ -367,12 +367,13 @@ class Exporter:
                 todo = [v for v in exported if v.data.status in MARKABLE]
                 if progress:
                     progress(0, len(todo))
-                for v in todo:
-                    # update() (not set_status) reuses the view just loaded: one query less.
-                    self.items.update(v.item_id, replace(v.data, status=ItemStatus.IN_PROGRESS))
-                    marked.append(v.code)
-                    if progress:
-                        progress(len(marked), len(todo))
+                # All of them in a fixed number of statements (``_save_many``).
+                self.items._save_many(
+                    [(v, replace(v.data, status=ItemStatus.IN_PROGRESS)) for v in todo]
+                )
+                marked += [v.code for v in todo]
+                if progress and todo:
+                    progress(len(marked), len(todo))
             # Written inside the transaction: if the file fails, no status changes.
             folder.mkdir(parents=True, exist_ok=True)
             path.write_text(html, encoding="utf-8")

@@ -233,7 +233,7 @@ fn set_status_many_one_revision_for_the_block() {
         .unwrap();
     assert_eq!(codes(&changed), ["MERC-1", "MERC-3"]); // B already was; A once
     assert_eq!(changed.iter().map(|v| v.rev_start).collect::<Vec<_>>(), [4, 4]);
-    assert_eq!(seen, [(0, 2), (1, 2), (2, 2)]);
+    assert_eq!(seen, [(0, 2), (2, 2)]);
     let rev = g.items().revisions(p.id).unwrap().remove(0);
     assert_eq!((rev.number, rev.summary.as_str()), (4, "2 itens → Em desenvolvimento"));
     let lines: Vec<&str> = rev.changes.iter().map(|c| c.summary.as_str()).collect();

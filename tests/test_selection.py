@@ -304,7 +304,7 @@ def test_tui_html_export_mark_in_progress(g, project, five, tmp_path, monkeypatc
             assert app.screen.latest_rev == 8  # list reloaded after the status changes (one revision)
 
     asyncio.run(scenario())
-    assert seen == [(0, 4), (1, 4), (2, 4), (3, 4), (4, 4)]
+    assert seen == [(0, 4), (4, 4)]  # one write for all (GIANO-15.1)
     assert len(list((tmp_path / "exports").glob("giano_MERC_rev7_*.html"))) == 1
     s = _statuses(g, project)
     assert s[3] == ItemStatus.OPEN
@@ -367,7 +367,7 @@ def test_html_mark_in_progress_reports_progress(g, project, five):
     g.items.set_status(five[0].item_id, ItemStatus.DONE)
     calls = []
     g.exports.export_html("MERC", mark_in_progress=True, progress=lambda d, t: calls.append((d, t)))
-    assert calls == [(0, 4), (1, 4), (2, 4), (3, 4), (4, 4)]
+    assert calls == [(0, 4), (4, 4)]  # one write for all (GIANO-15.1)
     calls.clear()
     g.exports.export_html("MERC", mark_in_progress=True, progress=lambda d, t: calls.append((d, t)))
     assert calls == [(0, 0)]  # nothing left to mark

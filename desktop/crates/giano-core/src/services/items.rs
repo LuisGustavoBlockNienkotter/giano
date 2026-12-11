@@ -31,7 +31,7 @@
 //! own content, status, revisions and archive state. The original cannot be deleted while it
 //! has addenda.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::MutexGuard;
 
 use serde::Serialize;
@@ -77,8 +77,9 @@ pub struct ItemService<'g> {
 pub(crate) struct Target {
     project_id: i64,
     number: i64,
-    /// `None`: the row is written together with the first change.
-    id: Option<i64>,
+    /// `false`: the row is written together with the first change. Rows are referred to by
+    /// `(project_id, number)`, so a new one never needs its id read back.
+    exists: bool,
     /// An open revision or a batch: several changes, net per item.
     collecting: bool,
     is_open: bool,
@@ -220,15 +221,9 @@ impl<'g> ItemService<'g> {
             let result = f();
             let state = self.batch_state().take().unwrap_or_default();
             let value = result?;
-            for t in state.targets.iter().filter(|t| !t.is_open) {
-                let Some(id) = t.id else { continue };
-                let lines = repo::change_lines(self.db(), id)?;
-                if lines.is_empty() {
-                    repo::delete_revision(self.db(), id)?;
-                } else {
-                    let text = if lines.len() > 1 { state.summary.as_str() } else { "" };
-                    repo::update_revision(self.db(), id, &revision_summary(text, &lines), false, None)?;
-                }
+            // Summaries (or removal, if empty) written without reading the lines back.
+            for t in state.targets.iter().filter(|t| !t.is_open && t.exists) {
+                repo::finish_batch_revision(self.db(), t.project_id, t.number, &state.summary)?;
             }
             Ok(value)
         })
@@ -245,8 +240,9 @@ impl<'g> ItemService<'g> {
         self.g.batch.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The revision a change of `project_id` goes into (one query).
-    fn target(&self, project_id: i64) -> Result<Target> {
+    /// The revision a change of `project_id` goes into (one query, unless the batch already
+    /// knows it or `last` brings the project's latest revision, read with the item).
+    fn target(&self, project_id: i64, last: Option<Option<repo::LastRevision>>) -> Result<Target> {
         let known = self
             .batch_state()
             .as_ref()
@@ -254,16 +250,19 @@ impl<'g> ItemService<'g> {
         if let Some(t) = known {
             return Ok(t);
         }
-        let last = repo::last_revision(self.db(), project_id)?;
+        let last = match last {
+            Some(last) => last,
+            None => repo::last_revision(self.db(), project_id)?,
+        };
         let mut batch = self.batch_state();
         let target = match last {
             Some(l) if l.is_open => {
-                Target { project_id, number: l.number, id: Some(l.id), collecting: true, is_open: true }
+                Target { project_id, number: l.number, exists: true, collecting: true, is_open: true }
             }
             _ => Target {
                 project_id,
                 number: last.map_or(0, |l| l.number) + 1,
-                id: None,
+                exists: false,
                 collecting: batch.is_some(),
                 is_open: false,
             },
@@ -274,33 +273,30 @@ impl<'g> ItemService<'g> {
         Ok(target)
     }
 
-    /// Record the net change of an item in `target` (`None`: no net change).
-    fn record(&self, mut target: Target, item_id: i64, line: Option<&str>) -> Result<()> {
-        let id = match target.id {
-            Some(id) => id,
-            None => {
-                let Some(line) = line else { return Ok(()) };
-                let summary = if target.collecting { "" } else { line };
-                let id = repo::insert_revision(
-                    self.db(),
-                    target.project_id,
-                    target.number,
-                    &self.g.now_iso(),
-                    summary,
-                    false,
-                )?;
-                target.id = Some(id);
-                if let Some(b) = self.batch_state().as_mut() {
-                    if let Some(t) = b.targets.iter_mut().find(|t| t.project_id == target.project_id) {
-                        *t = target;
-                    }
+    /// Record the net change of an item in `target` (`None`: no net change). Deferred: no
+    /// round trip (the revision row, when new, goes first in the same queue).
+    fn record(&self, target: &mut Target, item_id: i64, line: Option<&str>) -> Result<()> {
+        if !target.exists {
+            let Some(line) = line else { return Ok(()) };
+            let summary = if target.collecting { "" } else { line };
+            repo::insert_revision_deferred(
+                self.db(),
+                target.project_id,
+                target.number,
+                &self.g.now_iso(),
+                summary,
+                false,
+            )?;
+            target.exists = true;
+            if let Some(b) = self.batch_state().as_mut() {
+                if let Some(t) = b.targets.iter_mut().find(|t| t.project_id == target.project_id) {
+                    *t = *target;
                 }
-                id
             }
-        };
+        }
         match line {
-            None => repo::delete_change(self.db(), id, item_id),
-            Some(line) => repo::set_change(self.db(), id, item_id, line),
+            None => repo::delete_change(self.db(), target.project_id, target.number, item_id),
+            Some(line) => repo::set_change(self.db(), target.project_id, target.number, item_id, line),
         }
     }
 
@@ -391,14 +387,26 @@ impl<'g> ItemService<'g> {
             if !project.active {
                 return Err(Error::validation("Projeto arquivado: não é possível criar itens."));
             }
-            let target = self.target(project_id)?;
-            let number = repo::next_item_number(self.db(), project_id)?;
-            let item_id =
-                repo::insert_item(self.db(), project_id, number, source_note_id, &self.g.now_iso(), 0)?;
-            repo::insert_version(self.db(), item_id, target.number, &data)?;
+            let mut target = self.target(project_id, None)?;
+            let now = self.g.now_iso();
+            let (item_id, number, _) = repo::insert_next_item(self.db(), project_id, None, source_note_id, &now)?;
+            let version_id = repo::insert_version(self.db(), item_id, target.number, &data)?;
             let line = format!("{}-{number} criado: {}", project.code, data.title);
-            self.record(target, item_id, Some(&line))?;
-            repo::get_current(self.db(), item_id)?.ok_or_else(not_found)
+            self.record(&mut target, item_id, Some(&line))?;
+            Ok(ItemView {
+                item_id,
+                project_id,
+                project_code: project.code.clone(),
+                number,
+                version_id,
+                rev_start: target.number,
+                rev_end: None,
+                source_note_id,
+                addendum: 0,
+                created_at: now,
+                control_date: None,
+                data,
+            })
         })
     }
 
@@ -407,82 +415,166 @@ impl<'g> ItemService<'g> {
     pub fn create_addendum(&self, item_id: i64, data: &ItemData, source_note_id: Option<i64>) -> Result<ItemView> {
         let data = data.normalized()?;
         self.db().transaction(|| {
-            let base = repo::get_current(self.db(), item_id)?.ok_or_else(not_found)?;
-            let project = self.project(base.project_id)?;
-            if !project.active {
+            let base = repo::get_current_for_change(self.db(), item_id)?.ok_or_else(not_found)?;
+            if !base.project_active {
                 return Err(Error::validation("Projeto arquivado: não é possível criar adendos."));
             }
-            let original = if base.is_addendum() {
-                repo::get_current_by_number(self.db(), base.project_id, base.number, 0)?
-            } else {
-                Some(base.clone())
-            };
-            original.ok_or_else(|| {
-                Error::validation(format!(
+            let base_view = &base.view;
+            if base_view.is_addendum()
+                && repo::get_current_by_number(self.db(), base_view.project_id, base_view.number, 0)?.is_none()
+            {
+                return Err(Error::validation(format!(
                     "O item original {} foi excluído.",
-                    base.parent_code().unwrap_or_default()
-                ))
-            })?;
-            let target = self.target(base.project_id)?;
-            let addendum = repo::next_addendum_number(self.db(), base.project_id, base.number)?;
-            let new_id = repo::insert_item(
-                self.db(),
-                base.project_id,
-                base.number,
+                    base_view.parent_code().unwrap_or_default()
+                )));
+            }
+            let mut target = self.target(base_view.project_id, Some(base.last))?;
+            let now = self.g.now_iso();
+            let (new_id, number, addendum) =
+                repo::insert_next_item(self.db(), base_view.project_id, Some(base_view.number), source_note_id, &now)?;
+            let version_id = repo::insert_version(self.db(), new_id, target.number, &data)?;
+            let new = ItemView {
+                item_id: new_id,
+                project_id: base_view.project_id,
+                project_code: base_view.project_code.clone(),
+                number,
+                version_id,
+                rev_start: target.number,
+                rev_end: None,
                 source_note_id,
-                &self.g.now_iso(),
                 addendum,
-            )?;
-            repo::insert_version(self.db(), new_id, target.number, &data)?;
-            let new = repo::get_current(self.db(), new_id)?.ok_or_else(not_found)?;
-            self.record(target, new_id, Some(&created_line(&new, &data.title)))?;
+                created_at: now,
+                control_date: None,
+                data: data.clone(),
+            };
+            self.record(&mut target, new_id, Some(&created_line(&new, &data.title)))?;
             Ok(new)
         })
     }
 
     /// Save new content. Returns the new view, or `None` if nothing changed.
     pub fn update(&self, item_id: i64, data: &ItemData) -> Result<Option<ItemView>> {
-        let mut data = data.normalized()?;
+        let data = data.normalized()?;
+        self.change(item_id, |_| Ok(data))
+    }
+
+    /// Change an item from its current content (`edit(current) -> new content`): one query
+    /// reads the item and its project's latest revision, and the view returned is built in
+    /// memory (nothing is read back). Refuses archived items; never archives or restores.
+    fn change(&self, item_id: i64, edit: impl FnOnce(&ItemData) -> Result<ItemData>) -> Result<Option<ItemView>> {
         self.db().transaction(|| {
-            let current = repo::get_current(self.db(), item_id)?.ok_or_else(not_found)?;
-            if current.data.archived {
-                return Err(archived_read_only(&current));
+            let current = repo::get_current_for_change(self.db(), item_id)?.ok_or_else(not_found)?;
+            if current.view.data.archived {
+                return Err(archived_read_only(&current.view));
             }
+            let mut data = edit(&current.view.data)?.normalized()?;
             // Archiving has its own operation; an edit never archives or restores.
             data.archived = false;
-            self.save(&current, &data)
+            let last = current.last;
+            Ok(self.save_many(vec![(current.view, data)], Some(last))?.pop().flatten())
         })
     }
 
-    fn save(&self, current: &ItemView, data: &ItemData) -> Result<Option<ItemView>> {
-        let changes = compare_items(&current.data, data);
-        if changes.is_empty() {
-            return Ok(None);
+    /// Save new content for several items (at most once each; a caller-held transaction or
+    /// batch). Returns, for each, the new view, or `None` if nothing changed.
+    ///
+    /// A fixed number of round trips whatever the number of items: closing the current
+    /// versions, the tags, the search rows and the revision lines are deferred, the new
+    /// versions go in one multi-row INSERT, and the views are built in memory. Items already
+    /// changed in the target revision (an open revision or a batch that collects) need the
+    /// version before it: one more query for all of them.
+    ///
+    /// `last`: the latest revision of the (single) project, when the caller read it already.
+    pub(crate) fn save_many(
+        &self,
+        todo: Vec<(ItemView, ItemData)>,
+        last: Option<Option<repo::LastRevision>>,
+    ) -> Result<Vec<Option<ItemView>>> {
+        let mut out: Vec<Option<ItemView>> = vec![None; todo.len()];
+        let mut targets: HashMap<i64, Target> = HashMap::new();
+        // (index, line); line None = the line is computed against the version before.
+        let mut inserts: Vec<(usize, Option<String>)> = Vec::new();
+        let mut rewrites: Vec<usize> = Vec::new();
+        for (i, (current, data)) in todo.iter().enumerate() {
+            let changes = compare_items(&current.data, data);
+            if changes.is_empty() {
+                continue;
+            }
+            let target = match targets.get(&current.project_id) {
+                Some(t) => *t,
+                None => {
+                    let t = self.target(current.project_id, last)?;
+                    targets.insert(current.project_id, t);
+                    t
+                }
+            };
+            if current.rev_start == target.number {
+                rewrites.push(i);
+            } else {
+                inserts.push((i, Some(change_line(current, &changes))));
+            }
         }
-        let target = self.target(current.project_id)?;
-        let line = if current.rev_start == target.number {
-            // Already changed in this revision (open revision or batch): keep only the net
-            // change, rewriting the version this revision created.
-            let before = repo::get_at_revision(self.db(), current.item_id, target.number - 1)?;
+        // Already changed in this revision: keep only the net change, rewriting the version
+        // this revision created (or dropping it, back to what it was).
+        let mut befores: HashMap<i64, ItemView> = HashMap::new();
+        let mut by_rev: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+        for &i in &rewrites {
+            let current = &todo[i].0;
+            by_rev.entry(current.rev_start - 1).or_default().push(current.item_id);
+        }
+        for (rev, ids) in by_rev {
+            for v in repo::get_many_at_revision(self.db(), &ids, rev)? {
+                befores.insert(v.item_id, v);
+            }
+        }
+        let mut lines: HashMap<usize, Option<String>> = HashMap::new();
+        for &i in &rewrites {
+            let (current, data) = &todo[i];
+            let target = targets.get_mut(&current.project_id).expect("target of a change");
             repo::delete_version(self.db(), current.version_id)?;
-            if let Some(before) = before.as_ref().filter(|b| compare_items(&b.data, data).is_empty()) {
-                // Back to what it was: the item leaves the revision.
-                repo::reopen_version(self.db(), before.version_id)?;
-                self.record(target, current.item_id, None)?;
-                return repo::get_current(self.db(), current.item_id);
+            match befores.get(&current.item_id) {
+                Some(before) if compare_items(&before.data, data).is_empty() => {
+                    // Back to what it was: the item leaves the revision.
+                    repo::reopen_version(self.db(), before.version_id)?;
+                    self.record(target, current.item_id, None)?;
+                    out[i] = Some(ItemView { rev_end: None, control_date: current.control_date.clone(), ..before.clone() });
+                }
+                Some(before) => {
+                    lines.insert(i, Some(change_line(current, &compare_items(&before.data, data))));
+                    inserts.push((i, None));
+                }
+                // Created in this revision.
+                None => {
+                    lines.insert(i, Some(created_line(current, &data.title)));
+                    inserts.push((i, None));
+                }
             }
-            repo::insert_version(self.db(), current.item_id, target.number, data)?;
-            match &before {
-                None => created_line(current, &data.title), // created in this revision
-                Some(before) => change_line(current, &compare_items(&before.data, data)),
+        }
+        for (i, _) in &inserts {
+            let current = &todo[*i].0;
+            if current.rev_start != targets[&current.project_id].number {
+                repo::close_version(self.db(), current.version_id, targets[&current.project_id].number)?;
             }
-        } else {
-            repo::close_version(self.db(), current.version_id, target.number)?;
-            repo::insert_version(self.db(), current.item_id, target.number, data)?;
-            change_line(current, &changes)
-        };
-        self.record(target, current.item_id, Some(&line))?;
-        repo::get_current(self.db(), current.item_id)
+        }
+        let rows: Vec<(i64, i64, &ItemData)> = inserts
+            .iter()
+            .map(|(i, _)| (todo[*i].0.item_id, targets[&todo[*i].0.project_id].number, &todo[*i].1))
+            .collect();
+        let version_ids = repo::insert_versions(self.db(), &rows)?;
+        for ((i, line), version_id) in inserts.into_iter().zip(version_ids) {
+            let (current, data) = &todo[i];
+            let line = line.or_else(|| lines.remove(&i).flatten()).expect("line of a change");
+            let target = targets.get_mut(&current.project_id).expect("target of a change");
+            self.record(target, current.item_id, Some(&line))?;
+            out[i] = Some(ItemView {
+                version_id,
+                rev_start: target.number,
+                rev_end: None,
+                data: data.clone(),
+                ..current.clone()
+            });
+        }
+        Ok(out)
     }
 
     /// Move an item to the archive, keeping all its content (new revision).
@@ -497,17 +589,39 @@ impl<'g> ItemService<'g> {
 
     fn set_archived(&self, item_id: i64, archived: bool) -> Result<ItemView> {
         self.db().transaction(|| {
-            let current = repo::get_current(self.db(), item_id)?.ok_or_else(not_found)?;
-            if current.data.archived == archived {
+            let current = repo::get_current_for_change(self.db(), item_id)?.ok_or_else(not_found)?;
+            if current.view.data.archived == archived {
                 let state = if archived { "já está arquivado" } else { "não está arquivado" };
-                return Err(Error::validation(format!("{} {state}.", current.code())));
+                return Err(Error::validation(format!("{} {state}.", current.view.code())));
             }
-            if !self.project(current.project_id)?.active {
+            if !current.project_active {
                 return Err(Error::validation("Projeto arquivado: somente leitura."));
             }
-            let data = ItemData { archived, ..current.data.clone() };
-            self.save(&current, &data)?.ok_or_else(not_found)
+            let data = ItemData { archived, ..current.view.data.clone() };
+            let last = current.last;
+            self.save_many(vec![(current.view, data)], Some(last))?.pop().flatten().ok_or_else(not_found)
         })
+    }
+
+    /// The current views of these items (each once, in the order given), in ONE query; a
+    /// missing or deleted item is refused.
+    fn require_many(&self, item_ids: &[i64]) -> Result<Vec<ItemView>> {
+        let mut seen = HashSet::new();
+        let ids: Vec<i64> = item_ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+        let mut found: HashMap<i64, ItemView> =
+            repo::get_current_many(self.db(), &ids)?.into_iter().map(|v| (v.item_id, v)).collect();
+        ids.iter().map(|id| found.remove(id).ok_or_else(not_found)).collect()
+    }
+
+    /// Refuse a change when one of these projects is archived (read-only).
+    fn require_active(&self, project_ids: impl IntoIterator<Item = i64>) -> Result<()> {
+        let ids: BTreeSet<i64> = project_ids.into_iter().collect();
+        for project_id in ids {
+            if !self.project(project_id)?.active {
+                return Err(Error::validation("Projeto arquivado: somente leitura."));
+            }
+        }
+        Ok(())
     }
 
     /// Archive (`archived = true`) or restore several items in ONE revision (per project; with
@@ -521,38 +635,25 @@ impl<'g> ItemService<'g> {
         mut progress: Progress<'_>,
     ) -> Result<Vec<ItemView>> {
         self.batch("", || {
-            let mut seen = HashSet::new();
-            let mut todo = Vec::new();
-            let mut projects = HashSet::new();
-            for &item_id in item_ids {
-                if !seen.insert(item_id) {
-                    continue;
-                }
-                let current = self.require(item_id)?;
-                if current.data.archived != archived {
-                    projects.insert(current.project_id);
-                    todo.push(current);
-                }
-            }
-            for project_id in projects {
-                if !self.project(project_id)?.active {
-                    return Err(Error::validation("Projeto arquivado: somente leitura."));
-                }
-            }
+            let todo: Vec<ItemView> =
+                self.require_many(item_ids)?.into_iter().filter(|v| v.data.archived != archived).collect();
+            self.require_active(todo.iter().map(|v| v.project_id))?;
             let what = if archived { "arquivados" } else { "restaurados do arquivo" };
             self.set_batch_summary(&format!("{} itens {what}", todo.len()));
+            let total = todo.len();
             if let Some(p) = progress.as_mut() {
-                p(0, todo.len());
+                p(0, total);
             }
-            let mut changed = Vec::new();
-            for current in &todo {
-                let data = ItemData { archived, ..current.data.clone() };
-                if let Some(new) = self.save(current, &data)? {
-                    changed.push(new);
-                }
-                if let Some(p) = progress.as_mut() {
-                    p(changed.len(), todo.len());
-                }
+            let pairs = todo
+                .into_iter()
+                .map(|v| {
+                    let data = ItemData { archived, ..v.data.clone() };
+                    (v, data)
+                })
+                .collect();
+            let changed: Vec<ItemView> = self.save_many(pairs, None)?.into_iter().flatten().collect();
+            if let Some(p) = progress.as_mut().filter(|_| total > 0) {
+                p(changed.len(), total);
             }
             Ok(changed)
         })
@@ -573,13 +674,14 @@ impl<'g> ItemService<'g> {
             return Ok(due);
         }
         self.batch("", || {
-            let mut archived = Vec::new();
-            for current in &due {
-                let data = ItemData { archived: true, ..current.data.clone() };
-                if let Some(new) = self.save(current, &data)? {
-                    archived.push(new);
-                }
-            }
+            let pairs = due
+                .into_iter()
+                .map(|v| {
+                    let data = ItemData { archived: true, ..v.data.clone() };
+                    (v, data)
+                })
+                .collect();
+            let archived: Vec<ItemView> = self.save_many(pairs, None)?.into_iter().flatten().collect();
             self.set_batch_summary(&format!("Arquivamento automático: {} itens", archived.len()));
             Ok(archived)
         })
@@ -645,30 +747,33 @@ impl<'g> ItemService<'g> {
         let label = pr_label(&url);
         self.batch(&format!("PR {label}"), || {
             let mut result = PrLinkResult { url: url.clone(), label: label.clone(), ..Default::default() };
-            for &item_id in &ids {
-                let current = self.require(item_id)?;
-                if !self.project(current.project_id)?.active {
-                    return Err(Error::validation("Projeto arquivado: somente leitura."));
-                }
-                if current.data.archived {
-                    return Err(Error::validation(format!(
-                        "{} está arquivado: restaure-o antes de vincular um PR.",
-                        current.code()
-                    )));
-                }
-                if prs_repo::for_item(self.db(), item_id)?.iter().any(|p| p.url == url) {
+            let views = self.require_many(&ids)?;
+            self.require_active(views.iter().map(|v| v.project_id))?;
+            if let Some(v) = views.iter().find(|v| v.data.archived) {
+                return Err(Error::validation(format!(
+                    "{} está arquivado: restaure-o antes de vincular um PR.",
+                    v.code()
+                )));
+            }
+            let has: HashSet<i64> =
+                prs_repo::items_with(self.db(), &ids, &url)?.into_iter().collect();
+            let now = self.g.now_iso();
+            let mut to_link = Vec::new();
+            let mut todo = Vec::new();
+            for current in views {
+                if has.contains(&current.item_id) {
                     result.already.push(current);
                     continue;
                 }
-                prs_repo::insert(self.db(), item_id, &url, &self.g.now_iso())?;
+                to_link.push(current.item_id);
                 if set_developed && BEFORE_DEVELOPED.contains(&current.data.status) {
                     let data = ItemData { status: ItemStatus::Developed, ..current.data.clone() }.normalized()?;
-                    if let Some(new) = self.save(&current, &data)? {
-                        result.changed.push(new);
-                    }
+                    todo.push((current.clone(), data));
                 }
                 result.linked.push(current);
             }
+            prs_repo::insert_many(self.db(), &to_link, &url, &now)?;
+            result.changed = self.save_many(todo, None)?.into_iter().flatten().collect();
             Ok(result)
         })
     }
@@ -724,19 +829,16 @@ impl<'g> ItemService<'g> {
     }
 
     pub fn set_status(&self, item_id: i64, status: ItemStatus) -> Result<Option<ItemView>> {
-        let current = self.require(item_id)?;
-        self.update(item_id, &ItemData { status, ..current.data })
+        self.change(item_id, |d| Ok(ItemData { status, ..d.clone() }))
     }
 
     pub fn set_priority(&self, item_id: i64, priority: Priority) -> Result<Option<ItemView>> {
-        let current = self.require(item_id)?;
-        self.update(item_id, &ItemData { priority, ..current.data })
+        self.change(item_id, |d| Ok(ItemData { priority, ..d.clone() }))
     }
 
     pub fn set_tags<S: AsRef<str>>(&self, item_id: i64, tags: &[S]) -> Result<Option<ItemView>> {
-        let current = self.require(item_id)?;
         let tags = tags.iter().map(|t| t.as_ref().to_string()).collect();
-        self.update(item_id, &ItemData { tags, ..current.data })
+        self.change(item_id, |d| Ok(ItemData { tags, ..d.clone() }))
     }
 
     /// Change the status of several items in ONE revision (per project; with an open revision,
@@ -752,34 +854,23 @@ impl<'g> ItemService<'g> {
         mut progress: Progress<'_>,
     ) -> Result<Vec<ItemView>> {
         self.batch("", || {
-            let mut seen = HashSet::new();
+            let views = self.require_many(item_ids)?;
+            if let Some(v) = views.iter().find(|v| v.data.archived) {
+                return Err(archived_read_only(v));
+            }
             let mut todo = Vec::new();
-            for &item_id in item_ids {
-                if !seen.insert(item_id) {
-                    continue;
-                }
-                let current = self.require(item_id)?;
-                if current.data.archived {
-                    return Err(archived_read_only(&current));
-                }
-                if current.data.status != status {
-                    todo.push(current);
-                }
+            for current in views.into_iter().filter(|v| v.data.status != status) {
+                let data = ItemData { status, ..current.data.clone() }.normalized()?;
+                todo.push((current, data));
             }
             self.set_batch_summary(&format!("{} itens → {}", todo.len(), status.label()));
+            let total = todo.len();
             if let Some(p) = progress.as_mut() {
-                p(0, todo.len());
+                p(0, total);
             }
-            let mut changed = Vec::new();
-            for current in &todo {
-                // save() (not update) reuses the view just loaded: one query less per item.
-                let data = ItemData { status, ..current.data.clone() }.normalized()?;
-                if let Some(new) = self.save(current, &data)? {
-                    changed.push(new);
-                }
-                if let Some(p) = progress.as_mut() {
-                    p(changed.len(), todo.len());
-                }
+            let changed: Vec<ItemView> = self.save_many(todo, None)?.into_iter().flatten().collect();
+            if let Some(p) = progress.as_mut().filter(|_| total > 0) {
+                p(changed.len(), total);
             }
             Ok(changed)
         })
@@ -802,7 +893,7 @@ impl<'g> ItemService<'g> {
                     )));
                 }
             }
-            let target = self.target(current.project_id)?;
+            let mut target = self.target(current.project_id, None)?;
             let line = if current.rev_start == target.number {
                 // Changed (or created) in this revision: drop that version; the one it replaced
                 // is already closed by this revision.
@@ -813,7 +904,7 @@ impl<'g> ItemService<'g> {
                 repo::close_version(self.db(), current.version_id, target.number)?;
                 Some(format!("{} excluído: {}", current.code(), current.data.title))
             };
-            self.record(target, item_id, line.as_deref())?;
+            self.record(&mut target, item_id, line.as_deref())?;
             Ok(target.number)
         })
     }

@@ -203,7 +203,15 @@ desktop/
   transaction); don't use sqlite3-only APIs (row_factory, create_function, backup...).
   On Turso every statement is a network round trip (~70-200 ms): prefer one query to N+1,
   and reuse what a screen already loaded (MainScreen previews from `all_items`, so moving
-  the cursor does no query). Network/auth failures raise `DatabaseUnavailable`, a
+  the cursor does no query). Writes (GIANO-15.1): `ItemService.save_many` / `_save_many`
+  changes N items with a FIXED number of statements (one read for all, multi-row
+  `INSERT ... RETURNING`, tags linked by name, revisions referred to by `(project_id, number)`,
+  the returned views built in memory, never read back). In Rust, statements whose result is
+  not read use `Database::execute_deferred`: inside a transaction they wait and go with the
+  next statement as one Hrana `batch` (each step conditioned on the previous one), and the
+  `BEGIN` and the `COMMIT` + `close` ride along. `Database::round_trips()` (Rust) and
+  `Database.statements` (Python) count them; `tests/round_trips.rs` and
+  `tests/test_round_trips.py` pin the numbers. Network/auth failures raise `DatabaseUnavailable`, a
   `ValidationError`: the UI shows it like any refused operation.
 - `settings` in the DB are shared by every computer; per-computer values (export_dir with
   Turso) go to `config.json` (`config.load_config/save_config`).

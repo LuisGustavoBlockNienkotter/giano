@@ -84,7 +84,8 @@ fn archive_many_one_revision_and_restore_many() {
         .unwrap();
     assert_eq!(codes(&changed), ["MERC-1", "MERC-3"]);
     assert_eq!(changed.iter().map(|v| v.rev_start).collect::<Vec<_>>(), [before + 1, before + 1]);
-    assert_eq!(seen, [(0, 2), (1, 2), (2, 2)]);
+    // All of them in one write (GIANO-15.1): the progress goes from 0 to the total.
+    assert_eq!(seen, [(0, 2), (2, 2)]);
     assert_eq!(g.items().revisions(p.id).unwrap()[0].summary, "2 itens arquivados");
     assert_eq!(codes(&g.items().list_items(p.id, None, Archived::No).unwrap()), ["MERC-2"]);
     assert_eq!(codes(&g.items().list_items(p.id, None, Archived::Only).unwrap()), ["MERC-1", "MERC-3"]);

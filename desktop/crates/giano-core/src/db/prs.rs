@@ -60,3 +60,31 @@ pub fn for_project(db: &Database, project_id: i64) -> Result<BTreeMap<i64, Vec<I
     }
     Ok(out)
 }
+
+/// Which of these items already have `url` linked (one query).
+pub fn items_with(db: &Database, item_ids: &[i64], url: &str) -> Result<Vec<i64>> {
+    if item_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let marks: Vec<String> = (0..item_ids.len()).map(|i| format!("?{}", i + 2)).collect();
+    let mut values = vec![crate::db::Value::from(url)];
+    values.extend(item_ids.iter().map(|&id| crate::db::Value::from(id)));
+    let rows = db.query(
+        &format!("SELECT item_id FROM item_prs WHERE url = ?1 AND item_id IN ({})", marks.join(", ")),
+        &values,
+    )?;
+    Ok(rows.iter().map(|r| r.at(0)).collect())
+}
+
+/// Link `url` to these items in one statement (deferred: no round trip of its own).
+pub fn insert_many(db: &Database, item_ids: &[i64], url: &str, now: &str) -> Result<()> {
+    if item_ids.is_empty() {
+        return Ok(());
+    }
+    let marks = vec!["(?, ?, ?)"; item_ids.len()].join(", ");
+    let mut values = Vec::with_capacity(item_ids.len() * 3);
+    for &id in item_ids {
+        values.extend([crate::db::Value::from(id), crate::db::Value::from(url), crate::db::Value::from(now)]);
+    }
+    db.execute_deferred(&format!("INSERT INTO item_prs (item_id, url, created_at) VALUES {marks}"), &values)
+}
