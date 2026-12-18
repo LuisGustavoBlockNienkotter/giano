@@ -81,6 +81,8 @@ export interface ProjectView {
   pr_summary: Record<number, PrSummary>;
   /** Codes of the items this load archived automatically (GIANO-4). */
   auto_archived: string[];
+  /** The groups archived with them (GIANO-18.3), `G1 · nome`. */
+  auto_archived_groups: string[];
   /** The groups of the project with their members (GIANO-18; not versioned). */
   groups: ItemGroup[];
   /** The PRs linked to each group, by group id (GIANO-18.2); its items show them in `prs` too. */

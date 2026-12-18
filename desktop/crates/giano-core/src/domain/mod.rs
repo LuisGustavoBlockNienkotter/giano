@@ -36,7 +36,7 @@ pub use field_change::{compare_items, FieldChange};
 pub use item_change::ItemChange;
 pub use item_data::{ItemData, DIFFICULTY_MAX, DIFFICULTY_MIN};
 pub use item_group::{
-    group_summary, next_group_color, normalize_group_color, parse_group_number, GroupData, GroupMember, GroupStatus,
+    group_search_snippet, group_summary, next_group_color, normalize_group_color, parse_group_number, GroupData, GroupMember, GroupStatus,
     GroupSummary, ItemGroup, GROUP_COLORS,
 };
 pub use item_pr::{is_github_pr, normalize_pr_url, pr_label, pr_summary, ItemPr, PrState, PrSummary, PrSummaryKind};

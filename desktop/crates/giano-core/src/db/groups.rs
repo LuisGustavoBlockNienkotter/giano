@@ -194,3 +194,48 @@ pub fn membership_of(db: &Database, item_id: i64) -> Result<Option<(ItemGroup, S
         Some((g, at))
     }))
 }
+
+pub fn set_archived(db: &Database, group_id: i64, archived: bool) -> Result<()> {
+    db.execute_deferred("UPDATE item_groups SET archived = ? WHERE id = ?", params![archived, group_id])
+}
+
+/// Automatic archiving of groups (GIANO-18.3): archive the groups of these items (just
+/// archived automatically) that are not archived, whose items are all archived now and at
+/// least one of them "Concluído". Returns their ids (one statement).
+pub fn archive_done(db: &Database, item_ids: &[i64]) -> Result<Vec<i64>> {
+    if item_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let marks = vec!["?"; item_ids.len()].join(", ");
+    let values: Vec<Value> = item_ids.iter().map(|&id| Value::from(id)).collect();
+    let rows = db.query(
+        &format!(
+            "UPDATE item_groups SET archived = 1 WHERE archived = 0              AND id IN (SELECT group_id FROM group_items WHERE item_id IN ({marks}))              AND NOT EXISTS (SELECT 1 FROM group_items m JOIN item_versions v                ON v.item_id = m.item_id AND v.rev_end IS NULL                WHERE m.group_id = item_groups.id AND v.archived = 0)              AND EXISTS (SELECT 1 FROM group_items m JOIN item_versions v                ON v.item_id = m.item_id AND v.rev_end IS NULL                WHERE m.group_id = item_groups.id AND v.status = 'done')              RETURNING id"
+        ),
+        &values,
+    )?;
+    Ok(rows.iter().map(|r| r.at(0)).collect())
+}
+
+/// The current items of every group that is not archived, with the group's number and name
+/// (search by group name, GIANO-18.3: the name is matched by the caller). One query.
+pub fn items_by_group_name(db: &Database, project_id: Option<i64>) -> Result<Vec<Row>> {
+    let mut sql = String::from(
+        "SELECT i.id AS item_id, p.id AS project_id,
+                p.code || '-' || i.number
+                    || CASE WHEN i.addendum > 0 THEN '.' || i.addendum ELSE '' END AS code,
+                v.title, v.status, v.archived, g.number AS group_number, g.name AS group_name
+         FROM item_groups g JOIN group_items m ON m.group_id = g.id
+         JOIN items i ON i.id = m.item_id
+         JOIN item_versions v ON v.item_id = i.id AND v.rev_end IS NULL
+         JOIN projects p ON p.id = g.project_id
+         WHERE g.archived = 0",
+    );
+    let mut values: Vec<Value> = Vec::new();
+    if let Some(pid) = project_id {
+        sql.push_str(" AND g.project_id = ?");
+        values.push(pid.into());
+    }
+    sql.push_str(" ORDER BY p.code, g.number, m.position");
+    db.query(&sql, &values)
+}

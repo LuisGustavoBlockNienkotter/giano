@@ -18,6 +18,8 @@
   import { GROUP_BAR, groupSummary, openGroup } from "../lib/groups";
 
   let showArchived = $state(false);
+  // Archived groups (GIANO-18.3): folded under the groups, to reopen and restore them.
+  let showArchivedGroups = $state(false);
   let active = $derived(store.projects.filter((p) => p.active));
   let archived = $derived(store.projects.filter((p) => !p.active));
 
@@ -108,6 +110,7 @@
               </button>
               {#if n.view === "items" && store.pv?.project.id === p.id}
                 {@const byId = store.itemsById}
+                {@const archivedGroups = store.pv.groups.filter((g) => g.archived)}
                 {#each store.pv.groups.filter((g) => !g.archived) as g (g.id)}
                   {@const s = groupSummary(g, byId)}
                   <button
@@ -122,6 +125,30 @@
                     <span class="shrink-0 text-[10.5px] text-zinc-400 tabular-nums">{s.done}/{s.total}</span>
                   </button>
                 {/each}
+                {#if archivedGroups.length}
+                  <button
+                    class="flex h-6 w-full items-center gap-1.5 rounded-md pr-2 pl-4 text-[11.5px] text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300"
+                    title="Grupos arquivados: abra um para restaurá-lo"
+                    onclick={() => (showArchivedGroups = !showArchivedGroups)}
+                  >
+                    <ChevronRight size={11} class="transition-transform {showArchivedGroups ? 'rotate-90' : ''}" />
+                    <Archive size={11} /> Grupos arquivados ({archivedGroups.length})
+                  </button>
+                  {#if showArchivedGroups}
+                    {#each archivedGroups as g (g.id)}
+                      <button
+                        class="flex h-6 w-full items-center gap-2 rounded-md pr-2 pl-6 text-[12px] {store.view === 'group' && store.groupId === g.id
+                          ? 'text-accent-700 dark:text-accent-300'
+                          : 'text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200'}"
+                        title="Grupo {g.code}: {g.name} (arquivado)"
+                        onclick={() => openGroup(g.id)}
+                      >
+                        <span class="h-3 w-[3px] shrink-0 rounded-full opacity-50 {GROUP_BAR[g.color]}"></span>
+                        <span class="min-w-0 flex-1 truncate text-left">{g.name}</span>
+                      </button>
+                    {/each}
+                  {/if}
+                {/if}
               {/if}
             {/each}
           </div>

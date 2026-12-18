@@ -520,6 +520,27 @@ def parse_group_number(text: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def group_search_snippet(number: int, name: str, text: str) -> str | None:
+    """Search by group name (GIANO-18.3): ``None`` when ``text`` does not find the group,
+    else ``Grupo G1 · [Feature] grupos`` (the words found between ``[ ]``, like the FTS
+    snippets). Every word of ``text`` must start a word of the name (case and accents
+    ignored), or be the code (``g1``). Same rules as ``domain::group_search_snippet``."""
+    tokens = re.findall(r"\w+", _fold(text))
+    if not tokens:
+        return None
+    words = name.split()
+    folded = [re.findall(r"\w+", _fold(w)) for w in words]
+    code = f"g{number}"
+    hit: set[int] = set()
+    for t in tokens:
+        found = [i for i, parts in enumerate(folded) if any(p.startswith(t) for p in parts)]
+        if not found and t != code:
+            return None
+        hit.update(found)
+    marked = " ".join(f"[{w}]" if i in hit else w for i, w in enumerate(words))
+    return f"Grupo G{number} · {marked}"
+
+
 class GroupStatus(StrEnum):
     """The status of a group, derived from its items (``group_summary``)."""
 

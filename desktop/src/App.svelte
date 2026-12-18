@@ -134,7 +134,7 @@
 {#if store.projectDialog}<ProjectDialog project={store.projectDialog?.project ?? null} />{/if}
 {#if store.revisionDialog && store.pv}<RevisionDialog mode={store.revisionDialog} />{/if}
 {#if store.exportHtml}<ExportHtmlDialog />{/if}
-{#if store.exportClaude}<ExportClaudeDialog noteIds={store.exportClaude?.noteIds ?? null} />{/if}
+{#if store.exportClaude}<ExportClaudeDialog noteIds={store.exportClaude?.noteIds ?? null} groupId={store.exportClaude?.groupId ?? null} />{/if}
 {#if store.searchOpen}<SearchPalette />{/if}
 {#if store.addToGroup}<AddToGroupDialog itemIds={store.addToGroup.itemIds} />{/if}
 {#if store.checkDialog}{#key store.checkDialog.id}<CheckDialog check={store.checkDialog} />{/key}{/if}

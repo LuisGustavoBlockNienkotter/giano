@@ -147,3 +147,30 @@ fn deadline_options_are_validated() {
     assert_eq!(auto_archive_label(Some(90)), "3 meses");
     assert_eq!(auto_archive_label(None), "Desativado");
 }
+
+#[test]
+fn archives_groups_whose_items_are_all_archived() {
+    use giano_core::services::groups::NewGroup;
+    let (_d, g, clock) = setup();
+    let p = project(&g);
+    let items = g.items();
+    let done = |t: &str| items.create(p.id, &make(t).status(ItemStatus::Done), None).unwrap();
+    let (a, b, c) = (done("A"), done("B"), done("C"));
+    let d = items.create(p.id, &make("D"), None).unwrap();
+    let new = |n: &str| NewGroup { name: n.into(), ..Default::default() };
+    let ready = g.groups().create(p.id, &new("Pronto"), &[a.item_id, b.item_id], false).unwrap().group;
+    let mixed = g.groups().create(p.id, &new("Misto"), &[c.item_id, d.item_id], false).unwrap().group;
+    clock.advance(40);
+    let p = with_days(&g, &p, Some(30));
+
+    let r = items.auto_archive_all(&p).unwrap();
+    assert_eq!(codes(&r.items), ["MERC-1", "MERC-2", "MERC-3"]);
+    assert_eq!(r.groups.iter().map(|x| x.code.as_str()).collect::<Vec<_>>(), ["G1"]);
+    assert!(g.groups().require(ready.id).unwrap().archived);
+    assert!(!g.groups().require(mixed.id).unwrap().archived);
+
+    // A group restored by hand stays restored.
+    g.groups().set_archived(ready.id, false).unwrap();
+    assert!(items.auto_archive_all(&p).unwrap().groups.is_empty());
+    assert!(!g.groups().require(ready.id).unwrap().archived);
+}

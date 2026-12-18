@@ -80,6 +80,8 @@ pub struct ClaudeOptions {
     pub note_ids: Option<Vec<i64>>,
     /// A file, or a folder (ending with a separator or existing); default: the export folder.
     pub output: Option<PathBuf>,
+    /// Only the items of this group (GIANO-18.3), in its order, after its description.
+    pub group_id: Option<i64>,
 }
 
 /// Options of the HTML export.
@@ -162,6 +164,11 @@ impl<'g> Exporter<'g> {
         let everything = items_svc.list_items(project.id, Some(rev), Archived::Any)?;
         let mut items: Vec<&ItemView> = everything.iter().filter(|v| !v.data.archived).collect();
         items.sort_by_key(|v| sort_key(v));
+        let group = self.group(project, opts.group_id)?;
+        if let Some(group) = &group {
+            let by_id: BTreeMap<i64, &ItemView> = items.iter().map(|v| (v.item_id, *v)).collect();
+            items = group.members.iter().filter_map(|m| by_id.get(&m.item_id).copied()).collect();
+        }
         let notes_svc = self.g.notes();
         let notes = match &opts.note_ids {
             Some(ids) => {
@@ -188,8 +195,9 @@ impl<'g> Exporter<'g> {
             format!("# {} — {}: exportação para análise", project.code, project.name),
             String::new(),
             format!(
-                "Gerado pelo Giano em {} · lista na Rev. {rev} · {} itens · {} anotações",
+                "Gerado pelo Giano em {} · lista na Rev. {rev}{} · {} itens · {} anotações",
                 now.format("%d/%m/%Y %H:%M"),
+                group.as_ref().map(|g| format!(" · grupo {}", g.code)).unwrap_or_default(),
                 items.len(),
                 notes.len()
             ),
@@ -198,11 +206,18 @@ impl<'g> Exporter<'g> {
             String::new(),
             if description.is_empty() { "_(sem descrição)_".into() } else { description },
             String::new(),
-            format!("## 2. Lista atual de melhorias (Rev. {rev})"),
-            String::new(),
         ];
+        match &group {
+            None => out.extend([format!("## 2. Lista atual de melhorias (Rev. {rev})"), String::new()]),
+            Some(g) => {
+                out.extend([format!("## 2. Grupo {} — {} (Rev. {rev})", g.code, g.name), String::new()]);
+                if !g.description.is_empty() {
+                    out.extend([demote_headings(&g.description, 2), String::new()]);
+                }
+            }
+        }
         if items.is_empty() {
-            out.extend(["_(lista vazia)_".into(), String::new()]);
+            out.extend([if group.is_none() { "_(lista vazia)_" } else { "_(nenhum item no grupo)_" }.into(), String::new()]);
         }
         let by_key: BTreeMap<ItemKey, &ItemView> = everything.iter().map(|v| (v.key(), v)).collect();
         for v in &items {
@@ -250,7 +265,8 @@ impl<'g> Exporter<'g> {
     pub fn export_claude(&self, project_code: &str, opts: &ClaudeOptions) -> Result<ExportResult> {
         let project = self.g.projects().require(project_code)?;
         let (content, n_notes) = self.claude_markdown(&project, opts)?;
-        let name = format!("giano_{}_claude_{}.md", project.code, self.g.now().date().format("%Y-%m-%d"));
+        let infix = self.group(&project, opts.group_id)?.map(|g| format!("_G{}", g.number)).unwrap_or_default();
+        let name = format!("giano_{}{infix}_claude_{}.md", project.code, self.g.now().date().format("%Y-%m-%d"));
         let path = match &opts.output {
             Some(out) if !(out.is_dir() || out.to_string_lossy().ends_with(['/', '\\'])) => out.clone(),
             Some(folder) => folder.join(&name),
@@ -262,6 +278,28 @@ impl<'g> Exporter<'g> {
         fs::write(&path, &content)?;
         let summary = format!("{n_notes} anotações exportadas para {}", path.display());
         Ok(ExportResult { path, content, summary, marked: vec![], control_dated: 0, marked_views: vec![] })
+    }
+
+    fn group(&self, project: &Project, group_id: Option<i64>) -> Result<Option<crate::domain::ItemGroup>> {
+        let Some(id) = group_id else { return Ok(None) };
+        match crate::db::groups::get(&self.g.db, id)? {
+            Some(g) if g.project_id == project.id => Ok(Some(g)),
+            _ => Err(crate::error::Error::validation("Grupo não encontrado.")),
+        }
+    }
+
+    /// The selection of a group (GIANO-18.3: HTML export by group): the keys of its items that
+    /// are not archived, in the group's order.
+    pub fn group_keys(&self, group_id: i64) -> Result<Vec<ItemKey>> {
+        let group =
+            crate::db::groups::get(&self.g.db, group_id)?.ok_or_else(|| crate::error::Error::validation("Grupo não encontrado."))?;
+        let items = self.g.items().list_items(group.project_id, None, Archived::No)?;
+        let by_id: BTreeMap<i64, &ItemView> = items.iter().map(|v| (v.item_id, v)).collect();
+        let keys: Vec<ItemKey> = group.members.iter().filter_map(|m| by_id.get(&m.item_id).map(|v| v.key())).collect();
+        if keys.is_empty() {
+            return Err(crate::error::Error::validation(format!("O grupo {} não tem itens para exportar.", group.code)));
+        }
+        Ok(keys)
     }
 
     // ------------------------------------------------------------------

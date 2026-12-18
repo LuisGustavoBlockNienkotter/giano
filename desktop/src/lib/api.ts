@@ -121,6 +121,8 @@ export const api = {
     patched<GroupAddResult>("add_to_group", { groupId, itemIds, moveItems }),
   removeFromGroup: (projectId: number, itemIds: number[]) => patched<null>("remove_from_group", { projectId, itemIds }),
   reorderGroup: (groupId: number, itemIds: number[]) => patched<ItemGroup>("reorder_group", { groupId, itemIds }),
+  /** Archive (it leaves the sidebar, filter and grouped list; its items stay) or restore a group (GIANO-18.3). */
+  setGroupArchived: (groupId: number, archived: boolean) => patched<ItemGroup>("set_group_archived", { groupId, archived }),
   /** Read from GitHub (`gh`) the PRs still open or never read; not versioned. */
   checkPrs: (projectId: number) => invoke<PrCheckOutcome>("check_prs", { projectId }),
   setStatusMany: (itemIds: number[], status: StatusValue) =>
@@ -164,7 +166,9 @@ export const api = {
     allNotes: boolean;
     includeUnassigned: boolean;
     noteIds: number[] | null;
-  }) => invoke<ExportOutcome>("export_claude", args),
+    /** Only the items of this group, in its order (GIANO-18.3). */
+    groupId?: number | null;
+  }) => invoke<ExportOutcome>("export_claude", { groupId: null, ...args }),
 
   getSettings: () => invoke<SettingsView>("get_settings"),
   setExportDir: (value: string | null) => invoke<void>("set_export_dir", { value }),

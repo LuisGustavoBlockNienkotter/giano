@@ -10,6 +10,7 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from giano.domain import (
+    ItemGroup,
     ItemKey,
     ItemStatus,
     ItemType,
@@ -20,6 +21,7 @@ from giano.domain import (
     display_value,
     item_code,
 )
+from giano.db import groups as groups_repo
 from giano.db import items as items_repo
 from giano.services.items import ItemService
 from giano.services.markdown import demote_headings, pygments_css, to_html
@@ -107,10 +109,17 @@ class Exporter:
         all_notes: bool = False,
         include_unassigned: bool = False,
         note_ids: list[int] | None = None,
+        group_id: int | None = None,
     ) -> tuple[str, int]:
-        """Build the Markdown document. Returns (content, number of notes)."""
+        """Build the Markdown document. Returns (content, number of notes). With
+        ``group_id`` (GIANO-18.3) the list is only the group's items that are not archived,
+        in the group's order, after the group's description."""
         rev = self.items.latest_revision(project.id)
         items = sorted(self.items.list_items(project.id, rev, archived=False), key=sort_key)
+        group = self._group(project, group_id)
+        if group is not None:
+            by_id = {v.item_id: v for v in items}
+            items = [by_id[i] for i in group.item_ids if i in by_id]
         if note_ids is not None:
             notes = [n for n in (self.notes.get(i) for i in note_ids) if n]
             notes.sort(key=lambda n: (n.note_date, n.created_at, n.id))
@@ -125,17 +134,22 @@ class Exporter:
             f"# {project.code} — {project.name}: exportação para análise",
             "",
             f"Gerado pelo Giano em {now.strftime('%d/%m/%Y %H:%M')} · "
-            f"lista na Rev. {rev} · {len(items)} itens · {len(notes)} anotações",
+            f"lista na Rev. {rev}" + (f" · grupo {group.code}" if group else "")
+            + f" · {len(items)} itens · {len(notes)} anotações",
             "",
             "## 1. Contexto do projeto",
             "",
             demote_headings(project.description, 2) or "_(sem descrição)_",
             "",
-            f"## 2. Lista atual de melhorias (Rev. {rev})",
-            "",
         ]
+        if group is None:
+            out += [f"## 2. Lista atual de melhorias (Rev. {rev})", ""]
+        else:
+            out += [f"## 2. Grupo {group.code} — {group.name} (Rev. {rev})", ""]
+            if group.data.description:
+                out += [demote_headings(group.data.description, 2), ""]
         if not items:
-            out += ["_(lista vazia)_", ""]
+            out += ["_(lista vazia)_" if group is None else "_(nenhum item no grupo)_", ""]
         by_key = {v.key: v for v in self.items.list_items(project.id, rev)}
         for v in items:
             out += [f"### {v.code} — {v.data.title}", item_meta_line(v)]
@@ -177,18 +191,41 @@ class Exporter:
         include_unassigned: bool = False,
         output: Path | None = None,
         note_ids: list[int] | None = None,
+        group_id: int | None = None,
     ) -> ExportResult:
         project = self.projects.require(project_code)
         content, n_notes = self.claude_markdown(
-            project, since, all_notes, include_unassigned, note_ids
+            project, since, all_notes, include_unassigned, note_ids, group_id
         )
         if output is None or output.is_dir() or str(output).endswith(("/", "\\")):
             folder = output or self.settings.export_dir
-            name = f"giano_{project.code}_claude_{self.clock().date().isoformat()}.md"
+            group = self._group(project, group_id)
+            infix = f"_G{group.number}" if group else ""
+            name = f"giano_{project.code}{infix}_claude_{self.clock().date().isoformat()}.md"
             output = Path(folder) / name
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(content, encoding="utf-8")
         return ExportResult(output, content, f"{n_notes} anotações exportadas para {output}")
+
+    def _group(self, project: Project, group_id: int | None) -> ItemGroup | None:
+        if group_id is None:
+            return None
+        group = groups_repo.get(self.items.db, group_id)
+        if group is None or group.project_id != project.id:
+            raise ValidationError("Grupo não encontrado.")
+        return group
+
+    def group_keys(self, group_id: int) -> list[ItemKey]:
+        """The selection of a group (GIANO-18.3: HTML export by group): the keys of its
+        items that are not archived, in the group's order."""
+        group = groups_repo.get(self.items.db, group_id)
+        if group is None:
+            raise ValidationError("Grupo não encontrado.")
+        views = {v.item_id: v for v in self.items.list_items(group.project_id, archived=False)}
+        keys = [views[i].key for i in group.item_ids if i in views]
+        if not keys:
+            raise ValidationError(f"O grupo {group.code} não tem itens para exportar.")
+        return keys
 
     # ------------------------------------------------------------------
     # HTML

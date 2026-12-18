@@ -169,6 +169,30 @@ export async function createGroupWith(name: string, items: ItemView[]): Promise<
   }
 }
 
+/** Archive a group (GIANO-18.3: it leaves the sidebar, the "Grupo" filter and the grouped
+ * list; its items stay in the list and in the group) or restore it. No revision. */
+export async function setGroupArchived(group: ItemGroup, archived: boolean): Promise<boolean> {
+  if (!editable()) return false;
+  try {
+    await api.setGroupArchived(group.id, archived);
+    store.toast(archived ? `Grupo ${group.code} arquivado: os itens continuam na lista.` : `Grupo ${group.code} restaurado.`);
+    return true;
+  } catch (e) {
+    store.toast(errorMessage(e), "error");
+    return false;
+  }
+}
+
+/** Export the items of a group (GIANO-18.3): the HTML dialog starts with them selected. */
+export function exportGroupHtml(group: ItemGroup) {
+  const live = group.members.map((m) => store.itemsById.get(m.item_id)).filter((v): v is ItemView => !!v && !v.data.archived);
+  if (!live.length) {
+    store.toast(`O grupo ${group.code} não tem itens para exportar.`, "info");
+    return;
+  }
+  store.exportHtml = { itemIds: live.map((v) => v.item_id), quick: false, groupId: group.id };
+}
+
 /** Take items out of their group (they stay in the list). */
 export async function removeFromGroup(items: ItemView[]): Promise<boolean> {
   if (!items.length || !store.pv || !editable()) return false;

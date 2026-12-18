@@ -45,6 +45,18 @@
   let all = $derived(selected.size === items.length);
   let toMark = $derived(items.filter((v) => selected.has(v.item_id) && MARKABLE.includes(v.data.status)));
 
+  // Export by group (GIANO-18.3): opened from a group's screen, or a group chosen here.
+  const groups = pv.groups.filter((g) => !g.archived && g.members.length);
+  const fromGroup = request.groupId == null ? null : (pv.groups.find((g) => g.id === request.groupId) ?? null);
+
+  function selectGroup(id: string) {
+    const group = groups.find((g) => String(g.id) === id);
+    if (!group) return;
+    selected.clear();
+    const ids = new Set(items.map((v) => v.item_id));
+    for (const m of group.members) if (ids.has(m.item_id)) selected.add(m.item_id);
+  }
+
   function selectOpen() {
     selected.clear();
     for (const v of items) if (!CLOSED.includes(v.data.status)) selected.add(v.item_id);
@@ -92,7 +104,7 @@
   {#if !pending}
   <Modal
     title="Exportar HTML"
-    subtitle="{pv.project.code} · Rev. {pv.rev}{isLatest ? '' : ` de ${pv.latest_rev}`} · arquivo autocontido para enviar a outras pessoas"
+    subtitle="{pv.project.code} · Rev. {pv.rev}{isLatest ? '' : ` de ${pv.latest_rev}`}{fromGroup ? ` · grupo ${fromGroup.code} ${fromGroup.name}` : ''} · arquivo autocontido para enviar a outras pessoas"
     width="max-w-2xl"
     onclose={close}
   >
@@ -131,6 +143,20 @@
             <button class="text-xs text-accent-600 hover:underline" onclick={() => items.forEach((v) => selected.add(v.item_id))}>Todos</button>
             <button class="text-xs text-accent-600 hover:underline" onclick={() => selected.clear()}>Nenhum</button>
             <button class="flex items-center gap-1 text-xs text-accent-600 hover:underline" onclick={selectOpen}><Filter size={11} /> Sem concluídos/descartados</button>
+            {#if groups.length}
+              <select
+                class="input h-6 w-auto max-w-40 py-0 text-xs"
+                title="Seleciona só os itens de um grupo"
+                value=""
+                onchange={(e) => {
+                  selectGroup((e.target as HTMLSelectElement).value);
+                  (e.target as HTMLSelectElement).value = "";
+                }}
+              >
+                <option value="">Só o grupo…</option>
+                {#each groups as g (g.id)}<option value={String(g.id)}>{g.code} · {g.name}</option>{/each}
+              </select>
+            {/if}
           </div>
           <div class="max-h-64 overflow-y-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
             {#each items as v (v.item_id)}

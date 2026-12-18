@@ -172,6 +172,20 @@ impl<'g> GroupService<'g> {
         })
     }
 
+    /// Archive a group (it leaves the sidebar, the filter and the grouped list; its items stay
+    /// in the list and in the group) or restore it (GIANO-18.3). No revision.
+    pub fn set_archived(&self, group_id: i64, archived: bool) -> Result<ItemGroup> {
+        self.db().transaction(|| {
+            let mut group = self.require(group_id)?;
+            self.require_active(group.project_id)?;
+            if group.archived != archived {
+                repo::set_archived(self.db(), group_id, archived)?;
+            }
+            group.archived = archived;
+            Ok(group)
+        })
+    }
+
     /// Put items at the end of a group, in the order given. An item already in another group
     /// is refused unless `move_items` (then it moves: one item, one group). Archived items are
     /// refused. All or nothing.
@@ -184,6 +198,12 @@ impl<'g> GroupService<'g> {
         self.db().transaction(|| {
             let group = self.require(group_id)?;
             self.require_active(group.project_id)?;
+            if group.archived {
+                return Err(Error::validation(format!(
+                    "O grupo {} ({}) está arquivado: restaure-o antes de pôr itens nele.",
+                    group.code, group.name
+                )));
+            }
             let mut found: HashMap<i64, ItemView> =
                 items_repo::get_current_many(self.db(), &ids)?.into_iter().map(|v| (v.item_id, v)).collect();
             let items = ids

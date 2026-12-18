@@ -144,6 +144,16 @@ class GroupService:
             repo.delete(self.db, group_id)
             return group
 
+    def set_archived(self, group_id: int, archived: bool) -> ItemGroup:
+        """Archive a group (it leaves the sidebar, the filter and the grouped list; its items
+        stay in the list and in the group) or restore it (GIANO-18.3). No revision."""
+        with self.db.transaction():
+            group = self.require(group_id)
+            self._require_active(group.project_id)
+            if group.archived != archived:
+                repo.set_archived(self.db, group_id, archived)
+            return replace(group, archived=archived)
+
     def add(self, group_id: int, item_ids: list[int], move: bool = False) -> GroupAddResult:
         """Put items at the end of a group, in the order given. An item already in another
         group is refused unless ``move`` (then it moves: one item, one group). Archived items
@@ -154,6 +164,10 @@ class GroupService:
         with self.db.transaction():
             group = self.require(group_id)
             self._require_active(group.project_id)
+            if group.archived:
+                raise ValidationError(
+                    f"O grupo {group.code} ({group.name}) está arquivado: restaure-o antes de pôr itens nele."
+                )
             views = {v.item_id: v for v in items_repo.get_current_many(self.db, ids)}
             if any(i not in views for i in ids):
                 raise ValidationError("Item não encontrado ou excluído.")

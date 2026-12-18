@@ -118,7 +118,7 @@ O status do item não muda.`, {
           onclick={() => openGroup(group!.id)}
           oncontextmenu={(e) => groupBarMenu(e, item, group!)}
         >
-          <span class="h-2.5 w-1 rounded-full {GROUP_BAR[group.color]}"></span>{group.code} · {group.name}
+          <span class="h-2.5 w-1 rounded-full {GROUP_BAR[group.color]}"></span>{group.code} · {group.name}{group.archived ? " (arquivado)" : ""}
         </button>
       {:else if listEditable && !item.data.archived}
         <button
