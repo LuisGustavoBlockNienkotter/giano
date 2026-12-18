@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import locale
 import sqlite3
+import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -1262,6 +1263,115 @@ def migracao_nova(
         _fail(str(exc))
         return
     console.print(f"Migração criada: {path}", markup=False, highlight=False)
+
+
+versao_app = typer.Typer(
+    help="Versões do Giano: a release do GitHub sai do push de uma tag vX.Y.Z (para quem "
+    "desenvolve o Giano).",
+    no_args_is_help=True,
+)
+app.add_typer(versao_app, name="versao")
+
+RepoOption = Annotated[
+    Optional[Path],
+    typer.Option("--repo", help="Repositório do Giano (padrão: a pasta atual)."),
+]
+
+
+def _repo_root(repo: Path | None) -> Path:
+    from giano import release
+
+    folder = (repo or Path.cwd()).resolve()
+    out = subprocess.run(
+        ["git", "-C", str(folder), "rev-parse", "--show-toplevel"], capture_output=True, text=True
+    )
+    root = Path(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else folder
+    if not release.is_giano_source(root):
+        _fail(f"{root} não é o repositório do Giano (use --repo).")
+    return root
+
+
+@versao_app.command("ver")
+def versao_ver(repo: RepoOption = None) -> None:
+    """Versão atual, última tag vX.Y.Z e os commits desde ela."""
+    from giano import release
+
+    root = _repo_root(repo)
+    try:
+        p = release.plan(root, fetch=False)
+    except release.ReleaseError as exc:
+        _fail(str(exc))
+        return
+    console.print(f"Versão atual: {p.current}", markup=False, highlight=False)
+    console.print(f"Última tag: {p.last_tag or '(nenhuma)'}", markup=False, highlight=False)
+    console.print(f"Commits desde ela: {len(p.commits)}", markup=False, highlight=False)
+    for line in p.commits[:30]:
+        console.print(f"  {line}", markup=False, highlight=False)
+
+
+@versao_app.command("nova")
+def versao_nova(
+    tipo: Annotated[
+        str,
+        typer.Argument(help="correcao (0.1.0 → 0.1.1), melhoria (→ 0.2.0) ou grande (→ 1.0.0)."),
+    ] = "melhoria",
+    versao: Annotated[
+        Optional[str], typer.Option("--versao", help="Versão exata (no lugar do tipo), ex.: 0.3.0.")
+    ] = None,
+    sim: Annotated[bool, typer.Option("--sim", "-y", help="Não pede confirmação.")] = False,
+    repo: RepoOption = None,
+) -> None:
+    """Gera uma versão nova: atualiza a versão nos arquivos, commit "Versão X.Y.Z", tag vX.Y.Z
+    e push da main com a tag (o workflow de release publica no GitHub). Só na main, sem
+    alterações pendentes e sincronizada com origin/main."""
+    from giano import release
+
+    root = _repo_root(repo)
+    try:
+        p = release.plan(root)
+        new = release.format_version(release.parse_version(versao)) if versao else p.next(tipo)
+    except release.ReleaseError as exc:
+        _fail(str(exc))
+        return
+    if p.problems:
+        _fail("Nada foi feito:\n" + "\n".join(f"- {m}" for m in p.problems))
+    console.print(
+        f"Versão {p.current} → {new} (tag v{new}). Commits desde {p.last_tag or 'o início'}: "
+        f"{len(p.commits)}.",
+        markup=False,
+        highlight=False,
+    )
+    for line in p.commits[:15]:
+        console.print(f"  {line}", markup=False, highlight=False)
+    if not sim and not typer.confirm(f"Gerar a versão {new} e enviar para o GitHub?"):
+        raise typer.Exit(1)
+    try:
+        r = release.release(root, new, progress=lambda m: console.print(m, markup=False, highlight=False))
+    except release.ReleaseError as exc:
+        _fail(str(exc))
+        return
+    console.print(
+        f"Versão {r.version} gerada (commit {r.commit}, tag {r.tag}): o workflow de release "
+        "publica a release no GitHub em alguns minutos (gh run list --workflow release.yml).",
+        markup=False,
+        highlight=False,
+    )
+
+
+@versao_app.command("conferir")
+def versao_conferir(
+    tag: Annotated[str, typer.Argument(help="Tag a conferir, ex.: v0.2.0.")],
+    repo: RepoOption = None,
+) -> None:
+    """Confere se a tag bate com a versão de todos os arquivos (o workflow de release faz isso)."""
+    from giano import release
+
+    try:
+        version = release.check_tag(_repo_root(repo), tag)
+    except release.ReleaseError as exc:
+        _fail(str(exc))
+        return
+    console.print(f"Versão {version} confere com a tag {tag}.", markup=False, highlight=False)
 
 
 def _utf8_when_redirected() -> None:

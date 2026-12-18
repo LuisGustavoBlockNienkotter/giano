@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
-  import { FolderOpen, RotateCcw, Cloud, HardDrive, Upload, Unplug, Sparkles, Save } from "@lucide/svelte";
+  import { FolderOpen, RotateCcw, Cloud, HardDrive, Upload, Unplug, Sparkles, Save, Rocket } from "@lucide/svelte";
+  import ReleaseDialog from "./ReleaseDialog.svelte";
   import { api, errorMessage } from "../lib/api";
   import { store } from "../lib/state.svelte";
   import { buildLabel } from "../lib/format";
-  import type { SettingsView } from "../lib/types";
+  import type { ReleaseInfo, SettingsView } from "../lib/types";
 
   let settings = $state<SettingsView | null>(null);
   let exportDir = $state("");
@@ -15,6 +16,8 @@
   let canPush = $state(false);
   let editor = $state("");
   let claudePath = $state("");
+  let releaseInfo = $state<ReleaseInfo | null>(null);
+  let releasing = $state(false);
 
   let promptDirty = $derived(!!settings && prompt !== settings.claude_prompt);
   let isDefaultPrompt = $derived(!!settings && prompt.trim() === settings.default_claude_prompt.trim());
@@ -26,6 +29,7 @@
       prompt = settings.claude_prompt;
       editor = settings.editor;
       claudePath = settings.claude_path;
+      releaseInfo = await api.releaseInfo();
     } catch (e) {
       store.toast(errorMessage(e), "error");
     }
@@ -246,6 +250,26 @@
       {/if}
     </section>
 
+    <section class="card p-5">
+      <div class="flex items-center gap-4">
+        <div class="flex-1">
+          <h2 class="text-[14px] font-semibold">Versão</h2>
+          <p class="mt-0.5 text-xs text-zinc-500">
+            Giano <span class="font-mono select-text">{store.status ? buildLabel(store.status.build) : ""}</span>
+          </p>
+        </div>
+        {#if releaseInfo?.repo}
+          <button class="btn-secondary" onclick={() => (releasing = true)}><Rocket size={14} /> Gerar nova versão</button>
+        {/if}
+      </div>
+      {#if releaseInfo?.repo}
+        <p class="mt-2 text-[11.5px] text-zinc-400">
+          Atualiza a versão no código do Giano ({releaseInfo.repo}, projeto {releaseInfo.project}), faz o commit, cria a tag
+          vX.Y.Z e envia a main e a tag: o GitHub publica a release com o app. Só na main, sem alterações pendentes e sincronizada com o origin.
+        </p>
+      {/if}
+    </section>
+
     <section class="card flex items-center gap-4 p-5">
       <div class="flex-1">
         <h2 class="text-[14px] font-semibold">Dados de exemplo</h2>
@@ -259,3 +283,7 @@
     </p>
   </div>
 </div>
+
+{#if releasing}
+  <ReleaseDialog onclose={() => (releasing = false)} />
+{/if}

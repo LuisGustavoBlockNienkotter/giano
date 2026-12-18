@@ -28,6 +28,7 @@ use giano_core::services::items::{Archived, GroupPrLinkResult, PrLinkResult};
 use giano_core::services::markdown;
 use giano_core::services::notes::NoteInput;
 use giano_core::services::search::SearchHit;
+use giano_core::release;
 use giano_core::self_update::{self, BuildInfo, Startup};
 use giano_core::{system_clock, Giano};
 
@@ -1851,4 +1852,85 @@ pub async fn restart_giano(
     // RunEvent::Exit ends the Claude Code processes of the chats.
     app.exit(0);
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// New version of the Giano (GIANO-19): Configurações → Versão
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct ReleaseInfo {
+    /// The Giano's repository on this computer (the folder of a project that is its code).
+    repo: Option<String>,
+    /// That project's code.
+    project: Option<String>,
+}
+
+/// The first project whose repository (on this computer) is the Giano's code.
+async fn giano_release_repo(app: &AppHandle) -> CmdResult<Option<(String, PathBuf)>> {
+    let codes = read(app, |g| Ok(g.projects().list(true)?.into_iter().map(|p| p.code).collect::<Vec<_>>())).await?;
+    blocking(move || {
+        for code in codes {
+            if let Some(path) = config::repo_path(&code)? {
+                if self_update::is_giano_source(&path) {
+                    return Ok(Some((code, path)));
+                }
+            }
+        }
+        Ok(None)
+    })
+    .await
+}
+
+async fn require_release_repo(app: &AppHandle) -> CmdResult<PathBuf> {
+    giano_release_repo(app).await?.map(|(_, p)| p).ok_or_else(|| {
+        CmdError::new(
+            "validation",
+            "Nenhum projeto tem o repositório do Giano configurado neste computador (Repositório do projeto).",
+        )
+    })
+}
+
+#[tauri::command]
+pub async fn release_info(app: AppHandle) -> CmdResult<ReleaseInfo> {
+    let found = giano_release_repo(&app).await?;
+    Ok(ReleaseInfo {
+        repo: found.as_ref().map(|(_, p)| p.display().to_string()),
+        project: found.map(|(c, _)| c),
+    })
+}
+
+/// Versions, the last `vX.Y.Z` tag, the commits since it and what blocks a new version
+/// (`git fetch` first; no database held).
+#[tauri::command]
+pub async fn release_plan(app: AppHandle) -> CmdResult<release::ReleasePlan> {
+    let repo = require_release_repo(&app).await?;
+    blocking(move || Ok(release::plan(&repo, true)?)).await
+}
+
+/// `git pull --ff-only` when `main` is behind `origin/main`.
+#[tauri::command]
+pub async fn release_pull(app: AppHandle) -> CmdResult<release::ReleasePlan> {
+    let repo = require_release_repo(&app).await?;
+    blocking(move || {
+        release::pull(&repo)?;
+        Ok(release::plan(&repo, false)?)
+    })
+    .await
+}
+
+/// Version files + commit "Versão X.Y.Z" + tag + `git push --atomic origin main vX.Y.Z`: the
+/// release workflow publishes it. Undone locally when the push fails.
+#[tauri::command]
+pub async fn release_create(app: AppHandle, version: String) -> CmdResult<release::ReleaseResult> {
+    let repo = require_release_repo(&app).await?;
+    let events = app.clone();
+    blocking(move || {
+        let mut step = 0;
+        Ok(release::release(&repo, &version, &mut |msg| {
+            step += 1;
+            emit_progress(&events, msg, step, 3);
+        })?)
+    })
+    .await
 }

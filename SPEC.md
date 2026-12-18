@@ -607,6 +607,34 @@ código do Giano (`desktop/src-tauri/tauri.conf.json` com `app.giano.desktop`).
 - Sempre há confirmação antes de fechar (no chat, o próprio botão; com o editor de item
   aberto, um diálogo avisa que o não salvo se perde).
 
+### Versões e releases do GitHub (GIANO-19)
+
+A release do GitHub (exe portátil + instaladores NSIS e MSI, `.github/workflows/release.yml`)
+sai **só do push de uma tag de versão** `vX.Y.Z`, não de cada push na `main`.
+
+- **Versão do app:** a mesma em `desktop/src-tauri/tauri.conf.json`, `desktop/package.json`
+  (+ `package-lock.json`), `desktop/Cargo.toml` (`[workspace.package]`, + `Cargo.lock`) e
+  `pyproject.toml` (+ `uv.lock`). `giano-desktop --versao` mostra versão e commit.
+- **Workflow:** `on: push: tags: ['v*']` (e `workflow_dispatch` com a tag, para gerar de novo).
+  Falha se a tag não for `v` + a versão de todos os arquivos (`release.py conferir`) ou se o
+  `--versao` do build não tiver a versão e o commit da tag. Roda `cargo test -p giano-core`
+  antes do build. Título "Giano desktop vX.Y.Z", notas geradas pelo GitHub a partir da tag
+  `v*` anterior, `--latest`.
+- **Configurações → Versão → "Gerar nova versão"** (só quando um projeto tem o repositório
+  do Giano configurado neste computador): o diálogo faz `git fetch`, mostra a versão atual,
+  a última tag `v*`, os commits desde ela e o tipo **Correção / Melhoria / Grande**
+  (patch / minor / major) com a próxima versão (editável). Bloqueia, sem fazer nada, quando a
+  branch não é `main`, há alterações não commitadas, a `main` está atrás (oferece `git pull`)
+  ou à frente do `origin/main`, a versão nova não é maior que a atual ou a tag já existe (local
+  ou remota). Confirmado: grava a versão nos arquivos, commit `Versão X.Y.Z`, tag anotada
+  `vX.Y.Z` e `git push --atomic origin main vX.Y.Z` (ou vão os dois, ou nenhum). Se o push
+  falhar (ex.: `main` protegida), o commit e a tag locais são desfeitos e o erro do git é
+  mostrado. No fim: links para o workflow e para a release, e um toast.
+- **CLI:** `giano versao ver`, `giano versao nova [correcao|melhoria|grande] [--versao X.Y.Z]
+  [--sim] [--repo PASTA]` (mesmas regras) e `giano versao conferir vX.Y.Z`.
+- As releases/tags antigas `desktop-<data>-<commit>` (GIANO-10) ficam como histórico; a
+  primeira `vX.Y.Z` passa a ser a Latest.
+
 ## Interface (TUI)
 - Barra lateral com os projetos; área principal com a tabela de itens (ordenável e
   filtrável por tipo, status, prioridade e tag); painel de pré-visualização Markdown
