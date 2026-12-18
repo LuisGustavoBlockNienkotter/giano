@@ -97,10 +97,11 @@ class Store {
    * HTML export dialog. `itemIds`: items to preselect (`null` = all). `quick`: generate the
    * file right away with those items, without the options (no status change, no control date).
    */
-  exportHtml = $state<{ itemIds: number[] | null; quick: boolean } | null>(null);
+  /** `groupId`: opened from a group's screen (GIANO-18.3): `itemIds` are its items. */
+  exportHtml = $state<{ itemIds: number[] | null; quick: boolean; groupId?: number } | null>(null);
   /** Open a revision (collects a block of changes) or close the open one. */
   revisionDialog = $state<"open" | "close" | null>(null);
-  exportClaude = $state<{ noteIds: number[] | null } | null>(null);
+  exportClaude = $state<{ noteIds: number[] | null; groupId?: number } | null>(null);
   searchOpen = $state(false);
   /** Note to open when the notes view shows up (search result, quick note). */
   pendingNoteId = $state<number | null>(null);
@@ -321,6 +322,11 @@ class Store {
       if (auto.length) {
         const what = auto.length === 1 ? `${auto[0]} arquivado` : `${auto.length} itens arquivados`;
         this.toast(`Arquivamento automático: ${what} (concluídos há mais que o prazo do projeto).`, "info");
+      }
+      const groups = pv.auto_archived_groups ?? [];
+      if (groups.length) {
+        const what = groups.length === 1 ? `grupo ${groups[0]} arquivado` : `${groups.length} grupos arquivados (${groups.join(", ")})`;
+        this.toast(`Arquivamento automático: ${what}, com todos os itens concluídos e arquivados.`, "info");
       }
       if (this.viewRev != null && pv.rev === pv.latest_rev) this.viewRev = null;
     } catch (e) {

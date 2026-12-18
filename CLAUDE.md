@@ -202,6 +202,16 @@ desktop/
   `listar_grupos/criar_grupo/adicionar_ao_grupo/remover_do_grupo`. Views: `GroupView.svelte`
   (`store.view = "group"`, `store.groupId`), `AddToGroupDialog.svelte`; the row cells are
   shared by the list and the group (`lib/components/ItemCells.svelte`).
+- Groups in lists, search, export, archive (GIANO-18.3): `item_groups.archived` (V11) via
+  `GroupService.set_archived` (no revision; an archived group takes no items). Automatic:
+  `ItemService.auto_archive_all` (Python and Rust; `auto_archive` = its `.items`) also runs
+  `db/groups.archive_done` (ONE `UPDATE ... RETURNING`) for the groups of the items it just
+  archived: all their items archived, at least one done; `ProjectView.auto_archived_groups`.
+  Search: `db/groups.items_by_group_name` (one query) + `domain.group_search_snippet` (same
+  rules in both) after the FTS hits. Claude export `group_id` (`ClaudeOptions.group_id`),
+  HTML by group = `Exporter.group_keys` (CLI `--grupo`). Desktop: `ItemsView` filter
+  `filters.group` and `filters.byGroup` (sections, `ordered` = rows on screen); archived
+  groups are left out of the list's bar/filter/sections, not out of `store.groupOf`.
 - Group PRs and chats (GIANO-18.2, V12 `group_prs` + `project_chats.group_id`): a group PR is
   shown by every item of the group as its own. `db/prs` reads own + group PRs in one UNION
   (through `group_items`; `ItemPr.group_id/group_code` mark the group ones; a URL linked to

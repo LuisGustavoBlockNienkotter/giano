@@ -20,6 +20,10 @@
     Pencil,
     Layers,
     Check,
+    Archive,
+    ArchiveRestore,
+    FileCode2,
+    Sparkles,
   } from "@lucide/svelte";
   import { store } from "../lib/state.svelte";
   import { api, errorMessage } from "../lib/api";
@@ -28,6 +32,8 @@
     GROUP_BAR,
     GROUP_STATUS_CLASS,
     addToGroup,
+    exportGroupHtml,
+    setGroupArchived,
     groupColorLabel,
     groupStatusLabel,
     groupSummary,
@@ -324,6 +330,11 @@
           >
         {/if}
         <span class="chip {GROUP_STATUS_CLASS[summary.status]}">{groupStatusLabel(summary.status)}</span>
+        {#if group.archived}
+          <span class="chip bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400" title="Fora da barra lateral, do filtro e da lista agrupada; os itens continuam na lista">
+            <Archive size={11} /> Arquivado
+          </span>
+        {/if}
         <span class="flex-1"></span>
         <span class="flex items-center gap-2 text-[12px] text-zinc-500" title="Itens concluídos (os descartados e os arquivados ficam de fora)">
           <span class="h-1.5 w-28 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
@@ -331,7 +342,28 @@
           </span>
           <span class="tabular-nums">{summary.done}/{summary.total} concluídos</span>
         </span>
-        {#if !readOnly}
+        <button class="btn-ghost h-7 px-2" title="Exportar HTML dos itens do grupo" onclick={() => exportGroupHtml(group!)}>
+          <FileCode2 size={13} />
+        </button>
+        <button
+          class="btn-ghost h-7 px-2"
+          title="Exportar para o Claude só os itens do grupo, na ordem do grupo"
+          onclick={() => (store.exportClaude = { noteIds: null, groupId: group!.id })}
+        >
+          <Sparkles size={13} />
+        </button>
+        {#if !readOnly && group.archived}
+          <button class="btn-secondary h-7 px-2.5 text-[12.5px]" title="Volta o grupo para a barra lateral, o filtro e a lista agrupada" onclick={() => setGroupArchived(group!, false)}>
+            <ArchiveRestore size={13} /> Restaurar grupo
+          </button>
+        {:else if !readOnly}
+          <button
+            class="btn-ghost h-7 px-2"
+            title="Arquivar o grupo: sai da barra lateral, do filtro e da lista agrupada; os itens continuam na lista"
+            onclick={() => setGroupArchived(group!, true)}
+          >
+            <Archive size={13} />
+          </button>
           <button
             class="btn-secondary h-7 px-2.5 text-[12.5px]"
             title="Abre um chat novo, com o nome do grupo, que desenvolve os itens ainda por fazer na ordem do grupo, numa branch nova e com um PR só"

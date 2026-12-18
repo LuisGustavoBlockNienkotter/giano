@@ -217,6 +217,7 @@ pub fn run() {
             commands::add_to_group,
             commands::remove_from_group,
             commands::reorder_group,
+            commands::set_group_archived,
             commands::check_prs,
             commands::list_revisions,
             commands::open_revision,

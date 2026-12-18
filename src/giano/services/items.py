@@ -123,6 +123,15 @@ class GroupPrLinkResult:
     changed: list[ItemView] = field(default_factory=list)
 
 
+@dataclass
+class AutoArchiveResult:
+    """What ``auto_archive_all`` did: the items archived and the groups archived with them
+    (GIANO-18.3: every item of the group archived, at least one "Concluído")."""
+
+    items: list[ItemView] = field(default_factory=list)
+    groups: list[ItemGroup] = field(default_factory=list)
+
+
 class ItemService:
     def __init__(self, db: Database, clock: Callable[[], datetime] = datetime.now):
         self.db = db
@@ -510,18 +519,31 @@ class ItemService:
         "Concluído" for longer than its ``auto_archive_days``, all in ONE revision
         ("Arquivamento automático"; with an open revision, into it). Off, or an archived
         (read-only) project: nothing. One query finds them. Returns the archived items."""
+        return self.auto_archive_all(project).items
+
+    def auto_archive_all(self, project: Project) -> AutoArchiveResult:
+        """``auto_archive`` plus the groups (GIANO-18.3): a group of an item archived now is
+        archived too when all its items are archived and at least one is "Concluído" (one
+        statement; groups are not versioned). A group restored by hand stays restored: only
+        a new automatic archiving of one of its items archives it again."""
+        result = AutoArchiveResult()
         days = project.auto_archive_days
         if not days or not project.active:
-            return []
+            return result
         cutoff = (self.clock() - timedelta(days=days)).isoformat(timespec="seconds")
         due = repo.done_before(self.db, project.id, cutoff)
         if not due:
-            return []
+            return result
         with self.batch() as batch:
             saved = self._save_many([(v, replace(v.data, archived=True)) for v in due])
-            archived = [v for v in saved if v is not None]
-            batch.summary = f"Arquivamento automático: {len(archived)} itens"
-        return archived
+            result.items = [v for v in saved if v is not None]
+            batch.summary = f"Arquivamento automático: {len(result.items)} itens"
+            group_ids = groups_repo.archive_done(self.db, [v.item_id for v in result.items])
+            if group_ids:
+                result.groups = [
+                    g for g in groups_repo.for_project(self.db, project.id) if g.id in group_ids
+                ]
+        return result
 
     # -- control date (not versioned) ---------------------------------------
 

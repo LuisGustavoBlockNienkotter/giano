@@ -145,3 +145,50 @@ def used_colors(db: Database, project_id: int) -> list[str]:
         "SELECT color FROM item_groups WHERE project_id = ? AND archived = 0", (project_id,)
     )
     return [r[0] for r in rows]
+
+
+def set_archived(db: Database, group_id: int, archived: bool) -> None:
+    db.execute("UPDATE item_groups SET archived = ? WHERE id = ?", (int(archived), group_id))
+
+
+def archive_done(db: Database, item_ids: list[int]) -> list[int]:
+    """Automatic archiving of groups (GIANO-18.3): archive the groups of these items (just
+    archived automatically) that are not archived, whose items are all archived now and at
+    least one of them "Concluído". Returns their ids (one statement)."""
+    if not item_ids:
+        return []
+    marks = ", ".join("?" * len(item_ids))
+    rows = db.query(
+        "UPDATE item_groups SET archived = 1 WHERE archived = 0 "
+        f"AND id IN (SELECT group_id FROM group_items WHERE item_id IN ({marks})) "
+        "AND NOT EXISTS (SELECT 1 FROM group_items m JOIN item_versions v "
+        "  ON v.item_id = m.item_id AND v.rev_end IS NULL "
+        "  WHERE m.group_id = item_groups.id AND v.archived = 0) "
+        "AND EXISTS (SELECT 1 FROM group_items m JOIN item_versions v "
+        "  ON v.item_id = m.item_id AND v.rev_end IS NULL "
+        "  WHERE m.group_id = item_groups.id AND v.status = 'done') "
+        "RETURNING id",
+        tuple(item_ids),
+    )
+    return [int(r[0]) for r in rows]
+
+
+def items_by_group_name(db: Database, project_id: int | None = None):
+    """The current items of every group that is not archived, with the group's number and
+    name (search by group name, GIANO-18.3: the name is matched by the caller). One query."""
+    sql = (
+        "SELECT i.id AS item_id, p.id AS project_id, "
+        "p.code || '-' || i.number "
+        "  || CASE WHEN i.addendum > 0 THEN '.' || i.addendum ELSE '' END AS code, "
+        "v.title, v.status, v.archived, g.number AS group_number, g.name AS group_name "
+        "FROM item_groups g JOIN group_items m ON m.group_id = g.id "
+        "JOIN items i ON i.id = m.item_id "
+        "JOIN item_versions v ON v.item_id = i.id AND v.rev_end IS NULL "
+        "JOIN projects p ON p.id = g.project_id "
+        "WHERE g.archived = 0"
+    )
+    params: list = []
+    if project_id is not None:
+        sql += " AND g.project_id = ?"
+        params.append(project_id)
+    return db.query(sql + " ORDER BY p.code, g.number, m.position", params)

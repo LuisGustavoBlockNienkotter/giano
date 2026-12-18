@@ -155,11 +155,18 @@ def export_claude(
     copiar: Annotated[
         bool, typer.Option("--copiar/--sem-copiar", help="Copia o conteúdo para a área de transferência.")
     ] = True,
+    grupo: Annotated[
+        Optional[str],
+        typer.Option("--grupo", "-g", help="Só os itens deste grupo (G1, 1 ou o nome), na ordem do grupo."),
+    ] = None,
 ) -> None:
     """Gera um .md para analisar as anotações com o Claude e copia para a área de transferência."""
     g = _giano(ctx)
     try:
-        result = g.exports.export_claude(projeto, desde, todas, sem_projeto, saida)
+        group_id = g.groups.find(g.projects.require(projeto).id, grupo).id if grupo else None
+        result = g.exports.export_claude(
+            projeto, desde, todas, sem_projeto, saida, group_id=group_id
+        )
     except ValidationError as exc:
         _fail(str(exc))
         return
@@ -191,6 +198,10 @@ def export_html(
             help="Itens a incluir, ex.: 1,3-5 ou 33.1 para um adendo (padrão: todos).",
         ),
     ] = None,
+    grupo: Annotated[
+        Optional[str],
+        typer.Option("--grupo", "-g", help="Só os itens deste grupo (G1, 1 ou o nome; em vez de --itens)."),
+    ] = None,
     em_desenvolvimento: Annotated[
         bool,
         typer.Option(
@@ -210,7 +221,11 @@ def export_html(
     """Gera um HTML autocontido da lista de um projeto numa revisão."""
     g = _giano(ctx)
     try:
+        if itens and grupo:
+            raise ValidationError("Use --itens ou --grupo, não os dois.")
         numbers = parse_item_keys(itens) if itens else None
+        if grupo:
+            numbers = g.exports.group_keys(g.groups.find(g.projects.require(projeto).id, grupo).id)
         result = g.exports.export_html(
             projeto, rev, saida, alteracoes, comparar_com, numbers,
             mark_in_progress=em_desenvolvimento, control_date=data_controle,
@@ -285,13 +300,17 @@ def projeto_arquivamento(
             markup=False, highlight=False,
         )
         if executar:
-            archived = g.items.auto_archive(p)
+            done = g.items.auto_archive_all(p)
+            archived = done.items
             if archived:
                 codes = ", ".join(v.code for v in archived)
                 console.print(f"Arquivados (Rev. {archived[0].rev_start}): {codes}.",
                               markup=False, highlight=False)
             else:
                 console.print("Nenhum item a arquivar.")
+            if done.groups:
+                names = ", ".join(f"{x.code} {x.name}" for x in done.groups)
+                console.print(f"Grupos arquivados: {names}.", markup=False, highlight=False)
     except ValidationError as exc:
         _fail(str(exc))
 
@@ -978,12 +997,15 @@ def grupo_criar(
 def grupo_listar(
     ctx: typer.Context,
     projeto: Annotated[str, typer.Option("--projeto", "-p", help="Sigla do projeto.")],
+    arquivados: Annotated[
+        bool, typer.Option("--arquivados", help="Inclui os grupos arquivados.")
+    ] = False,
 ) -> None:
-    """Lista os grupos de um projeto (uma linha por grupo)."""
+    """Lista os grupos de um projeto (uma linha por grupo; sem os arquivados)."""
     g = _giano(ctx)
     try:
         p = g.projects.require(projeto)
-        groups = g.groups.list(p.id)
+        groups = [x for x in g.groups.list(p.id) if arquivados or not x.archived]
         items = g.items.list_items(p.id)
     except ValidationError as exc:
         _fail(str(exc))
@@ -1082,6 +1104,38 @@ def grupo_excluir(
         _fail(str(exc))
         return
     console.print(f"Grupo {group.code} excluído: {group.name}.", markup=False, highlight=False)
+
+
+def _set_group_archived(ctx: typer.Context, grupo: str, projeto: str, archived: bool) -> None:
+    g = _giano(ctx)
+    try:
+        p = g.projects.require(projeto)
+        group = g.groups.set_archived(g.groups.find(p.id, grupo).id, archived)
+    except ValidationError as exc:
+        _fail(str(exc))
+        return
+    what = "arquivado" if archived else "restaurado"
+    console.print(f"Grupo {group.code} {what}: {group.name}.", markup=False, highlight=False)
+
+
+@grupo_app.command("arquivar")
+def grupo_arquivar(
+    ctx: typer.Context,
+    grupo: Annotated[str, typer.Argument(help=GRUPO_HELP)],
+    projeto: Annotated[str, typer.Option("--projeto", "-p", help="Sigla do projeto.")],
+) -> None:
+    """Arquiva um grupo: sai das listas e do filtro; os itens continuam na lista e no grupo."""
+    _set_group_archived(ctx, grupo, projeto, True)
+
+
+@grupo_app.command("restaurar")
+def grupo_restaurar(
+    ctx: typer.Context,
+    grupo: Annotated[str, typer.Argument(help=GRUPO_HELP)],
+    projeto: Annotated[str, typer.Option("--projeto", "-p", help="Sigla do projeto.")],
+) -> None:
+    """Restaura um grupo arquivado."""
+    _set_group_archived(ctx, grupo, projeto, False)
 
 
 @grupo_app.command("adicionar")

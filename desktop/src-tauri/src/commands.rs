@@ -288,6 +288,8 @@ pub struct ProjectView {
     pr_summary: std::collections::BTreeMap<i64, giano_core::domain::PrSummary>,
     /// Codes of the items archived automatically by this load (GIANO-4): a toast.
     auto_archived: Vec<String>,
+    /// The groups archived with them (GIANO-18.3), `G1 · nome`.
+    auto_archived_groups: Vec<String>,
     /// The groups of the project with their members (GIANO-18; not versioned: the same at
     /// every revision). One query.
     groups: Vec<ItemGroup>,
@@ -305,17 +307,24 @@ pub async fn load_project(app: AppHandle, project_id: i64, rev: Option<i64>) -> 
     // Automatic archiving (GIANO-4) runs when the current list is shown (open, F5): a reader
     // finds the due items (one query when the project has a deadline, none otherwise) and the
     // writer is only taken when there are some.
-    let auto_archived = if rev.is_none() {
+    let (auto_archived, auto_archived_groups) = if rev.is_none() {
         let p = project.clone();
         let due = read(&app, move |g| Ok(!g.items().auto_archive_due(&p)?.is_empty())).await?;
         if due {
             let p = project.clone();
-            run(&app, move |g| Ok(g.items().auto_archive(&p)?.iter().map(|v| v.code()).collect())).await?
+            run(&app, move |g| {
+                let r = g.items().auto_archive_all(&p)?;
+                Ok((
+                    r.items.iter().map(|v| v.code()).collect::<Vec<_>>(),
+                    r.groups.iter().map(|x| format!("{} · {}", x.code, x.name)).collect::<Vec<_>>(),
+                ))
+            })
+            .await?
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         }
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
     read(&app, move |g| {
         let items = g.items();
@@ -329,6 +338,7 @@ pub async fn load_project(app: AppHandle, project_id: i64, rev: Option<i64>) -> 
             pr_summary: prs.iter().filter_map(|(id, p)| Some((*id, giano_core::domain::pr_summary(p)?))).collect(),
             prs,
             auto_archived,
+            auto_archived_groups,
             revision: items.revision(project_id, rev)?,
             project,
             latest_rev,
@@ -733,6 +743,17 @@ pub async fn remove_from_group(app: AppHandle, project_id: i64, item_ids: Vec<i6
     .await
 }
 
+/// Archive a group (it leaves the sidebar, the filter and the grouped list; its items stay) or
+/// restore it (GIANO-18.3). No revision.
+#[tauri::command]
+pub async fn set_group_archived(app: AppHandle, group_id: i64, archived: bool) -> CmdResult<Patched<ItemGroup>> {
+    run(&app, move |g| {
+        let group = g.groups().set_archived(group_id, archived)?;
+        Ok(Patched { patch: Some(groups_patch(g, group.project_id, vec![group.clone()], Vec::new())?), value: group })
+    })
+    .await
+}
+
 /// The new order of a group's items (all of them).
 #[tauri::command]
 pub async fn reorder_group(app: AppHandle, group_id: i64, item_ids: Vec<i64>) -> CmdResult<Patched<ItemGroup>> {
@@ -990,9 +1011,10 @@ pub async fn export_claude(
     all_notes: bool,
     include_unassigned: bool,
     note_ids: Option<Vec<i64>>,
+    group_id: Option<i64>,
 ) -> CmdResult<ExportOutcome> {
     read(&app, move |g| {
-        let opts = ClaudeOptions { since, all_notes, include_unassigned, note_ids, output: None };
+        let opts = ClaudeOptions { since, all_notes, include_unassigned, note_ids, output: None, group_id };
         let r = g.exports().export_claude(&project_code, &opts)?;
         Ok(ExportOutcome {
             path: r.path,

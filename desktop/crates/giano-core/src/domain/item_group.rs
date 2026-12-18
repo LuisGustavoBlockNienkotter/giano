@@ -53,6 +53,37 @@ pub fn parse_group_number(text: &str) -> Option<i64> {
     re(&RE, r"(?i)^(?:[A-Z][A-Z0-9]{0,9}-)?G?(\d+)$").captures(text.trim()).and_then(|c| c[1].parse().ok())
 }
 
+/// Search by group name (GIANO-18.3): `None` when `text` does not find the group, else
+/// `Grupo G1 · [Feature] grupos` (the words found between `[ ]`, like the FTS snippets). Every
+/// word of `text` must start a word of the name (case and accents ignored), or be the code
+/// (`g1`). Same rules as `domain.group_search_snippet` in Python.
+pub fn group_search_snippet(number: i64, name: &str, text: &str) -> Option<String> {
+    static WORD: OnceLock<Regex> = OnceLock::new();
+    let word = re(&WORD, r"\w+");
+    let tokens: Vec<String> = word.find_iter(&fold(text)).map(|m| m.as_str().to_string()).collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let folded: Vec<Vec<String>> =
+        words.iter().map(|w| word.find_iter(&fold(w)).map(|m| m.as_str().to_string()).collect()).collect();
+    let code = format!("g{number}");
+    let mut hit = vec![false; words.len()];
+    for t in &tokens {
+        let found: Vec<usize> =
+            folded.iter().enumerate().filter(|(_, parts)| parts.iter().any(|p| p.starts_with(t.as_str()))).map(|(i, _)| i).collect();
+        if found.is_empty() && *t != code {
+            return None;
+        }
+        for i in found {
+            hit[i] = true;
+        }
+    }
+    let marked: Vec<String> =
+        words.iter().enumerate().map(|(i, w)| if hit[i] { format!("[{w}]") } else { w.to_string() }).collect();
+    Some(format!("Grupo G{number} · {}", marked.join(" ")))
+}
+
 choice_enum!(
     /// The status of a group, derived from its items (`group_summary`).
     GroupStatus {

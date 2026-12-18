@@ -2,8 +2,9 @@
 
 use serde::Serialize;
 
+use crate::db::groups as groups_repo;
 use crate::db::search as repo;
-use crate::domain::{ItemStatus, NoteStatus};
+use crate::domain::{group_search_snippet, ItemStatus, NoteStatus};
 use crate::error::Result;
 use crate::services::Giano;
 
@@ -54,6 +55,32 @@ impl<'g> SearchService<'g> {
                 archived,
                 snippet: flat(r.get("snippet")),
             });
+        }
+        // Items of a group found by its name (GIANO-18.3), after the full-text ones.
+        if repo::fts_query(text).is_some() {
+            let mut seen: std::collections::HashSet<i64> = hits.iter().map(|h: &SearchHit| h.id).collect();
+            for r in groups_repo::items_by_group_name(&self.g.db, project_id)? {
+                let id: i64 = r.get("item_id");
+                if seen.contains(&id) || hits.len() as i64 >= limit {
+                    continue;
+                }
+                let name: String = r.get("group_name");
+                let Some(snippet) = group_search_snippet(r.get("group_number"), &name, text) else { continue };
+                seen.insert(id);
+                let status: String = r.get("status");
+                let archived: bool = r.get("archived");
+                let label = ItemStatus::from_value(&status).map_or(status.clone(), |s| s.label().to_string());
+                hits.push(SearchHit {
+                    kind: HitKind::Item,
+                    id,
+                    project_id: Some(r.get("project_id")),
+                    label: r.get("code"),
+                    title: r.get("title"),
+                    status: if archived { format!("{label} (arquivado)") } else { label },
+                    archived,
+                    snippet,
+                });
+            }
         }
         for r in repo::search_notes(&self.g.db, text, project_id, limit)? {
             let date: String = r.get("note_date");

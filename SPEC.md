@@ -149,8 +149,28 @@ Cada projeto tem a sua lista. Cada item tem:
   "PR do grupo". MCP: `vincular_pr` aceita `grupo` no lugar de `codigos`.
 - Banco: `group_prs` (group_id, url, created_at, state/merged_at/checked_at como em V9) e
   `project_chats.group_id` (V12).
-- Próximas entregas: lista agrupada, filtro, busca, exportação e arquivamento de grupos
-  (GIANO-18.3); `@grupo` no chat e grupos sugeridos pelo Claude (GIANO-18.4).
+- **Lista, filtro e busca** (GIANO-18.3, app desktop): filtro "Grupo" na lista (um grupo ou
+  "Sem grupo") e botão **Agrupar**: seções recolhíveis por grupo (cor, código, nome, progresso
+  e "Abrir grupo"), na ordem dos grupos, com os itens sem grupo numa seção própria no fim. O
+  filtro de texto da lista e a **busca** (Ctrl K, também na TUI e no CLI) encontram os itens
+  pelo nome (ou código `G1`) do grupo: cada palavra buscada deve começar uma palavra do nome;
+  o trecho mostra "Grupo G1 · [nome]".
+- **Exportar por grupo**: na tela do grupo, "Exportar HTML" (o diálogo começa com os itens do
+  grupo selecionados; nele, "Só o grupo…" seleciona os itens de qualquer grupo) e "Exportar
+  para o Claude" (a seção 2 vira "Grupo G1 — nome", com a descrição do grupo e só os itens
+  dele, não arquivados, na ordem do grupo; arquivo `giano_SIGLA_G1_claude_DATA.md`). CLI:
+  `giano export html -p SIGLA --grupo G1` (em vez de `--itens`) e `giano export claude -p
+  SIGLA --grupo G1`.
+- **Arquivar o grupo** (não gera revisão): sai da barra lateral (fica em "Grupos arquivados",
+  recolhido), do filtro, da lista agrupada, da barra de cor da lista e da busca; os itens
+  continuam na lista e no grupo (o chip do detalhe mostra "(arquivado)"); a cor fica livre e
+  o grupo não recebe itens até ser restaurado. **Automático**: junto com o arquivamento
+  automático dos itens (GIANO-4), um grupo de um item arquivado nessa vez é arquivado quando
+  todos os itens dele estão arquivados e ao menos um está "Concluído" (toast no app; `giano
+  projeto arquivamento --executar` lista os grupos). Um grupo restaurado à mão continua
+  restaurado. CLI: `giano grupo arquivar|restaurar G1 -p SIGLA`; `grupo listar` omite os
+  arquivados (`--arquivados` os inclui).
+- Próxima entrega: `@grupo` no chat e grupos sugeridos pelo Claude (GIANO-18.4).
 
 ### Arquivo de itens
 - Um item pode ser **arquivado manualmente**: sai da lista normal

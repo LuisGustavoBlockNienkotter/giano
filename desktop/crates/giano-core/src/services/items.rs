@@ -145,6 +145,14 @@ pub struct GroupPrLinkResult {
     pub changed: Vec<ItemView>,
 }
 
+/// What `auto_archive_all` did: the items archived and the groups archived with them
+/// (GIANO-18.3: every item of the group archived, at least one "Concluído").
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct AutoArchived {
+    pub items: Vec<ItemView>,
+    pub groups: Vec<crate::domain::ItemGroup>,
+}
+
 fn archived_read_only(view: &ItemView) -> Error {
     Error::validation(format!("{} está arquivado: restaure-o para a lista antes de editar.", view.code()))
 }
@@ -683,9 +691,17 @@ impl<'g> ItemService<'g> {
     /// automático"; with an open revision, into it). Off, or an archived (read-only) project:
     /// nothing. One query finds them (`repo::done_before`). Returns the archived items.
     pub fn auto_archive(&self, project: &Project) -> Result<Vec<ItemView>> {
+        Ok(self.auto_archive_all(project)?.items)
+    }
+
+    /// `auto_archive` plus the groups (GIANO-18.3): a group of an item archived now is archived
+    /// too when all its items are archived and at least one is "Concluído" (one statement;
+    /// groups are not versioned). A group restored by hand stays restored: only a new automatic
+    /// archiving of one of its items archives it again.
+    pub fn auto_archive_all(&self, project: &Project) -> Result<AutoArchived> {
         let due = self.auto_archive_due(project)?;
         if due.is_empty() {
-            return Ok(due);
+            return Ok(AutoArchived::default());
         }
         self.batch("", || {
             let pairs = due
@@ -695,9 +711,16 @@ impl<'g> ItemService<'g> {
                     (v, data)
                 })
                 .collect();
-            let archived: Vec<ItemView> = self.save_many(pairs, None)?.into_iter().flatten().collect();
-            self.set_batch_summary(&format!("Arquivamento automático: {} itens", archived.len()));
-            Ok(archived)
+            let items: Vec<ItemView> = self.save_many(pairs, None)?.into_iter().flatten().collect();
+            self.set_batch_summary(&format!("Arquivamento automático: {} itens", items.len()));
+            let ids: Vec<i64> = items.iter().map(|v| v.item_id).collect();
+            let group_ids = crate::db::groups::archive_done(self.db(), &ids)?;
+            let groups = if group_ids.is_empty() {
+                Vec::new()
+            } else {
+                crate::db::groups::for_project(self.db(), project.id)?.into_iter().filter(|g| group_ids.contains(&g.id)).collect()
+            };
+            Ok(AutoArchived { items, groups })
         })
     }
 

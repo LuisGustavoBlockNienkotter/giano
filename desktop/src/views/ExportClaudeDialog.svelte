@@ -8,8 +8,11 @@
   import { store } from "../lib/state.svelte";
   import type { ExportOutcome } from "../lib/types";
 
-  let { noteIds: noteIdsProp }: { noteIds: number[] | null } = $props();
+  let { noteIds: noteIdsProp, groupId: groupIdProp = null }: { noteIds: number[] | null; groupId?: number | null } = $props();
   const noteIds = untrack(() => noteIdsProp);
+  // From a group's screen (GIANO-18.3): the list is only the group's items, in its order.
+  const groupId = untrack(() => groupIdProp);
+  const group = groupId == null ? null : (store.pv?.groups.find((g) => g.id === groupId) ?? null);
 
   const project = store.project!;
   let allNotes = $state(false);
@@ -26,6 +29,7 @@
         allNotes: noteIds ? false : allNotes,
         includeUnassigned: noteIds ? false : includeUnassigned,
         noteIds,
+        groupId,
       }),
     );
     if (!outcome) return;
@@ -41,7 +45,9 @@
 
 <Modal
   title="Exportar para o Claude"
-  subtitle="{project.code} · contexto, lista atual, anotações e o pedido de análise (editável nas configurações)"
+  subtitle={group
+    ? `${project.code} · grupo ${group.code} ${group.name}: contexto, itens do grupo, anotações e o pedido de análise`
+    : `${project.code} · contexto, lista atual, anotações e o pedido de análise (editável nas configurações)`}
   onclose={() => (store.exportClaude = null)}
 >
   {#if result}
