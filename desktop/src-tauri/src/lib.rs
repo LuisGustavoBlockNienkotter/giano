@@ -74,6 +74,8 @@ pub struct AppState {
     pub error: Mutex<Option<String>>,
     /// Cancel flag of the repository check running (pull + Claude), if any.
     pub repo_check: Mutex<Option<Arc<AtomicBool>>>,
+    /// Cancel flag of "Sugerir grupos" (Claude) running, if any.
+    pub group_suggest: Mutex<Option<Arc<AtomicBool>>>,
     /// Claude Code processes of the open chats, by chat id.
     pub chats: Mutex<HashMap<i64, Arc<Session>>>,
     /// When the session file of a chat was last seen by the app (read, or written by its own
@@ -178,6 +180,7 @@ pub fn run() {
             db: RwLock::new(giano.map(|g| Arc::new(Db::new(g)))),
             error: Mutex::new(error),
             repo_check: Mutex::new(None),
+            group_suggest: Mutex::new(None),
             chats: Mutex::new(HashMap::new()),
             chat_seen: Mutex::new(HashMap::new()),
             startup: Mutex::new((startup.project_id.is_some() || startup.updated).then_some(startup)),
@@ -249,6 +252,8 @@ pub fn run() {
             commands::list_repo_checks,
             commands::run_repo_check,
             commands::cancel_repo_check,
+            commands::suggest_groups,
+            commands::cancel_suggest_groups,
             commands::repo_files_exist,
             commands::open_repo_file,
             commands::set_local_setting,

@@ -19,6 +19,7 @@
   import ExportClaudeDialog from "./views/ExportClaudeDialog.svelte";
   import SearchPalette from "./views/SearchPalette.svelte";
   import AddToGroupDialog from "./views/AddToGroupDialog.svelte";
+  import SuggestGroupsDialog from "./views/SuggestGroupsDialog.svelte";
   import GroupView from "./views/GroupView.svelte";
   import Overlays from "./lib/components/Overlays.svelte";
 
@@ -137,5 +138,6 @@
 {#if store.exportClaude}<ExportClaudeDialog noteIds={store.exportClaude?.noteIds ?? null} groupId={store.exportClaude?.groupId ?? null} />{/if}
 {#if store.searchOpen}<SearchPalette />{/if}
 {#if store.addToGroup}<AddToGroupDialog itemIds={store.addToGroup.itemIds} />{/if}
+{#if store.suggestGroups && store.pv}{#key store.pv.project.id}<SuggestGroupsDialog />{/key}{/if}
 {#if store.checkDialog}{#key store.checkDialog.id}<CheckDialog check={store.checkDialog} />{/key}{/if}
 <Overlays />

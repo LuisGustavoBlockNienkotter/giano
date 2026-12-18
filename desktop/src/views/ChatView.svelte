@@ -35,7 +35,8 @@
   import { developGroupPrompt, developGroupTitle, developPrompt, developTitle, groupItemsToDevelop } from "../lib/develop";
   import { listBreak } from "../lib/lists";
   import Badges from "../lib/components/Badges.svelte";
-  import type { BackgroundTask, ChatEntry, ChatEvent, ChatMode, ItemView, PermissionRequest, ProjectChat, RepoInfo } from "../lib/types";
+  import { GROUP_BAR, GROUP_CHIP } from "../lib/groups";
+  import type { BackgroundTask, ChatEntry, ChatEvent, ChatMode, CitedGroup, ItemGroup, ItemView, PermissionRequest, ProjectChat, RepoInfo } from "../lib/types";
 
   /** Shown entries: the conversation plus what this screen adds (turn info, errors). */
   type Shown = ChatEntry | { kind: "turn"; text: string } | { kind: "error"; text: string };
@@ -64,6 +65,10 @@
   let linking = $state(false);
   /** Items cited in the message being written (chips); their content goes along. */
   let cited = $state<ItemView[]>([]);
+  /** Groups cited with `@G1` (GIANO-18.4): their items not archived go along. */
+  let citedGroups = $state<ItemGroup[]>([]);
+  /** Group chips opened to show their items (`<entry index>:<code>`, `composer:<code>`). */
+  let openGroups = $state<Record<string, boolean>>({});
   /** The `@...` being typed (autocomplete of items). */
   let mention = $state<{ start: number; query: string } | null>(null);
   let mentionIndex = $state(0);
@@ -121,6 +126,7 @@
       chats = [];
       repo = null;
       cited = [];
+      citedGroups = [];
       mention = null;
       if (id == null) return;
       loadChats(true);
@@ -294,13 +300,18 @@
   async function send(title: string | null = null, groupId: number | null = null) {
     const text = draft.trim();
     const items = cited;
-    if ((!text && !items.length) || busy || sending || projectId == null) return;
+    const groups = citedGroups;
+    if ((!text && !items.length && !groups.length) || busy || sending || projectId == null) return;
     const pid = projectId;
     const id = currentId;
     sending = true;
-    entries.push({ kind: "user", text, cited: items.map((v) => v.code) });
+    // Shown at once like the transcript will show it: the groups' items among the cited ones.
+    const shownGroups: CitedGroup[] = groups.map((g) => ({ code: g.code, name: g.name, items: groupItems(g).map((v) => v.code) }));
+    const codes = [...new Set([...items.map((v) => v.code), ...shownGroups.flatMap((g) => g.items)])];
+    entries.push({ kind: "user", text, cited: codes, groups: shownGroups });
     draft = "";
     cited = [];
+    citedGroups = [];
     mention = null;
     if (id != null) store.chatBusy = { ...store.chatBusy, [id]: true };
     if (id == null) {
@@ -309,7 +320,16 @@
     }
     await scrollToEnd(true);
     try {
-      const chat = await api.chatSend(pid, id, text, items.map((v) => v.item_id), mode, id == null ? title : null, id == null ? groupId : null);
+      const chat = await api.chatSend(
+        pid,
+        id,
+        text,
+        items.map((v) => v.item_id),
+        mode,
+        id == null ? title : null,
+        id == null ? groupId : null,
+        groups.map((g) => g.id),
+      );
       if (id == null) {
         store.chatModes = { ...store.chatModes, [String(chat.id)]: mode };
         store.chatBusy = { ...store.chatBusy, [chat.id]: true };
@@ -323,6 +343,7 @@
       entries.pop();
       draft = text;
       cited = items;
+      citedGroups = groups;
       store.toast(errorMessage(e), "error");
       if (isConflict(e) && id != null) await reload(id);
     } finally {
@@ -436,6 +457,33 @@
       .map((x) => x.v);
   });
 
+  /** The items of a group that go along when it is cited: not archived, in the group's order. */
+  function groupItems(g: ItemGroup): ItemView[] {
+    return g.members.map((m) => store.itemsById.get(m.item_id)).filter((v): v is ItemView => !!v && !v.data.archived);
+  }
+
+  /** Groups matching the `@` (GIANO-18.4): by code (`@g2`, `@2`) or name; archived ones only
+   * with "Mostrar todos". Shown before the items. */
+  let mentionGroups = $derived.by(() => {
+    if (!mention) return [];
+    const q = fold(mention.query.trim());
+    const rank = (g: ItemGroup): number => {
+      if (!q) return 2;
+      const code = fold(g.code);
+      if (code === q || code === `g${q}`) return 0;
+      if (code.startsWith(q)) return 1;
+      if (fold(g.name).includes(q)) return 2;
+      return -1;
+    };
+    return (store.pv?.groups ?? [])
+      .filter((g) => (mentionAll || !g.archived) && !citedGroups.some((c) => c.id === g.id))
+      .map((g) => ({ g, r: rank(g) }))
+      .filter((x) => x.r >= 0)
+      .sort((a, b) => a.r - b.r || Number(a.g.archived) - Number(b.g.archived) || b.g.number - a.g.number)
+      .map((x) => x.g)
+      .slice(0, q ? 4 : 3);
+  });
+
   /** Items offered: only the open ones, unless "Mostrar todos" was chosen. */
   let mentionItems = $derived((mentionAll ? mentionMatches : mentionMatches.filter(isOpenItem)).slice(0, 8));
 
@@ -443,7 +491,7 @@
   let mentionHidden = $derived(mentionAll ? 0 : mentionMatches.filter((v) => !isOpenItem(v)).length);
 
   /** Options reachable by the keyboard: the items, then "Mostrar todos" when something is hidden. */
-  let mentionOptions = $derived(mentionItems.length + (mentionHidden ? 1 : 0));
+  let mentionOptions = $derived(mentionGroups.length + mentionItems.length + (mentionHidden ? 1 : 0));
 
   function showAllMentions() {
     mentionAll = true;
@@ -471,6 +519,23 @@
     const insert = `${v.code}${after.startsWith(" ") ? "" : " "}`;
     draft = before + insert + after;
     cite([v]);
+    mention = null;
+    const pos = before.length + insert.length;
+    tick().then(() => {
+      textarea?.focus();
+      textarea?.setSelectionRange(pos, pos);
+    });
+  }
+
+  /** The `@...` becomes the group's code and the group a chip (its items go when sent). */
+  function pickGroup(g: ItemGroup) {
+    if (!mention || !textarea) return;
+    const caret = textarea.selectionStart ?? draft.length;
+    const before = draft.slice(0, mention.start);
+    const after = draft.slice(caret);
+    const insert = `${g.code}${after.startsWith(" ") ? "" : " "}`;
+    draft = before + insert + after;
+    if (!citedGroups.some((c) => c.id === g.id)) citedGroups = [...citedGroups, g];
     mention = null;
     const pos = before.length + insert.length;
     tick().then(() => {
@@ -523,12 +588,13 @@
       }
       if (sending) return store.toast("Aguarde a mensagem anterior ser enviada.", "info");
       // What was being written stays in the composer after the new chat starts.
-      const kept = { draft, cited };
+      const kept = { draft, cited, citedGroups };
       await openChat(null);
       draft = prompt;
       cited = items_;
+      citedGroups = [];
       await send(title, req.groupId);
-      if (!draft && !cited.length) ({ draft, cited } = kept);
+      if (!draft && !cited.length) ({ draft, cited, citedGroups } = kept);
     });
   });
 
@@ -543,7 +609,9 @@
       if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         const i = Math.min(mentionIndex, n - 1);
-        if (i < mentionItems.length) pick(mentionItems[i]);
+        const ng = mentionGroups.length;
+        if (i < ng) pickGroup(mentionGroups[i]);
+        else if (i - ng < mentionItems.length) pick(mentionItems[i - ng]);
         else showAllMentions();
         return;
       }
@@ -769,13 +837,45 @@
 
         {#each entries as e, i (i)}
           {#if e.kind === "user"}
+            {@const loose = e.cited.filter((c) => !e.groups?.some((cg) => cg.items.includes(c)))}
             <div class="flex flex-col items-end gap-1 pt-2">
               {#if e.text}
                 <div class="max-w-[85%] rounded-2xl rounded-br-md bg-accent-50 px-3.5 py-2 text-[13.5px] whitespace-pre-wrap text-zinc-900 select-text dark:bg-accent-500/15 dark:text-zinc-100">{e.text}</div>
               {/if}
-              {#if e.cited?.length}
+              {#if e.groups?.length}
+                <div class="flex max-w-[85%] flex-col items-end gap-1">
+                  {#each e.groups as cg (cg.code)}
+                    {@const gkey = `${i}:${cg.code}`}
+                    {@const live = store.pv?.groups.find((x) => x.code === cg.code)}
+                    <button
+                      class="chip gap-1.5 {live ? GROUP_CHIP[live.color] : 'bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300'}"
+                      title="Grupo citado: o conteúdo dos seus itens foi junto com a mensagem. Clique para ver os itens."
+                      onclick={() => (openGroups[gkey] = !openGroups[gkey])}
+                    >
+                      {#if live}<span class="h-2 w-2 shrink-0 rounded-full {GROUP_BAR[live.color]}"></span>{/if}
+                      <span class="code">{cg.code}</span><span class="max-w-48 truncate">{cg.name}</span>
+                      <span class="opacity-70">· {cg.items.length === 1 ? "1 item" : `${cg.items.length} itens`}</span>
+                      <ChevronRight size={11} class="transition-transform {openGroups[gkey] ? 'rotate-90' : ''}" />
+                    </button>
+                    {#if openGroups[gkey]}
+                      <div class="flex flex-wrap justify-end gap-1">
+                        {#each cg.items as code (code)}
+                          {@const v = store.pv?.items.find((x) => x.code === code)}
+                          <button
+                            class="chip gap-1 bg-white text-zinc-600 ring-1 ring-zinc-200 ring-inset hover:text-accent-600 dark:bg-zinc-900 dark:text-zinc-300 dark:ring-zinc-700"
+                            onclick={() => openItem(code)}
+                          >
+                            <AtSign size={11} /> <span class="code">{code}</span>{#if v}<span class="max-w-48 truncate">{v.data.title}</span>{/if}
+                          </button>
+                        {/each}
+                      </div>
+                    {/if}
+                  {/each}
+                </div>
+              {/if}
+              {#if loose.length}
                 <div class="flex max-w-[85%] flex-wrap justify-end gap-1">
-                  {#each e.cited as code (code)}
+                  {#each loose as code (code)}
                     {@const v = store.pv?.items.find((x) => x.code === code)}
                     <button
                       class="chip gap-1 bg-white text-zinc-600 ring-1 ring-zinc-200 ring-inset hover:text-accent-600 dark:bg-zinc-900 dark:text-zinc-300 dark:ring-zinc-700"
@@ -893,6 +993,33 @@
           <button class="btn-secondary h-8 shrink-0" onclick={() => (store.restartOffer = null)}>Agora não</button>
         </div>
       {/if}
+      {#if citedGroups.length}
+        <div class="mx-auto mb-2 flex max-w-3xl flex-col gap-1">
+          {#each citedGroups as g (g.id)}
+            {@const gitems = groupItems(g)}
+            {@const gkey = `composer:${g.code}`}
+            <div class="flex flex-wrap items-center gap-1">
+              <span class="chip gap-1.5 pr-1 {GROUP_CHIP[g.color]}" title="Grupo citado: o conteúdo atual dos seus itens não arquivados vai junto com a mensagem">
+                <span class="h-2 w-2 shrink-0 rounded-full {GROUP_BAR[g.color]}"></span>
+                <span class="code">{g.code}</span>
+                <span class="max-w-56 truncate">{g.name}</span>
+                <button class="flex items-center gap-0.5 rounded px-0.5 opacity-80 hover:opacity-100" title="Ver os itens do grupo" onclick={() => (openGroups[gkey] = !openGroups[gkey])}>
+                  · {gitems.length === 1 ? "1 item" : `${gitems.length} itens`}
+                  <ChevronRight size={11} class="transition-transform {openGroups[gkey] ? 'rotate-90' : ''}" />
+                </button>
+                <button class="rounded p-0.5 hover:bg-black/5 dark:hover:bg-white/10" title="Tirar" onclick={() => (citedGroups = citedGroups.filter((c) => c.id !== g.id))}><X size={11} /></button>
+              </span>
+              {#if openGroups[gkey]}
+                {#each gitems as v (v.item_id)}
+                  <span class="chip gap-1 bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"><span class="code">{v.code}</span><span class="max-w-48 truncate">{v.data.title}</span></span>
+                {:else}
+                  <span class="text-[12px] text-zinc-400">Nenhum item (não arquivado) no grupo.</span>
+                {/each}
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
       {#if cited.length}
         <div class="mx-auto mb-2 flex max-w-3xl flex-wrap gap-1">
           {#each cited as v (v.item_id)}
@@ -907,9 +1034,27 @@
       <div class="relative mx-auto flex max-w-3xl items-end gap-2">
         {#if mention && mentionOptions}
           <div class="card absolute right-11 bottom-full left-0 z-20 mb-1 overflow-hidden py-1 shadow-lg ring-1 ring-black/5" role="listbox">
-            {#each mentionItems as v, i (v.item_id)}
+            {#each mentionGroups as g, i (g.id)}
+              {@const n = groupItems(g).length}
               <button
                 class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] {i === mentionIndex ? 'bg-accent-50 dark:bg-accent-500/15' : ''}"
+                role="option"
+                aria-selected={i === mentionIndex}
+                title="Cita o grupo inteiro: vão junto os seus itens não arquivados"
+                onmousedown={(e) => e.preventDefault()}
+                onmouseenter={() => (mentionIndex = i)}
+                onclick={() => pickGroup(g)}
+              >
+                <span class="flex w-20 shrink-0 items-center gap-1.5"><span class="h-2.5 w-2.5 shrink-0 rounded-full {GROUP_BAR[g.color]}"></span><span class="code">{g.code}</span></span>
+                <span class="min-w-0 flex-1 truncate">{g.name}</span>
+                {#if g.archived}<span class="text-[11px] text-zinc-400">arquivado</span>{/if}
+                <span class="shrink-0 text-[11px] text-zinc-500">grupo · {n === 1 ? "1 item" : `${n} itens`}</span>
+              </button>
+            {/each}
+            {#each mentionItems as v, j (v.item_id)}
+              {@const i = mentionGroups.length + j}
+              <button
+                class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] {i === mentionIndex ? 'bg-accent-50 dark:bg-accent-500/15' : ''} {j === 0 && mentionGroups.length ? 'border-t border-zinc-100 dark:border-zinc-800' : ''}"
                 role="option"
                 aria-selected={i === mentionIndex}
                 onmousedown={(e) => e.preventDefault()}
@@ -923,7 +1068,7 @@
               </button>
             {/each}
             {#if mentionHidden}
-              {@const i = mentionItems.length}
+              {@const i = mentionGroups.length + mentionItems.length}
               <button
                 class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12px] text-zinc-500 dark:text-zinc-400 {mentionItems.length ? 'border-t border-zinc-100 dark:border-zinc-800' : ''} {i === mentionIndex ? 'bg-accent-50 dark:bg-accent-500/15' : ''}"
                 role="option"
@@ -945,7 +1090,7 @@
           bind:value={draft}
           rows="1"
           class="input min-h-9 flex-1 resize-none"
-          placeholder={canWrite ? "Escreva para o Claude… (@ cita um item · Enter envia · Shift+Enter quebra a linha · Ctrl+Enter continua listas)" : "Este chat não pode ser continuado aqui."}
+          placeholder={canWrite ? "Escreva para o Claude… (@ cita um item ou um grupo · Enter envia · Shift+Enter quebra a linha · Ctrl+Enter continua listas)" : "Este chat não pode ser continuado aqui."}
           disabled={!canWrite}
           onkeydown={keydown}
           oninput={updateMention}
@@ -955,7 +1100,7 @@
         {#if busy}
           <button class="btn-secondary h-9" onclick={stop} title="Parar a resposta (Esc)"><Square size={13} /> Parar</button>
         {:else}
-          <button class="btn-primary h-9 w-9 justify-center px-0" onclick={() => send()} disabled={!canWrite || (!draft.trim() && !cited.length) || sending} title="Enviar (Enter)">
+          <button class="btn-primary h-9 w-9 justify-center px-0" onclick={() => send()} disabled={!canWrite || (!draft.trim() && !cited.length && !citedGroups.length) || sending} title="Enviar (Enter)">
             {#if sending}<LoaderCircle size={15} class="animate-spin" />{:else}<ArrowUp size={16} />{/if}
           </button>
         {/if}

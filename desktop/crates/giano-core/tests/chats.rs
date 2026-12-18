@@ -83,3 +83,34 @@ fn cited_items_carry_their_current_content() {
     let msg = with_cited("Compare os dois", &cited);
     assert_eq!(split_cited(&msg).1, ["MERC-2", "MERC-1"]);
 }
+
+#[test]
+fn cited_groups_bring_their_items_not_archived() {
+    use giano_core::claude_session::{split_cited_groups, with_cited_groups};
+    use giano_core::services::groups::NewGroup;
+    let e = env();
+    let p = project(&e);
+    let a = e.items().create(p.id, &make("Login"), None).unwrap();
+    let b = e.items().create(p.id, &make("Busca"), None).unwrap();
+    let c = e.items().create(p.id, &make("Antigo"), None).unwrap();
+    let d = e.items().create(p.id, &make("Avulso"), None).unwrap();
+    let new = NewGroup { name: "Checkout".into(), ..Default::default() };
+    let group = e.g.groups().create(p.id, &new, &[b.item_id, c.item_id, a.item_id], false).unwrap().group;
+    e.items().archive(c.item_id).unwrap();
+
+    // A (cited by hand too) goes once; C (archived) stays out.
+    let (groups, items) = e.g.chats().cited_with_groups(p.id, &[d.item_id, a.item_id], &[group.id, group.id]).unwrap();
+    assert_eq!(items.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["MERC-4", "MERC-1", "MERC-2"]);
+    assert_eq!(groups.len(), 1);
+    assert_eq!((groups[0].code.as_str(), groups[0].name.as_str()), ("G1", "Checkout"));
+    assert_eq!(groups[0].items, ["MERC-2", "MERC-1"]);
+
+    let msg = with_cited_groups("", &groups, &items);
+    let (text, cited, back) = split_cited_groups(&msg);
+    assert_eq!(text, "");
+    assert_eq!(cited, ["MERC-4", "MERC-1", "MERC-2"]);
+    assert_eq!(back, groups);
+
+    let q = e.g.projects().create("RH", "Portal de RH", "").unwrap();
+    assert!(e.g.chats().cited_with_groups(q.id, &[], &[group.id]).is_err());
+}

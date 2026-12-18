@@ -223,6 +223,15 @@ desktop/
   `ProjectPatch.group_prs`. "Desenvolver grupo": `actions.developGroupInChat` ->
   `store.chatDevelop.groupId` -> `ChatView` sends `lib/develop.ts` `developGroupPrompt` with
   `chat_send`'s `group_id`. CLI `giano grupo pr`; MCP `vincular_pr` with `grupo`.
+- Groups in the chat and suggested (GIANO-18.4, desktop only): `@G1` in the chat cites a
+  group: `chat_send`'s `cited_groups` -> `ChatService::cited_with_groups` (its items not
+  archived, in order, after the loose ones) -> `claude_session::with_cited_groups` writes a
+  `<grupo codigo=.. itens=..>name</grupo>` line in the `<giano-itens>` block and
+  `split_cited_groups` reads it back (`ChatEntry::User.groups`, `CitedGroup`). "Sugerir
+  grupos": `services/group_suggest.rs` (`GroupService::suggest_plan` reads the open items
+  outside groups -> `suggest` runs `claude_cli::run` WITHOUT the DB -> `interpret` checks the
+  codes), command `suggest_groups`/`cancel_suggest_groups`, `views/SuggestGroupsDialog.svelte`
+  (accepting = `createGroupWith`; nothing is created by the command).
 - Automatic archiving (GIANO-4, V10 `projects.auto_archive_days`, NULL = off; options in
   `domain.AUTO_ARCHIVE_OPTIONS`): `ItemService.auto_archive(project)` (Python and Rust) finds
   the due items with ONE query (`db/items.done_before`: done since the `rev_end` of the last

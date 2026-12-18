@@ -90,6 +90,8 @@ class Store {
   groupId = $state<number | null>(null);
   /** "Adicionar ao grupo…" of the items of the list (the dialog with search and "Novo grupo"). */
   addToGroup = $state<{ itemIds: number[]; onDone?: () => void } | null>(null);
+  /** "Sugerir grupos" dialog open (GIANO-18.4). */
+  suggestGroups = $state(false);
 
   editor = $state<EditorRequest | null>(null);
   projectDialog = $state<{ project: Project | null } | null>(null);

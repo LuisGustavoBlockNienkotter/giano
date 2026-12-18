@@ -170,7 +170,21 @@ Cada projeto tem a sua lista. Cada item tem:
   projeto arquivamento --executar` lista os grupos). Um grupo restaurado à mão continua
   restaurado. CLI: `giano grupo arquivar|restaurar G1 -p SIGLA`; `grupo listar` omite os
   arquivados (`--arquivados` os inclui).
-- Próxima entrega: `@grupo` no chat e grupos sugeridos pelo Claude (GIANO-18.4).
+- **Citar o grupo no chat** (GIANO-18.4): o `@` do chat também lista os grupos (cor, código,
+  nome e quantos itens; `@G1`, `@1` ou parte do nome; os arquivados só com "Mostrar todos"),
+  antes dos itens. O grupo citado vira um chip com a cor dele que abre nos itens; ao enviar,
+  vai o conteúdo atual dos itens não arquivados do grupo, na ordem do grupo (um item citado
+  também à parte vai uma vez só), e uma linha `<grupo codigo="G1" itens="...">nome</grupo>`
+  no bloco dos itens citados, para o Claude saber que andam juntos e para o histórico mostrar
+  o chip do grupo de novo.
+- **Grupos sugeridos pelo Claude** (GIANO-18.4, só no app): "Sugerir grupos" na barra da
+  lista roda o Claude Code (`claude -p`, só leitura, no repositório do projeto quando há um
+  neste computador) sobre os itens em aberto (nem concluídos, nem descartados, nem
+  arquivados) que ainda não estão em grupo, e ele propõe grupos por tema, tags e arquivos
+  (nome, objetivo, motivo e itens na ordem de desenvolver; cada item em um grupo só, ao menos
+  dois por grupo). Nada é criado sozinho: o usuário ajusta o nome, desmarca itens e aceita
+  (cria o grupo, com a descrição proposta) ou descarta cada sugestão. Enquanto o Claude
+  trabalha o banco não fica preso; fechar o diálogo cancela.
 
 ### Arquivo de itens
 - Um item pode ser **arquivado manualmente**: sai da lista normal
@@ -463,7 +477,8 @@ Claude trabalha no repositório vinculado ao projeto.
   "Nenhum item em aberto — Mostrar todos". O item citado vira um chip. Ao
   enviar, o Giano coloca o conteúdo atual do item (código, tipo, status, prioridade, tags
   e texto) junto da mensagem, para o Claude não precisar buscar. No detalhe do item, o
-  botão "Citar no chat" leva o item para o chat aberto do projeto.
+  botão "Citar no chat" leva o item para o chat aberto do projeto. `@` também cita um grupo
+  inteiro (veja "Grupos de itens").
 - **Campo da mensagem**: Enter envia, Shift+Enter quebra a linha. Ctrl+Enter quebra a
   linha continuando listas (GIANO-11): numa linha `1. ` / `1) ` a nova começa com o próximo
   número (`2. `), numa `- ` / `* ` / `+ ` com o mesmo marcador, mantendo a indentação.
