@@ -32,7 +32,7 @@
   import Markdown from "../lib/components/Markdown.svelte";
   import Menu from "../lib/components/Menu.svelte";
   import { editItem } from "../lib/actions";
-  import { developPrompt, developTitle } from "../lib/develop";
+  import { developGroupPrompt, developGroupTitle, developPrompt, developTitle, groupItemsToDevelop } from "../lib/develop";
   import { listBreak } from "../lib/lists";
   import Badges from "../lib/components/Badges.svelte";
   import type { BackgroundTask, ChatEntry, ChatEvent, ChatMode, ItemView, PermissionRequest, ProjectChat, RepoInfo } from "../lib/types";
@@ -289,8 +289,9 @@
     return parts.join(" · ");
   }
 
-  /** `title`: name of a new chat (else it comes from the message). */
-  async function send(title: string | null = null) {
+  /** `title`: name of a new chat (else it comes from the message); `groupId`: the group a new
+   * chat develops (linked to it). */
+  async function send(title: string | null = null, groupId: number | null = null) {
     const text = draft.trim();
     const items = cited;
     if ((!text && !items.length) || busy || sending || projectId == null) return;
@@ -308,7 +309,7 @@
     }
     await scrollToEnd(true);
     try {
-      const chat = await api.chatSend(pid, id, text, items.map((v) => v.item_id), mode, id == null ? title : null);
+      const chat = await api.chatSend(pid, id, text, items.map((v) => v.item_id), mode, id == null ? title : null, id == null ? groupId : null);
       if (id == null) {
         store.chatModes = { ...store.chatModes, [String(chat.id)]: mode };
         store.chatBusy = { ...store.chatBusy, [chat.id]: true };
@@ -501,15 +502,32 @@
     if (!req || !items || req.projectId !== projectId || store.pv?.project.id !== projectId) return;
     untrack(async () => {
       store.chatDevelop = null;
-      const item = items.find((v) => v.item_id === req.itemId);
-      if (!item) return store.toast("O item não está mais na lista.", "error");
+      let prompt: string;
+      let items_: ItemView[];
+      let title: string;
+      if (req.groupId != null) {
+        // "Desenvolver grupo": its items still to do, in the group's order, in a chat named
+        // after the group and linked to it.
+        const group = store.pv?.groups.find((g) => g.id === req.groupId);
+        if (!group) return store.toast("O grupo não existe mais.", "error");
+        items_ = groupItemsToDevelop(group, store.itemsById);
+        if (!items_.length) return store.toast(`Nenhum item a desenvolver em ${group.code}.`, "info");
+        prompt = developGroupPrompt(group, store.pv!.project.code, items_);
+        title = developGroupTitle(group);
+      } else {
+        const item = items.find((v) => v.item_id === req.itemId);
+        if (!item) return store.toast("O item não está mais na lista.", "error");
+        items_ = [item];
+        prompt = developPrompt(item);
+        title = developTitle(item);
+      }
       if (sending) return store.toast("Aguarde a mensagem anterior ser enviada.", "info");
       // What was being written stays in the composer after the new chat starts.
       const kept = { draft, cited };
       await openChat(null);
-      draft = developPrompt(item);
-      cited = [item];
-      await send(developTitle(item));
+      draft = prompt;
+      cited = items_;
+      await send(title, req.groupId);
       if (!draft && !cited.length) ({ draft, cited } = kept);
     });
   });

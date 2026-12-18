@@ -209,6 +209,8 @@ pub fn run() {
             commands::set_control_date,
             commands::link_pr,
             commands::unlink_pr,
+            commands::link_group_pr,
+            commands::unlink_group_pr,
             commands::create_group,
             commands::update_group,
             commands::delete_group,

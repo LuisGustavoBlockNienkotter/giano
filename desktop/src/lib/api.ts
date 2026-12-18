@@ -11,6 +11,7 @@ import type {
   ItemView,
   Meta,
   PrLinkResult,
+  GroupPrLinkResult,
   Note,
   NoteInput,
   NoteStatusValue,
@@ -102,6 +103,10 @@ export const api = {
   linkPr: (itemIds: number[], url: string, setDeveloped = true) =>
     patched<PrLinkResult>("link_pr", { itemIds, url, setDeveloped }),
   unlinkPr: (itemId: number, url: string) => patched<null>("unlink_pr", { itemId, url }),
+  /** A PR for the whole group (GIANO-18.2): its items show it; those not done yet → Desenvolvido. */
+  linkGroupPr: (groupId: number, url: string, setDeveloped = true) =>
+    patched<GroupPrLinkResult>("link_group_pr", { groupId, url, setDeveloped }),
+  unlinkGroupPr: (groupId: number, url: string) => patched<null>("unlink_group_pr", { groupId, url }),
   // Groups of items (GIANO-18): not versioned, no revision.
   createGroup: (
     projectId: number,
@@ -187,8 +192,16 @@ export const api = {
   chatHistory: (chatId: number) => invoke<ChatHistory>("chat_history", { chatId }),
   /** Without `chatId`: a new chat in the project's repository, named `title` (else after the
    * message). Answers arrive as `chat` events. */
-  chatSend: (projectId: number, chatId: number | null, text: string, cited: number[], mode: ChatMode, title: string | null = null) =>
-    invoke<ProjectChat>("chat_send", { projectId, chatId, text, cited, mode, title }),
+  /** `title` / `groupId`: of a new chat (a chat that develops a group is linked to it). */
+  chatSend: (
+    projectId: number,
+    chatId: number | null,
+    text: string,
+    cited: number[],
+    mode: ChatMode,
+    title: string | null = null,
+    groupId: number | null = null,
+  ) => invoke<ProjectChat>("chat_send", { projectId, chatId, text, cited, mode, title, groupId }),
   /** Returns the new permission mode when the answer changed it. */
   chatPermission: (chatId: number, requestId: string, decision: "allow" | "always" | "deny") =>
     invoke<ChatMode | null>("chat_permission", { chatId, requestId, decision }),

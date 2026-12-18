@@ -18,6 +18,8 @@ pub struct ProjectChat {
     pub cwd: String,
     pub created_at: String,
     pub last_activity_at: String,
+    /// The group this chat develops ("Desenvolver grupo", GIANO-18.2); reopened from the group.
+    pub group_id: Option<i64>,
     /// The session is on this computer (it can be opened and continued here).
     pub local: bool,
 }

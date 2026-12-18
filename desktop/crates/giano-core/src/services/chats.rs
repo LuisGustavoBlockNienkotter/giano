@@ -80,9 +80,23 @@ impl<'g> ChatService<'g> {
         Ok((chat, project))
     }
 
-    /// Link a new session to the project (its title comes from the first message).
-    pub fn create(&self, project_id: i64, session_id: &str, first_message: &str, cwd: &str) -> Result<ProjectChat> {
+    /// Link a new session to the project (its title comes from the first message), and to
+    /// `group_id` when it develops a group (GIANO-18.2).
+    pub fn create(
+        &self,
+        project_id: i64,
+        session_id: &str,
+        first_message: &str,
+        cwd: &str,
+        group_id: Option<i64>,
+    ) -> Result<ProjectChat> {
         self.project(project_id)?;
+        if let Some(gid) = group_id {
+            let group = self.g.groups().require(gid)?;
+            if group.project_id != project_id {
+                return Err(Error::validation("O grupo não é deste projeto."));
+            }
+        }
         let now = self.g.now_iso();
         let id = repo::insert(
             &self.g.db,
@@ -92,6 +106,7 @@ impl<'g> ChatService<'g> {
             &config::computer_name(),
             cwd,
             &now,
+            group_id,
         )?;
         self.get(id)
     }
@@ -135,7 +150,7 @@ impl<'g> ChatService<'g> {
                         format!("O chat “{}” já está no projeto {code}.", s.title)
                     }));
                 }
-                let id = repo::insert(&self.g.db, project_id, &s.session_id, &s.title, &computer, &s.cwd, &now)?;
+                let id = repo::insert(&self.g.db, project_id, &s.session_id, &s.title, &computer, &s.cwd, &now, None)?;
                 repo::touch(&self.g.db, id, &s.last_activity_at)?;
                 ids.push(id);
             }

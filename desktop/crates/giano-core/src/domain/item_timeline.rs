@@ -132,7 +132,10 @@ pub fn item_timeline(
             revision_open: false,
             at: pr.created_at.clone(),
             archived: false,
-            events: vec![format!("PR vinculado: {}", pr.label)],
+            events: vec![match &pr.group_code {
+                Some(code) => format!("PR do grupo {code} vinculado: {}", pr.label),
+                None => format!("PR vinculado: {}", pr.label),
+            }],
             url: Some(pr.url.clone()),
         });
     }

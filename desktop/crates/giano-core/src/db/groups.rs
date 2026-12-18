@@ -92,7 +92,10 @@ pub fn update(db: &Database, group_id: i64, data: &GroupData) -> Result<()> {
     )
 }
 
+/// The group, its members and its PRs; its chats stay in the project, unlinked.
 pub fn delete(db: &Database, group_id: i64) -> Result<()> {
+    db.execute_deferred("UPDATE project_chats SET group_id = NULL WHERE group_id = ?", params![group_id])?;
+    db.execute_deferred("DELETE FROM group_prs WHERE group_id = ?", params![group_id])?;
     db.execute_deferred("DELETE FROM group_items WHERE group_id = ?", params![group_id])?;
     db.execute_deferred("DELETE FROM item_groups WHERE id = ?", params![group_id])
 }

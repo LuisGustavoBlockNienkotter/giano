@@ -25,13 +25,13 @@ fn chats_of_a_project() {
     assert_eq!(plan.cwd, repo);
 
     let cwd = repo.to_string_lossy().into_owned();
-    let a = e.chats().create(p.id, "s-a", "Criar o item de login\nmais texto", &cwd).unwrap();
+    let a = e.chats().create(p.id, "s-a", "Criar o item de login\nmais texto", &cwd, None).unwrap();
     assert_eq!((a.title.as_str(), a.computer.as_str(), a.local), ("Criar o item de login", "PC-1", true));
-    let b = e.chats().create(p.id, "s-b", "", &cwd).unwrap();
+    let b = e.chats().create(p.id, "s-b", "", &cwd, None).unwrap();
     assert_eq!(b.title, "Chat");
-    e.chats().create(other.id, "s-c", "outro projeto", &cwd).unwrap();
+    e.chats().create(other.id, "s-c", "outro projeto", &cwd, None).unwrap();
     // The same session cannot be in two chats.
-    assert!(e.chats().create(other.id, "s-a", "de novo", &cwd).is_err());
+    assert!(e.chats().create(other.id, "s-a", "de novo", &cwd, None).is_err());
 
     // Most recent activity first; only the chats of the project.
     let ids = |list: Vec<giano_core::domain::ProjectChat>| list.iter().map(|c| c.id).collect::<Vec<_>>();

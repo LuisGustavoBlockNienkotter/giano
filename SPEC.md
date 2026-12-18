@@ -124,9 +124,33 @@ Cada projeto tem a sua lista. Cada item tem:
   `listar_grupos`, `criar_grupo`, `adicionar_ao_grupo`, `remover_do_grupo` (sem revisão).
 - Banco: `item_groups` e `group_items` (V11; a chave primária de `group_items` é o item: um
   item, um grupo). A TUI não mostra grupos.
-- Próximas entregas: desenvolver o grupo num chat com uma PR só (GIANO-18.2); lista agrupada,
-  filtro, busca, exportação e arquivamento de grupos (GIANO-18.3); `@grupo` no chat e grupos
-  sugeridos pelo Claude (GIANO-18.4).
+- **Desenvolver o grupo** (GIANO-18.2, app desktop): "Desenvolver grupo" no cabeçalho da tela
+  do grupo e "Desenvolver grupo em novo chat" no botão direito da barra de cor. Abre um chat
+  novo do projeto com o **nome do grupo** como título, ligado ao grupo, e envia: a descrição do
+  grupo, os itens ainda por fazer (não arquivados, não concluídos, não descartados) citados
+  **na ordem do grupo**, a branch `<sigla>-g<N>-<nome>` (ex.: `giano-g1-feature-grupos`) e o
+  pedido de **um PR só**, vinculado ao grupo com `vincular_pr` + `grupo`. Mesmas recusas do
+  "Desenvolver em novo chat" (sem pasta do repositório ou sem Claude Code neste computador).
+- **Chat do grupo**: `project_chats.group_id`; o cabeçalho da tela do grupo lista os chats do
+  grupo e reabre cada um (o de outro computador só avisa onde está). Excluir o grupo desliga
+  os chats dele (continuam no projeto).
+- **PR do grupo**: um PR vinculado ao grupo vale para todos os itens dele, como se fosse de
+  cada um: indicador e filtro de PR (`pr_summary` considera os PRs próprios + os do grupo),
+  detalhe do item ("do grupo G1", sem desvincular por ali), linha do tempo ("PR do grupo G1
+  vinculado: ...") e status lido do GitHub (`check_prs` lê também os PRs dos grupos). Um item
+  que entra no grupo passa a mostrá-lo; um que sai, deixa de mostrar. Vincular segue a regra de
+  `link_pr`: os itens do grupo ainda antes de "Desenvolvido" (não arquivados) vão para
+  "Desenvolvido" numa revisão só ("PR owner/repo#N"); desvincular não muda status. Não é
+  versionado. O cabeçalho da tela do grupo mostra os PRs (com status, botão direito de
+  GIANO-16: abrir, copiar link, copiar número), "Vincular PR" e desvincular. Excluir o grupo
+  apaga os PRs dele.
+- CLI: `giano grupo pr G1 [URL] -p SIGLA [--remover] [--manter-status]` (sem URL, lista os PRs
+  do grupo); `giano item pr MERC-3` mostra os do grupo com "(do grupo G1)" e `grupo ver` mostra
+  "PR do grupo". MCP: `vincular_pr` aceita `grupo` no lugar de `codigos`.
+- Banco: `group_prs` (group_id, url, created_at, state/merged_at/checked_at como em V9) e
+  `project_chats.group_id` (V12).
+- Próximas entregas: lista agrupada, filtro, busca, exportação e arquivamento de grupos
+  (GIANO-18.3); `@grupo` no chat e grupos sugeridos pelo Claude (GIANO-18.4).
 
 ### Arquivo de itens
 - Um item pode ser **arquivado manualmente**: sai da lista normal

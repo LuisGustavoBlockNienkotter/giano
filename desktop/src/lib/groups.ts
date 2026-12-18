@@ -3,6 +3,7 @@
 // no revision; every command patches the loaded list (`ProjectPatch.groups`).
 
 import { api, errorMessage } from "./api";
+import { developGroupInChat } from "./actions";
 import { store } from "./state.svelte";
 import type { GroupColor, GroupStatusValue, ItemGroup, ItemView, PriorityValue, StatusValue } from "./types";
 
@@ -181,11 +182,17 @@ export async function removeFromGroup(items: ItemView[]): Promise<boolean> {
   }
 }
 
-/** Right click on the color bar of a row: open the group or take the item out of it. */
+/** Right click on the color bar of a row: open the group, take the item out of it or develop
+ * the whole group in a new chat (GIANO-18.2). */
 export function groupBarMenu(e: MouseEvent, item: ItemView, group: ItemGroup) {
   store.showContextMenu(e, [
     { label: `Abrir grupo ${group.code} · ${group.name}`, run: () => openGroup(group.id) },
-    ...(store.readOnly ? [] : [{ label: "Remover do grupo", run: () => void removeFromGroup([item]) }]),
+    ...(store.readOnly
+      ? []
+      : [
+          { label: "Remover do grupo", run: () => void removeFromGroup([item]) },
+          { label: "Desenvolver grupo em novo chat", run: () => void developGroupInChat(group) },
+        ]),
   ]);
 }
 

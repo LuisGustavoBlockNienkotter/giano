@@ -4,10 +4,26 @@
   // difficulty/priority ("auto" = the highest among the items) and progress. Groups are not
   // versioned: every change here is saved at once, with no revision.
   import { tick } from "svelte";
-  import { ArrowLeft, GripVertical, Plus, Search, Trash2, X, RotateCcw, Pencil, Layers, Check } from "@lucide/svelte";
+  import {
+    ArrowLeft,
+    Bot,
+    GitMerge,
+    GitPullRequest,
+    GitPullRequestClosed,
+    GripVertical,
+    MessagesSquare,
+    Plus,
+    Search,
+    Trash2,
+    X,
+    RotateCcw,
+    Pencil,
+    Layers,
+    Check,
+  } from "@lucide/svelte";
   import { store } from "../lib/state.svelte";
   import { api, errorMessage } from "../lib/api";
-  import { editItem, newItemInGroup } from "../lib/actions";
+  import { developGroupInChat, editItem, linkGroupPr, newItemInGroup, openChat, prContextMenu, unlinkGroupPr } from "../lib/actions";
   import {
     GROUP_BAR,
     GROUP_STATUS_CLASS,
@@ -21,7 +37,7 @@
   import Markdown from "../lib/components/Markdown.svelte";
   import ItemCells from "../lib/components/ItemCells.svelte";
   import ItemDetail from "./ItemDetail.svelte";
-  import type { GroupColor, GroupData, ItemView, PriorityValue } from "../lib/types";
+  import type { GroupColor, GroupData, ItemView, PriorityValue, ProjectChat } from "../lib/types";
 
   let { groupId }: { groupId: number } = $props();
 
@@ -111,6 +127,58 @@
     } catch (e) {
       store.toast(errorMessage(e), "error");
     }
+  }
+
+  // -- development: chat and pull requests of the group (GIANO-18.2) ----------------
+
+  let groupPrs = $derived(store.pv?.group_prs[groupId] ?? []);
+  const PR_STATE_CLASS = {
+    merged: "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300",
+    open: "bg-cyan-100 text-cyan-800 dark:bg-cyan-500/15 dark:text-cyan-300",
+    closed: "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400",
+  } as const;
+
+  /** The chats that develop this group (most recent first). */
+  let chats = $state<ProjectChat[]>([]);
+  $effect(() => {
+    const pid = store.pv?.project.id;
+    if (pid == null) return;
+    api
+      .listChats(pid)
+      .then((list) => (chats = list.filter((c) => c.group_id === groupId)))
+      .catch(() => (chats = []));
+  });
+
+  let linkingPr = $state(false);
+  let prUrl = $state("");
+  let prBusy = $state(false);
+  let prInput: HTMLInputElement | undefined = $state();
+
+  async function startPr() {
+    linkingPr = !linkingPr;
+    prUrl = "";
+    await tick();
+    prInput?.focus();
+  }
+
+  async function addPr(e: SubmitEvent) {
+    e.preventDefault();
+    if (!group || !prUrl.trim() || prBusy) return;
+    prBusy = true;
+    if (await linkGroupPr(group, prUrl.trim())) {
+      prUrl = "";
+      linkingPr = false;
+    }
+    prBusy = false;
+  }
+
+  async function removePr(url: string, label: string) {
+    if (!group) return;
+    const ok = await store.confirm(`Desvincular o PR ${label} do grupo ${group.code}? O status dos itens não muda.`, {
+      title: "Desvincular PR",
+      confirmLabel: "Desvincular",
+    });
+    if (ok) await unlinkGroupPr(group, url);
   }
 
   // -- adding items -------------------------------------------------------------
@@ -264,6 +332,13 @@
           <span class="tabular-nums">{summary.done}/{summary.total} concluídos</span>
         </span>
         {#if !readOnly}
+          <button
+            class="btn-secondary h-7 px-2.5 text-[12.5px]"
+            title="Abre um chat novo, com o nome do grupo, que desenvolve os itens ainda por fazer na ordem do grupo, numa branch nova e com um PR só"
+            onclick={() => developGroupInChat(group!)}
+          >
+            <Bot size={13} /> Desenvolver grupo
+          </button>
           <button class="btn-ghost h-7 px-2 hover:text-red-600" title="Excluir o grupo (os itens continuam na lista)" onclick={deleteGroup}>
             <Trash2 size={13} />
           </button>
@@ -310,6 +385,76 @@
         </label>
         <span class="text-[11.5px] text-zinc-400">Grupos não geram revisão.</span>
       </div>
+
+      <!-- pull requests and chats of the group (GIANO-18.2) -->
+      {#if groupPrs.length || chats.length || !readOnly}
+        <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 pl-9 text-[12.5px] text-zinc-500">
+          <span class="flex flex-wrap items-center gap-1.5" title="PRs do grupo: valem para todos os itens dele (indicador, filtro e linha do tempo)">
+            <GitPullRequest size={13} class="text-zinc-400" />
+            {#each groupPrs as p (p.id)}
+              <span class="group/pr inline-flex items-center gap-1">
+                <button
+                  class="code text-accent-600 hover:underline dark:text-accent-400"
+                  title={p.url}
+                  onclick={() => api.openUrl(p.url).catch((e) => store.toast(errorMessage(e), "error"))}
+                  oncontextmenu={(e) => prContextMenu(e, p.url)}>{p.label}</button
+                >
+                {#if p.state}
+                  <span class="inline-flex items-center gap-1 rounded px-1.5 py-px text-[11px] font-medium {PR_STATE_CLASS[p.state]}">
+                    {#if p.state === "merged"}<GitMerge size={11} />{:else if p.state === "closed"}<GitPullRequestClosed size={11} />{:else}<GitPullRequest size={11} />{/if}
+                    {p.state_label}
+                  </span>
+                {/if}
+                {#if !readOnly}
+                  <button class="btn-icon invisible h-5 w-5 group-hover/pr:visible hover:text-red-600" title="Desvincular do grupo" onclick={() => removePr(p.url, p.label)}>
+                    <X size={11} />
+                  </button>
+                {/if}
+              </span>
+            {:else}
+              <span class="text-zinc-400">Nenhum PR do grupo</span>
+            {/each}
+            {#if !readOnly}
+              {#if linkingPr}
+                <form class="flex items-center gap-1" onsubmit={addPr}>
+                  <input
+                    bind:this={prInput}
+                    class="input h-7 w-72 text-[12.5px]"
+                    placeholder="https://github.com/.../pull/12"
+                    bind:value={prUrl}
+                    disabled={prBusy}
+                    onkeydown={(e) => {
+                      if (e.key === "Escape") {
+                        e.stopPropagation();
+                        linkingPr = false;
+                      }
+                    }}
+                  />
+                  <button class="btn-secondary h-7 px-2" type="submit" disabled={prBusy || !prUrl.trim()}>Vincular</button>
+                </form>
+              {:else}
+                <button
+                  class="btn-ghost h-6 px-1.5 text-[12px]"
+                  title="Vincular um PR ao grupo: os itens ainda não feitos passam para Desenvolvido"
+                  onclick={startPr}><Plus size={12} /> Vincular PR</button
+                >
+              {/if}
+            {/if}
+          </span>
+          {#if chats.length}
+            <span class="flex flex-wrap items-center gap-1.5">
+              <MessagesSquare size={13} class="text-zinc-400" />
+              {#each chats as c (c.id)}
+                <button
+                  class="max-w-64 truncate rounded px-1 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-60 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                  title={c.local ? `Abrir o chat do grupo: ${c.title}` : `Chat do computador ${c.computer}: a conversa só existe lá.`}
+                  onclick={() => openChat(c)}>{c.title}</button
+                >
+              {/each}
+            </span>
+          {/if}
+        </div>
+      {/if}
 
       <div class="mt-3 pl-9">
         {#if editingDescription}

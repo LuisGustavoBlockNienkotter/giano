@@ -202,6 +202,17 @@ desktop/
   `listar_grupos/criar_grupo/adicionar_ao_grupo/remover_do_grupo`. Views: `GroupView.svelte`
   (`store.view = "group"`, `store.groupId`), `AddToGroupDialog.svelte`; the row cells are
   shared by the list and the group (`lib/components/ItemCells.svelte`).
+- Group PRs and chats (GIANO-18.2, V12 `group_prs` + `project_chats.group_id`): a group PR is
+  shown by every item of the group as its own. `db/prs` reads own + group PRs in one UNION
+  (through `group_items`; `ItemPr.group_id/group_code` mark the group ones; a URL linked to
+  both shows once, as own), so `prs_by_item`, `pr_summary`, the timeline and `prs_to_check`
+  need no change of rules. `ItemService.link_group_pr` = `link_pr` for the group's
+  non-archived items (one batch); `unlink_pr` refuses a group PR. Desktop: `load_project`
+  reads both maps in ONE query (`prs_with_groups` -> `ProjectView.prs/group_prs`); group
+  membership commands patch the touched items' PRs (`with_prs`), group PR commands also
+  `ProjectPatch.group_prs`. "Desenvolver grupo": `actions.developGroupInChat` ->
+  `store.chatDevelop.groupId` -> `ChatView` sends `lib/develop.ts` `developGroupPrompt` with
+  `chat_send`'s `group_id`. CLI `giano grupo pr`; MCP `vincular_pr` with `grupo`.
 - Automatic archiving (GIANO-4, V10 `projects.auto_archive_days`, NULL = off; options in
   `domain.AUTO_ARCHIVE_OPTIONS`): `ItemService.auto_archive(project)` (Python and Rust) finds
   the due items with ONE query (`db/items.done_before`: done since the `rev_end` of the last

@@ -17,6 +17,7 @@ fn row(r: &Row, computer: &str) -> ProjectChat {
         cwd: r.get("cwd"),
         created_at: r.get("created_at"),
         last_activity_at: r.get("last_activity_at"),
+        group_id: r.get("group_id"),
     }
 }
 
@@ -29,12 +30,13 @@ pub fn insert(
     computer: &str,
     cwd: &str,
     now: &str,
+    group_id: Option<i64>,
 ) -> Result<i64> {
     Ok(db
         .execute(
-            "INSERT INTO project_chats (project_id, session_id, title, computer, cwd, created_at, last_activity_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
-            params![project_id, session_id, title, computer, cwd, now, now],
+            "INSERT INTO project_chats (project_id, session_id, title, computer, cwd, created_at, last_activity_at, group_id) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            params![project_id, session_id, title, computer, cwd, now, now, group_id],
         )?
         .last_insert_rowid)
 }

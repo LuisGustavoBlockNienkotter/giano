@@ -261,7 +261,8 @@ impl<'g> Server<'g> {
                 let addenda = if v.is_addendum() { Vec::new() } else { items.addenda(&v, None)? };
                 let mut text = item_preview(&v, None, original.as_ref(), &addenda);
                 for pr in items.prs(v.item_id)? {
-                    text.push_str(&format!("\n\nPR: {} · {}", pr.label, pr.url));
+                    let of_group = pr.group_code.as_ref().map(|c| format!(" (do grupo {c})")).unwrap_or_default();
+                    text.push_str(&format!("\n\nPR: {}{of_group} · {}", pr.label, pr.url));
                     if let Some(state) = pr.state {
                         text.push_str(&format!(" · {}", state.label()));
                         if let Some(at) = &pr.merged_at {
@@ -390,9 +391,27 @@ impl<'g> Server<'g> {
                 Ok(changed(format!("{} {verb}.", codes_of(&done)), &done))
             }
             "vincular_pr" => {
-                let ids: Vec<i64> = self.items_of(args)?.iter().map(|v| v.item_id).collect();
                 let keep = args["manter_status"].as_bool().unwrap_or(false);
-                let r = items.link_pr(&ids, args["url"].as_str().unwrap_or(""), !keep)?;
+                let url = args["url"].as_str().unwrap_or("");
+                // A group's PR (GIANO-18.2): one PR for the whole group, shown by its items.
+                if !args["grupo"].is_null() {
+                    if !codes(&args["codigos"]).is_empty() {
+                        return Err(Error::validation("Informe `grupo` ou `codigos`, não os dois."));
+                    }
+                    let group = self.g.groups().find(self.project_id, &json_text(&args["grupo"]))?;
+                    let r = items.link_group_pr(group.id, url, !keep)?;
+                    let mut msg = if r.already {
+                        format!("O PR {} já estava vinculado ao grupo {}.", r.label, r.group.code)
+                    } else {
+                        format!("PR {} vinculado ao grupo {} ({}).", r.label, r.group.code, r.group.name)
+                    };
+                    if !r.changed.is_empty() {
+                        msg.push_str(&format!(" {} → Desenvolvido.", codes_of(&r.changed)));
+                    }
+                    return Ok(changed(msg, &r.changed));
+                }
+                let ids: Vec<i64> = self.items_of(args)?.iter().map(|v| v.item_id).collect();
+                let r = items.link_pr(&ids, url, !keep)?;
                 let mut parts = Vec::new();
                 if !r.linked.is_empty() {
                     parts.push(format!("PR {} vinculado a {}", r.label, codes_of(&r.linked)));
@@ -722,12 +741,13 @@ fn tools() -> Vec<Json> {
         }),
         json!({
             "name": "vincular_pr",
-            "description": "Vincula um pull request aos itens. Os que ainda não estavam feitos passam para Desenvolvido (não Concluído: o PR ainda pode voltar).",
+            "description": "Vincula um pull request aos itens (`codigos`) ou a um grupo (`grupo`: um PR para o grupo inteiro, que os itens do grupo passam a mostrar). Os que ainda não estavam feitos passam para Desenvolvido (não Concluído: o PR ainda pode voltar).",
             "inputSchema": {"type": "object", "properties": {
                 "codigos": codigos,
+                "grupo": s("Grupo do PR, em vez de `codigos`: G1, 1 ou o nome."),
                 "url": s("Endereço do pull request (https://...)."),
                 "manter_status": {"type": "boolean", "description": "true = só vincula, sem mudar o status."},
-            }, "required": ["codigos", "url"]},
+            }, "required": ["url"]},
         }),
     ]
 }

@@ -23,7 +23,7 @@ use giano_core::domain::{ProjectChat, RepoCheck};
 use giano_core::services::exports::{ClaudeOptions, HtmlOptions};
 use giano_core::services::repo::{self as repo_service, Analysis, RepoInfo};
 use giano_core::services::formatting::{diff_markdown, item_preview};
-use giano_core::services::items::{Archived, PrLinkResult};
+use giano_core::services::items::{Archived, GroupPrLinkResult, PrLinkResult};
 use giano_core::services::markdown;
 use giano_core::services::notes::NoteInput;
 use giano_core::services::search::SearchHit;
@@ -291,6 +291,9 @@ pub struct ProjectView {
     /// The groups of the project with their members (GIANO-18; not versioned: the same at
     /// every revision). One query.
     groups: Vec<ItemGroup>,
+    /// The PRs linked to each group (GIANO-18.2), by group id; their items show them in `prs`
+    /// too. Read by the same query as `prs`.
+    group_prs: std::collections::BTreeMap<i64, Vec<giano_core::domain::ItemPr>>,
 }
 
 #[tauri::command]
@@ -318,8 +321,9 @@ pub async fn load_project(app: AppHandle, project_id: i64, rev: Option<i64>) -> 
         let items = g.items();
         let latest_rev = items.latest_revision(project_id)?;
         let rev = rev.filter(|r| (0..=latest_rev).contains(r)).unwrap_or(latest_rev);
-        let prs = items.prs_by_item(project_id)?;
+        let (prs, group_prs) = items.prs_with_groups(project_id)?;
         Ok(ProjectView {
+            group_prs,
             groups: g.groups().list(project_id)?,
             items: items.list_items(project_id, Some(rev), Archived::Any)?,
             pr_summary: prs.iter().filter_map(|(id, p)| Some((*id, giano_core::domain::pr_summary(p)?))).collect(),
@@ -356,6 +360,8 @@ pub struct ProjectPatch {
     /// members), and the ones deleted.
     groups: Option<Vec<ItemGroup>>,
     removed_groups: Vec<i64>,
+    /// Only after linking/unlinking a group's PR: the PRs of these groups (empty = none left).
+    group_prs: Option<std::collections::BTreeMap<i64, Vec<giano_core::domain::ItemPr>>>,
 }
 
 /// A write's result and what it changed in the list (`None` when nothing changed).
@@ -377,6 +383,7 @@ fn project_patch(g: &Giano, project_id: i64, items: Vec<ItemView>, removed: Vec<
         pr_summary: None,
         groups: None,
         removed_groups: Vec::new(),
+        group_prs: None,
     })
 }
 
@@ -391,7 +398,10 @@ fn groups_patch(g: &Giano, project_id: i64, groups: Vec<ItemGroup>, removed: Vec
 fn add_patch(g: &Giano, r: &GroupAddResult) -> giano_core::Result<ProjectPatch> {
     let mut groups = vec![r.group.clone()];
     groups.extend(r.left.iter().cloned());
-    groups_patch(g, r.group.project_id, groups, Vec::new())
+    let patch = groups_patch(g, r.group.project_id, groups, Vec::new())?;
+    // The items that joined show the PRs of their new group (and no longer the old one's).
+    let ids: Vec<i64> = r.added.iter().map(|v| v.item_id).collect();
+    if ids.is_empty() { Ok(patch) } else { with_prs(g, patch, &ids) }
 }
 
 /// The patch of items changed together (one project); `None` when none changed.
@@ -627,6 +637,35 @@ pub async fn unlink_pr(app: AppHandle, item_id: i64, url: String) -> CmdResult<P
     .await
 }
 
+/// Link a pull request to a group (GIANO-18.2): its items show it; the ones not done yet move
+/// to "Desenvolvido" (one revision).
+#[tauri::command]
+pub async fn link_group_pr(app: AppHandle, group_id: i64, url: String, set_developed: bool) -> CmdResult<Patched<GroupPrLinkResult>> {
+    run(&app, move |g| {
+        let r = g.items().link_group_pr(group_id, &url, set_developed)?;
+        let patch = group_prs_patch(g, &r.group, r.changed.clone())?;
+        Ok(Patched { value: r, patch: Some(patch) })
+    })
+    .await
+}
+
+/// Remove a pull request from a group (the items' status does not change; no revision).
+#[tauri::command]
+pub async fn unlink_group_pr(app: AppHandle, group_id: i64, url: String) -> CmdResult<Patched<()>> {
+    run(&app, move |g| {
+        let group = g.items().unlink_group_pr(group_id, &url)?;
+        Ok(Patched { value: (), patch: Some(group_prs_patch(g, &group, Vec::new())?) })
+    })
+    .await
+}
+
+/// The patch after a group's PRs changed: the PRs of the group and of its items.
+fn group_prs_patch(g: &Giano, group: &ItemGroup, changed: Vec<ItemView>) -> giano_core::Result<ProjectPatch> {
+    let mut patch = with_prs(g, project_patch(g, group.project_id, changed, Vec::new())?, &group.item_ids())?;
+    patch.group_prs = Some([(group.id, g.items().group_prs(group.id)?)].into_iter().collect());
+    Ok(patch)
+}
+
 // ---------------------------------------------------------------------------
 // Groups of items (GIANO-18; not versioned: no revision)
 // ---------------------------------------------------------------------------
@@ -661,7 +700,9 @@ pub async fn update_group(app: AppHandle, group_id: i64, data: GroupData) -> Cmd
 pub async fn delete_group(app: AppHandle, group_id: i64) -> CmdResult<Patched<ItemGroup>> {
     run(&app, move |g| {
         let group = g.groups().delete(group_id)?;
-        Ok(Patched { patch: Some(groups_patch(g, group.project_id, Vec::new(), vec![group_id])?), value: group })
+        // Its items no longer show its PRs.
+        let patch = with_prs(g, groups_patch(g, group.project_id, Vec::new(), vec![group_id])?, &group.item_ids())?;
+        Ok(Patched { patch: Some(patch), value: group })
     })
     .await
 }
@@ -686,7 +727,8 @@ pub async fn remove_from_group(app: AppHandle, project_id: i64, item_ids: Vec<i6
         } else {
             g.groups().list(project_id)?.into_iter().filter(|x| left.contains(&x.id)).collect()
         };
-        Ok(Patched { patch: Some(groups_patch(g, project_id, groups, Vec::new())?), value: () })
+        let patch = with_prs(g, groups_patch(g, project_id, groups, Vec::new())?, &item_ids)?;
+        Ok(Patched { patch: Some(patch), value: () })
     })
     .await
 }
@@ -1365,6 +1407,7 @@ pub async fn chat_send(
     cited: Vec<i64>,
     mode: String,
     title: Option<String>,
+    group_id: Option<i64>,
 ) -> CmdResult<ProjectChat> {
     let typed = text.trim().to_string();
     if typed.is_empty() && cited.is_empty() {
@@ -1389,7 +1432,7 @@ pub async fn chat_send(
         let cwd = plan.cwd.to_string_lossy().into_owned();
         // Linked first: the chat must exist when the first events arrive.
         let (sid, first, dir) = (session_id.clone(), title_source, cwd.clone());
-        let chat = run(&app, move |g| Ok(g.chats().create(project_id, &sid, &first, &dir)?)).await?;
+        let chat = run(&app, move |g| Ok(g.chats().create(project_id, &sid, &first, &dir, group_id)?)).await?;
         let tools = giano_tools(&app, project_id, chat.id).await;
         let started = (|| -> CmdResult<()> {
             let (config, env) = tools?;
