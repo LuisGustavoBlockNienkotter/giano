@@ -40,6 +40,7 @@ import type {
   GroupAddResult,
   GroupData,
   ItemGroup,
+  GroupSuggestions,
   PriorityValue,
 } from "./types";
 
@@ -188,6 +189,9 @@ export const api = {
   /** Pull (optional) + Claude; emits `repo_check` events. Minutes. */
   runRepoCheck: (projectId: number, pull: boolean) => invoke<CheckOutcome>("run_repo_check", { projectId, pull }),
   cancelRepoCheck: () => invoke<void>("cancel_repo_check"),
+  /** "Sugerir grupos" (GIANO-18.4): Claude proposes groups; nothing is created. */
+  suggestGroups: (projectId: number) => invoke<GroupSuggestions>("suggest_groups", { projectId }),
+  cancelSuggestGroups: () => invoke<void>("cancel_suggest_groups"),
   repoFilesExist: (projectId: number, paths: string[]) => invoke<string[]>("repo_files_exist", { projectId, paths }),
   openRepoFile: (projectId: number, path: string, line: number | null) =>
     invoke<void>("open_repo_file", { projectId, path, line }),
@@ -196,7 +200,8 @@ export const api = {
   chatHistory: (chatId: number) => invoke<ChatHistory>("chat_history", { chatId }),
   /** Without `chatId`: a new chat in the project's repository, named `title` (else after the
    * message). Answers arrive as `chat` events. */
-  /** `title` / `groupId`: of a new chat (a chat that develops a group is linked to it). */
+  /** `title` / `groupId`: of a new chat (a chat that develops a group is linked to it).
+   * `citedGroups`: groups cited with `@G1` (their items go along, GIANO-18.4). */
   chatSend: (
     projectId: number,
     chatId: number | null,
@@ -205,7 +210,8 @@ export const api = {
     mode: ChatMode,
     title: string | null = null,
     groupId: number | null = null,
-  ) => invoke<ProjectChat>("chat_send", { projectId, chatId, text, cited, mode, title, groupId }),
+    citedGroups: number[] = [],
+  ) => invoke<ProjectChat>("chat_send", { projectId, chatId, text, cited, mode, title, groupId, citedGroups }),
   /** Returns the new permission mode when the answer changed it. */
   chatPermission: (chatId: number, requestId: string, decision: "allow" | "always" | "deny") =>
     invoke<ChatMode | null>("chat_permission", { chatId, requestId, decision }),

@@ -458,12 +458,33 @@ export interface SessionChoice {
   linked_to: string | null;
 }
 
+/** A group cited with `@G1` in a message (GIANO-18.4): its items are among `cited`. */
+export interface CitedGroup {
+  code: string;
+  name: string;
+  items: string[];
+}
+
+/** One group proposed by "Sugerir grupos" (GIANO-18.4). */
+export interface GroupSuggestion {
+  name: string;
+  description: string;
+  reason: string;
+  item_ids: number[];
+}
+
+export interface GroupSuggestions {
+  summary: string;
+  groups: GroupSuggestion[];
+  cost_usd: number | null;
+}
+
 /** Permission modes of Claude Code offered in the chat. */
 export type ChatMode = "auto" | "default" | "acceptEdits" | "plan";
 
 /** One line of the conversation; consecutive text/tool entries are one answer. */
 export type ChatEntry =
-  | { kind: "user"; text: string; cited: string[] }
+  | { kind: "user"; text: string; cited: string[]; groups?: CitedGroup[] }
   | { kind: "text"; text: string }
   | {
       kind: "tool";

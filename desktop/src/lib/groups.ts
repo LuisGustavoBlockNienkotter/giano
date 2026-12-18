@@ -148,7 +148,7 @@ export async function addToGroup(items: ItemView[], group: ItemGroup): Promise<b
 
 /** A new group with these items (none: an empty group). Items in another group: confirm
  * moving them. Returns the new group. */
-export async function createGroupWith(name: string, items: ItemView[]): Promise<ItemGroup | null> {
+export async function createGroupWith(name: string, items: ItemView[], description = ""): Promise<ItemGroup | null> {
   if (!store.pv || !editable()) return null;
   const others = items.filter((v) => store.groupOf.has(v.item_id));
   if (others.length) {
@@ -160,7 +160,7 @@ export async function createGroupWith(name: string, items: ItemView[]): Promise<
     if (!ok) return null;
   }
   try {
-    const r = await api.createGroup(store.pv.project.id, { name }, items.map((v) => v.item_id), others.length > 0);
+    const r = await api.createGroup(store.pv.project.id, { name, description }, items.map((v) => v.item_id), others.length > 0);
     store.toast(`Grupo ${r.group.code} criado: ${r.group.name}${items.length ? ` (${items.length === 1 ? "1 item" : `${items.length} itens`})` : ""}.`);
     return r.group;
   } catch (e) {

@@ -59,8 +59,9 @@ const DISALLOWED_TOOLS: &str = "AskUserQuestion";
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ChatEntry {
     /// What the user typed and the items cited with it (codes; their content went along in a
-    /// `<giano-itens>` block, see `with_cited`).
-    User { text: String, cited: Vec<String> },
+    /// `<giano-itens>` block, see `with_cited`). `groups`: the groups cited with `@G1`
+    /// (GIANO-18.4); their items are among `cited`.
+    User { text: String, cited: Vec<String>, groups: Vec<CitedGroup> },
     Text { text: String },
     Tool {
         id: String,
@@ -566,11 +567,26 @@ fn user_text(message: &Json) -> Option<String> {
 const CITED_OPEN: &str = "<giano-itens>";
 const CITED_CLOSE: &str = "</giano-itens>";
 
+/// A group cited with `@G1` (GIANO-18.4): its code, name and the codes of the items that went
+/// along (in the group's order).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CitedGroup {
+    pub code: String,
+    pub name: String,
+    pub items: Vec<String>,
+}
+
 /// The message sent to Claude: what the user typed and, at the end, the current content of
 /// the items cited (`(code, Markdown)`), so Claude does not need to look them up.
 pub fn with_cited(text: &str, items: &[(String, String)]) -> String {
+    with_cited_groups(text, &[], items)
+}
+
+/// `with_cited` with the groups cited: one `<grupo>` line each (code, name, its items' codes)
+/// before the items, so Claude knows they go together and the chip comes back.
+pub fn with_cited_groups(text: &str, groups: &[CitedGroup], items: &[(String, String)]) -> String {
     let text = text.trim();
-    if items.is_empty() {
+    if items.is_empty() && groups.is_empty() {
         return text.to_string();
     }
     let mut out = String::new();
@@ -580,6 +596,17 @@ pub fn with_cited(text: &str, items: &[(String, String)]) -> String {
     }
     out.push_str(CITED_OPEN);
     out.push_str("\nItens do Giano citados nesta mensagem (conteúdo atual na lista do projeto):\n");
+    if !groups.is_empty() {
+        out.push('\n');
+        for g in groups {
+            out.push_str(&format!(
+                "<grupo codigo=\"{}\" itens=\"{}\">{}</grupo>\n",
+                g.code,
+                g.items.join(" "),
+                escape(&g.name)
+            ));
+        }
+    }
     for (code, markdown) in items {
         out.push_str(&format!("\n<item codigo=\"{code}\">\n{}\n</item>\n", markdown.trim()));
     }
@@ -587,17 +614,42 @@ pub fn with_cited(text: &str, items: &[(String, String)]) -> String {
     out
 }
 
+/// A group's name inside the block: one line, no markup.
+fn escape(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ").replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn unescape(name: &str) -> String {
+    name.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
 /// The other way: what the user typed and the codes of the items cited (shown as chips).
 pub fn split_cited(message: &str) -> (String, Vec<String>) {
-    let Some(start) = message.rfind(CITED_OPEN) else { return (message.to_string(), Vec::new()) };
+    let (text, cited, _) = split_cited_groups(message);
+    (text, cited)
+}
+
+/// `split_cited` plus the groups cited.
+pub fn split_cited_groups(message: &str) -> (String, Vec<String>, Vec<CitedGroup>) {
+    let Some(start) = message.rfind(CITED_OPEN) else { return (message.to_string(), Vec::new(), Vec::new()) };
     let block = &message[start..];
     if !block.trim_end().ends_with(CITED_CLOSE) {
-        return (message.to_string(), Vec::new());
+        return (message.to_string(), Vec::new(), Vec::new());
     }
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| regex::Regex::new(r#"(?m)^<item codigo="([^"]+)">$"#).unwrap());
+    static GROUP: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let group = GROUP.get_or_init(|| regex::Regex::new(r#"(?m)^<grupo codigo="([^"]+)" itens="([^"]*)">(.*)</grupo>$"#).unwrap());
     let cited = re.captures_iter(block).map(|c| c[1].to_string()).collect();
-    (message[..start].trim_end().to_string(), cited)
+    let groups = group
+        .captures_iter(block)
+        .map(|c| CitedGroup {
+            code: c[1].to_string(),
+            name: unescape(&c[3]),
+            items: c[2].split_whitespace().map(String::from).collect(),
+        })
+        .collect();
+    (message[..start].trim_end().to_string(), cited, groups)
 }
 
 /// A shell command that runs `giano` (`giano item novo ...`, `cd x && giano itens`).
@@ -771,8 +823,8 @@ pub fn load_transcript(path: &Path, cwd: &Path) -> Result<Vec<ChatEntry>> {
                         entries.push(if text.trim_start().starts_with("[Request interrupted") {
                             ChatEntry::Note { text: "Resposta interrompida.".into() }
                         } else {
-                            let (text, cited) = split_cited(&text);
-                            ChatEntry::User { text, cited }
+                            let (text, cited, groups) = split_cited_groups(&text);
+                            ChatEntry::User { text, cited, groups }
                         });
                     }
                 }
@@ -1424,7 +1476,7 @@ mod tests {
         fs::write(&path, lines.join("\n")).unwrap();
         let entries = load_transcript(&path, &cwd()).unwrap();
         assert_eq!(entries.len(), 4, "{entries:?}");
-        assert_eq!(entries[0], ChatEntry::User { text: "Crie o arquivo".into(), cited: vec![] });
+        assert_eq!(entries[0], ChatEntry::User { text: "Crie o arquivo".into(), cited: vec![], groups: vec![] });
         match &entries[1] {
             ChatEntry::Tool { summary, result, is_error, .. } => {
                 assert_eq!(summary, "a.txt");
@@ -1574,6 +1626,22 @@ mod tests {
         assert!(only.starts_with(CITED_OPEN));
         let message = json!({"role": "user", "content": only});
         assert_eq!(split_cited(&user_text(&message).unwrap()), (String::new(), vec!["MERC-3".to_string()]));
+    }
+
+    #[test]
+    fn cited_groups_go_along_and_come_back() {
+        let group = CitedGroup { code: "G2".into(), name: "Checkout <novo> & rápido".into(), items: vec!["MERC-3".into(), "MERC-5".into()] };
+        let items = vec![
+            ("MERC-3".to_string(), "# MERC-3 — Login".to_string()),
+            ("MERC-5".to_string(), "# MERC-5 — Busca".to_string()),
+        ];
+        let msg = with_cited_groups("Faça o grupo", &[group.clone()], &items);
+        assert!(msg.contains("<grupo codigo=\"G2\" itens=\"MERC-3 MERC-5\">Checkout &lt;novo&gt; &amp; rápido</grupo>\n"), "{msg}");
+        let (text, cited, groups) = split_cited_groups(&msg);
+        assert_eq!(text, "Faça o grupo");
+        assert_eq!(cited, ["MERC-3", "MERC-5"]);
+        assert_eq!(groups, [group]);
+        assert_eq!(split_cited_groups(&with_cited("x", &items)).2, []);
     }
 
     #[test]

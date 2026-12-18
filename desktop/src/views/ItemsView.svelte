@@ -505,6 +505,15 @@
           <Layers size={13} /> Agrupar
         </button>
       {/if}
+      {#if !store.showArchive && !store.readOnly}
+        <button
+          class="flex h-7 items-center gap-1.5 rounded-md border border-transparent px-2 text-[12.5px] text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
+          onclick={() => (store.suggestGroups = true)}
+          title="O Claude propõe grupos dos itens em aberto fora de grupos (por tema, tags e arquivos); você revisa e aceita cada um"
+        >
+          <Sparkles size={13} /> Sugerir grupos
+        </button>
+      {/if}
       {#if !store.showArchive}
         <button
           class="flex h-7 items-center gap-1.5 rounded-md border px-2 text-[12.5px] {filters.prMerged

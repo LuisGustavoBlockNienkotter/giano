@@ -16,6 +16,7 @@ use giano_core::domain::{
     Choice, GroupData, GroupStatus, ItemData, ItemGroup, ItemStatus, ItemType, ItemView, Note, NoteStatus, Priority,
     Project, Revision, RevisionDiff, TimelineEntry, GROUP_COLORS,
 };
+use giano_core::services::group_suggest::{self, GroupSuggestions};
 use giano_core::services::groups::{GroupAddResult, NewGroup};
 use giano_core::claude_cli;
 use giano_core::claude_session::{self, ChatEntry, ChatEvent, Decision, PermissionRequest, Session, StartOptions};
@@ -1248,6 +1249,36 @@ pub fn cancel_repo_check(app: AppHandle) {
     }
 }
 
+/// "Sugerir grupos" (GIANO-18.4): Claude proposes groups of the open items outside groups.
+/// The database is only read for the plan; Claude runs without it. Nothing is created: the
+/// interface creates each group the user accepts (`create_group`).
+#[tauri::command]
+pub async fn suggest_groups(app: AppHandle, project_id: i64) -> CmdResult<GroupSuggestions> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let state = app.state::<AppState>();
+        let mut slot = state.group_suggest.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return Err(CmdError::new("validation", "Já há uma sugestão de grupos em andamento."));
+        }
+        *slot = Some(cancel.clone());
+    }
+    let result = async {
+        let plan = read(&app, move |g| Ok(g.groups().suggest_plan(project_id)?)).await?;
+        blocking(move || Ok(group_suggest::suggest(&plan, Some(&cancel))?)).await
+    }
+    .await;
+    *app.state::<AppState>().group_suggest.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    result
+}
+
+#[tauri::command]
+pub fn cancel_suggest_groups(app: AppHandle) {
+    if let Some(flag) = app.state::<AppState>().group_suggest.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        flag.store(true, Ordering::SeqCst);
+    }
+}
+
 /// The paths (relative to the repository) that exist: the interface links only those.
 #[tauri::command]
 pub async fn repo_files_exist(app: AppHandle, project_id: i64, paths: Vec<String>) -> CmdResult<Vec<String>> {
@@ -1430,17 +1461,22 @@ pub async fn chat_send(
     mode: String,
     title: Option<String>,
     group_id: Option<i64>,
+    cited_groups: Option<Vec<i64>>,
 ) -> CmdResult<ProjectChat> {
     let typed = text.trim().to_string();
-    if typed.is_empty() && cited.is_empty() {
+    let cited_groups = cited_groups.unwrap_or_default();
+    if typed.is_empty() && cited.is_empty() && cited_groups.is_empty() {
         return Err(CmdError::new("validation", "Escreva a mensagem."));
     }
-    // The current content of the cited items goes along with the message.
-    let items = read(&app, move |g| Ok(g.chats().cited(project_id, &cited)?)).await?;
-    let text = claude_session::with_cited(&typed, &items);
+    // The current content of the cited items (and of the items of the cited groups) goes
+    // along with the message.
+    let (groups, items) =
+        read(&app, move |g| Ok(g.chats().cited_with_groups(project_id, &cited, &cited_groups)?)).await?;
+    let text = claude_session::with_cited_groups(&typed, &groups, &items);
     let title_source = match items.first() {
         // A chat started for an item ("Desenvolver em novo chat") is named after it.
         _ if title.as_deref().is_some_and(|t| !t.trim().is_empty()) => title.unwrap_or_default(),
+        _ if typed.is_empty() && !groups.is_empty() => groups[0].name.clone(),
         Some((code, md)) if typed.is_empty() => {
             let title = md.lines().next().unwrap_or("").trim_start_matches("# ").to_string();
             if title.is_empty() { code.clone() } else { title }

@@ -7,6 +7,7 @@ pub mod chats;
 pub mod demo;
 pub mod exports;
 pub mod formatting;
+pub mod group_suggest;
 pub mod groups;
 pub mod items;
 pub mod markdown;

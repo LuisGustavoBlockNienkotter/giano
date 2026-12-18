@@ -9,9 +9,9 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
-use crate::claude_session::SessionInfo;
+use crate::claude_session::{CitedGroup, SessionInfo};
 use crate::config;
-use crate::db::{chats as repo, projects as projects_repo};
+use crate::db::{chats as repo, groups as groups_repo, projects as projects_repo};
 use crate::domain::{Project, ProjectChat};
 use crate::error::{Error, Result};
 use crate::services::formatting::item_preview;
@@ -161,19 +161,62 @@ impl<'g> ChatService<'g> {
     /// The items cited in a message, `(code, Markdown)` with their current content (same text
     /// as "Copiar"), in the order given. Only items of the project.
     pub fn cited(&self, project_id: i64, item_ids: &[i64]) -> Result<Vec<(String, String)>> {
+        Ok(self.cited_with_groups(project_id, item_ids, &[])?.1)
+    }
+
+    /// `cited` plus the groups cited with `@G1` (GIANO-18.4): each group brings its items not
+    /// archived, in the group's order, after the items cited one by one (an item cited twice
+    /// goes once). Returns the groups (with the codes of the items that went) and the items.
+    pub fn cited_with_groups(
+        &self,
+        project_id: i64,
+        item_ids: &[i64],
+        group_ids: &[i64],
+    ) -> Result<(Vec<CitedGroup>, Vec<(String, String)>)> {
         let items = self.g.items();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = std::collections::HashMap::<i64, String>::new();
         let mut out = Vec::new();
-        for &id in item_ids.iter().filter(|id| seen.insert(**id)) {
-            let v = items
-                .get(id, None)?
-                .filter(|v| v.project_id == project_id)
-                .ok_or_else(|| Error::validation("Um item citado não existe mais neste projeto."))?;
+        let mut add = |id: i64, from_group: bool| -> Result<Option<String>> {
+            if let Some(code) = seen.get(&id) {
+                return Ok(Some(code.clone()));
+            }
+            let v = items.get(id, None)?.filter(|v| v.project_id == project_id);
+            let Some(v) = v else {
+                if from_group {
+                    return Ok(None);
+                }
+                return Err(Error::validation("Um item citado não existe mais neste projeto."));
+            };
+            if from_group && v.data.archived {
+                return Ok(None);
+            }
             let original = items.parent(&v, None)?;
             let addenda = if v.is_addendum() { Vec::new() } else { items.addenda(&v, None)? };
-            out.push((v.code(), item_preview(&v, None, original.as_ref(), &addenda)));
+            let code = v.code();
+            out.push((code.clone(), item_preview(&v, None, original.as_ref(), &addenda)));
+            seen.insert(id, code.clone());
+            Ok(Some(code))
+        };
+        for &id in item_ids {
+            add(id, false)?;
         }
-        Ok(out)
+        let mut groups = Vec::new();
+        for &gid in group_ids {
+            let group = groups_repo::get(&self.g.db, gid)?
+                .filter(|g| g.project_id == project_id)
+                .ok_or_else(|| Error::validation("Um grupo citado não existe mais neste projeto."))?;
+            if groups.iter().any(|g: &CitedGroup| g.code == group.code) {
+                continue;
+            }
+            let mut codes = Vec::new();
+            for id in group.item_ids() {
+                if let Some(code) = add(id, true)? {
+                    codes.push(code);
+                }
+            }
+            groups.push(CitedGroup { code: group.code, name: group.name, items: codes });
+        }
+        Ok((groups, out))
     }
 
     /// Close the revision the Giano tools opened in an answer (`number`), if it is still the
