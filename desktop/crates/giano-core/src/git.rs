@@ -13,7 +13,7 @@ use crate::domain::CommitInfo;
 use crate::error::{Error, Result};
 use crate::process;
 
-const QUICK: Duration = Duration::from_secs(60);
+pub(crate) const QUICK: Duration = Duration::from_secs(60);
 const PULL: Duration = Duration::from_secs(5 * 60);
 
 /// What the interface shows about a repository.
@@ -40,7 +40,7 @@ fn git_cmd(dir: &Path, args: &[&str]) -> std::process::Command {
     cmd
 }
 
-fn git_output(dir: &Path, args: &[&str], cancel: Option<&AtomicBool>, timeout: Duration) -> Result<process::Output> {
+pub(crate) fn git_output(dir: &Path, args: &[&str], cancel: Option<&AtomicBool>, timeout: Duration) -> Result<process::Output> {
     process::run(git_cmd(dir, args), None, cancel, timeout).map_err(|e| match e {
         Error::Validation(m) if m.starts_with("Não foi possível executar") => {
             Error::validation("O git não foi encontrado neste computador (instale o Git for Windows).")
@@ -50,7 +50,7 @@ fn git_output(dir: &Path, args: &[&str], cancel: Option<&AtomicBool>, timeout: D
 }
 
 /// `git args` in `dir`: stdout, or the error of git as a user-facing message.
-fn git(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let out = git_output(dir, args, None, QUICK)?;
     if !out.success {
         return Err(Error::validation(format!("git {}: {}", args.join(" "), first_lines(&out.stderr, &out.stdout))));
@@ -58,7 +58,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(out.stdout)
 }
 
-fn first_lines(stderr: &str, stdout: &str) -> String {
+pub(crate) fn first_lines(stderr: &str, stdout: &str) -> String {
     let text = if stderr.trim().is_empty() { stdout } else { stderr };
     text.lines().filter(|l| !l.trim().is_empty()).take(6).collect::<Vec<_>>().join("\n")
 }

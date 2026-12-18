@@ -614,3 +614,35 @@ export interface TimelineEntry {
   events: string[];
   url: string | null;
 }
+
+/** Configurações → Versão (GIANO-19): the Giano's repository on this computer. */
+export interface ReleaseInfo {
+  repo: string | null;
+  project: string | null;
+}
+
+/** State of the repository for a new version (`problems` = what blocks it). */
+export interface ReleasePlan {
+  repo: string;
+  current: string;
+  last_tag: string | null;
+  commits: CommitInfo[];
+  truncated: boolean;
+  branch: string;
+  dirty: number;
+  ahead: number;
+  behind: number;
+  problems: string[];
+  patch: string;
+  minor: string;
+  major: string;
+  web_url: string | null;
+}
+
+export interface ReleaseResult {
+  version: string;
+  tag: string;
+  commit: string;
+  release_url: string | null;
+  actions_url: string | null;
+}

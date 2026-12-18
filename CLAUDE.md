@@ -62,6 +62,7 @@ src/giano/
   tui/               Textual screens; app.py (GianoApp), main_screen.py, item_editor.py,
                      notes.py (NoteEditor autosave, QuickNoteScreen), revisions.py,
                      search.py, projects.py, dialogs.py, widgets.py, giano.tcss
+  release.py         versions/new release (GIANO-19), stdlib only
   cli.py             Typer app (entry point `giano`); no subcommand = TUI; `giano item ...`
                      / `giano itens` = non-interactive item commands (incl. `item adendo`) (used by a user-level
                      `giano` skill in ~/.claude/skills so Claude can file items from any folder)
@@ -140,6 +141,15 @@ desktop/
   (`build_info()`, `giano-desktop --versao`). In the Giano's own repository the MCP server adds
   `preparar_build_giano`/`reiniciar_giano`; the latter's `reinicio_giano` result becomes
   `ChatEvent::Result.restart` and the chat offers the restart when the answer ends.
+- New versions (GIANO-19): the GitHub release (`.github/workflows/release.yml`) runs only on
+  a pushed `vX.Y.Z` tag, which must match the version of every file listed in `VERSION_FILES`
+  (`src/giano/release.py`, stdlib only, run by the workflow as `release.py conferir`; and
+  `giano-core/src/release.rs`, same rules and list: keep both in sync). Desktop
+  Configurações → Versão (`views/ReleaseDialog.svelte`, commands `release_plan/pull/create`,
+  repo = the first project whose folder is the Giano's code) and CLI `giano versao nova`:
+  write the version, commit "Versão X.Y.Z", annotated tag, `git push --atomic origin main
+  vX.Y.Z`; refused on another branch, dirty tree, out of sync with `origin/main` or existing
+  tag; a failed push resets the local commit and deletes the tag.
 - Timeline of an item (GIANO-12, `views/ItemTimeline.svelte`, loaded only while expanded):
   `ItemService::timeline` = `domain::item_timeline` over the item's versions
   (`compare_items` between consecutive ones), `db/items::item_revisions` and its PRs (by link

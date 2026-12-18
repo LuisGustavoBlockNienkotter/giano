@@ -4,6 +4,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppStatus,
+  ReleaseInfo,
+  ReleasePlan,
+  ReleaseResult,
   CmdError,
   DiffView,
   ExportOutcome,
@@ -234,6 +237,11 @@ export const api = {
   /** Minutes; emits `giano_build` events with the output lines. */
   buildGiano: (projectId: number) => invoke<BuildInfo>("build_giano", { projectId }),
   cancelGianoBuild: () => invoke<void>("cancel_giano_build"),
+  /** New version (GIANO-19): commit + tag vX.Y.Z + push; the workflow makes the release. */
+  releaseInfo: () => invoke<ReleaseInfo>("release_info"),
+  releasePlan: () => invoke<ReleasePlan>("release_plan"),
+  releasePull: () => invoke<ReleasePlan>("release_pull"),
+  releaseCreate: (version: string) => invoke<ReleaseResult>("release_create", { version }),
   /** Installs the build of the repository, closes this app and opens the new one. */
   restartGiano: (projectId: number, chatId: number | null, mode: ChatMode | null, message: string | null) =>
     invoke<void>("restart_giano", { projectId, chatId, mode, message }),

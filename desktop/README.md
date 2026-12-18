@@ -25,9 +25,12 @@ cargo test -p giano-core         # testes do núcleo (revisões, adendos, export
 npm run check                    # checagem de tipos da interface
 ```
 
-Sem compilar: a cada atualização da `main`, o workflow `.github/workflows/release.yml` publica
-uma release no GitHub (tag `desktop-<data>-<commit>`; a mais nova é a **Latest**) com o
-`giano-desktop.exe` portátil e os instaladores NSIS e MSI. O exe não é assinado: o SmartScreen
+Sem compilar: a cada tag de versão (`vX.Y.Z`), o workflow `.github/workflows/release.yml` publica
+uma release no GitHub (a mais nova é a **Latest**) com o `giano-desktop.exe` portátil e os
+instaladores NSIS e MSI. A tag sai de **Configurações → Versão → Gerar nova versão** (com o
+repositório do Giano configurado num projeto) ou de `uv run giano versao nova [correcao|melhoria|grande]`:
+versão nova em todos os arquivos, commit `Versão X.Y.Z`, tag e push da `main` com a tag.
+As releases antigas `desktop-<data>-<commit>` ficam como histórico. O exe não é assinado: o SmartScreen
 avisa na primeira execução ("Mais informações" → "Executar assim mesmo").
 
 Para testar sem mexer nos seus dados, aponte para outro arquivo:

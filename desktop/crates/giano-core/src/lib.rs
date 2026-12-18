@@ -14,6 +14,7 @@ pub mod git;
 pub mod github;
 pub mod mcp;
 pub mod process;
+pub mod release;
 pub mod self_update;
 pub mod services;
 
