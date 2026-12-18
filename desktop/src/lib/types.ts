@@ -83,6 +83,8 @@ export interface ProjectView {
   auto_archived: string[];
   /** The groups of the project with their members (GIANO-18; not versioned). */
   groups: ItemGroup[];
+  /** The PRs linked to each group, by group id (GIANO-18.2); its items show them in `prs` too. */
+  group_prs: Record<number, ItemPr[]>;
 }
 
 /** A color of the fixed palette of the groups (`meta.group_colors`). */
@@ -151,6 +153,8 @@ export interface ProjectPatch {
   /** Only after a change of groups: the groups changed or created, and the ones deleted. */
   groups: ItemGroup[] | null;
   removed_groups: number[];
+  /** Only after linking/unlinking a group's PR: the PRs of these groups (empty = none left). */
+  group_prs: Record<number, ItemPr[]> | null;
 }
 
 /** A write command's result and its patch (null = nothing changed in the list). */
@@ -174,6 +178,20 @@ export interface ItemPr {
   state_label: string | null;
   merged_at: string | null;
   checked_at: string | null;
+  /** A PR of the item's group (GIANO-18.2), shown with its own; `id` is then the group PR's
+   * id (key lists by `prKey`). null = linked to the item itself. */
+  group_id: number | null;
+  /** `G3`, with `group_id`. */
+  group_code: string | null;
+}
+
+/** What `link_group_pr` did (`already`: the group had the PR, nothing changed). */
+export interface GroupPrLinkResult {
+  url: string;
+  label: string;
+  group: ItemGroup;
+  already: boolean;
+  changed: ItemView[];
 }
 
 export interface PrSummary {
@@ -422,6 +440,8 @@ export interface ProjectChat {
   last_activity_at: string;
   /** The session is on this computer (it can be opened and continued here). */
   local: boolean;
+  /** The group this chat develops ("Desenvolver grupo", GIANO-18.2). */
+  group_id: number | null;
 }
 
 /** A Claude Code session of this computer offered to be linked to the project. */

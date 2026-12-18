@@ -78,6 +78,9 @@ def update(db: Database, group_id: int, data: GroupData) -> None:
 
 
 def delete(db: Database, group_id: int) -> None:
+    """The group, its members and its PRs; its chats stay in the project, unlinked."""
+    db.execute("UPDATE project_chats SET group_id = NULL WHERE group_id = ?", (group_id,))
+    db.execute("DELETE FROM group_prs WHERE group_id = ?", (group_id,))
     db.execute("DELETE FROM group_items WHERE group_id = ?", (group_id,))
     db.execute("DELETE FROM item_groups WHERE id = ?", (group_id,))
 

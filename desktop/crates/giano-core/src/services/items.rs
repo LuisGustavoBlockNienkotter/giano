@@ -134,6 +134,17 @@ pub struct PrLinkResult {
     pub changed: Vec<ItemView>,
 }
 
+/// What `link_group_pr` did: `already` = the group had the PR (nothing changed); `changed` =
+/// the new views of its items moved to "Desenvolvido".
+#[derive(Debug, Clone, Serialize)]
+pub struct GroupPrLinkResult {
+    pub url: String,
+    pub label: String,
+    pub group: crate::domain::ItemGroup,
+    pub already: bool,
+    pub changed: Vec<ItemView>,
+}
+
 fn archived_read_only(view: &ItemView) -> Error {
     Error::validation(format!("{} está arquivado: restaure-o para a lista antes de editar.", view.code()))
 }
@@ -801,11 +812,10 @@ impl<'g> ItemService<'g> {
     /// URL once. Merged and closed PRs are final and not asked again.
     pub fn prs_to_check(&self, project_id: i64) -> Result<Vec<String>> {
         let mut seen = HashSet::new();
-        Ok(prs_repo::for_project(self.db(), project_id)?
-            .into_values()
-            .flatten()
-            .filter(|p| p.needs_check() && is_github_pr(&p.url))
-            .map(|p| p.url)
+        Ok(prs_repo::states_of_project(self.db(), project_id)?
+            .into_iter()
+            .filter(|(url, state)| matches!(state, None | Some(PrState::Open)) && is_github_pr(url))
+            .map(|(url, _)| url)
             .filter(|u| seen.insert(u.clone()))
             .collect())
     }
@@ -817,11 +827,8 @@ impl<'g> ItemService<'g> {
         if statuses.is_empty() {
             return Ok(0);
         }
-        let before: HashMap<String, Option<PrState>> = prs_repo::for_project(self.db(), project_id)?
-            .into_values()
-            .flatten()
-            .map(|p| (p.url, p.state))
-            .collect();
+        let before: HashMap<String, Option<PrState>> =
+            prs_repo::states_of_project(self.db(), project_id)?.into_iter().collect();
         let now = self.g.now_iso();
         self.db().transaction(|| {
             let mut changed = 0;
@@ -841,10 +848,75 @@ impl<'g> ItemService<'g> {
         if !self.project(current.project_id)?.active {
             return Err(Error::validation("Projeto arquivado: somente leitura."));
         }
-        if prs_repo::delete(self.db(), item_id, &normalize_pr_url(url, false)?)? == 0 {
+        let url = normalize_pr_url(url, false)?;
+        if prs_repo::delete(self.db(), item_id, &url)? == 0 {
+            if let Some(code) = prs_repo::for_item(self.db(), item_id)?.into_iter().find(|p| p.url == url).and_then(|p| p.group_code) {
+                return Err(Error::validation(format!("Esse PR é do grupo {code}: desvincule-o do grupo.")));
+            }
             return Err(Error::validation(format!("Esse PR não está vinculado a {}.", current.code())));
         }
         Ok(())
+    }
+
+    /// Link a pull request to a group (GIANO-18.2: one PR for the whole group). Its items show
+    /// it as theirs; the ones still before "Desenvolvido" move to it, in ONE revision (or into
+    /// the open one), like `link_pr`. Archived items are left as they are. The link itself is
+    /// not versioned.
+    pub fn link_group_pr(&self, group_id: i64, url: &str, set_developed: bool) -> Result<GroupPrLinkResult> {
+        let url = normalize_pr_url(url, true)?;
+        let label = pr_label(&url);
+        self.batch(&format!("PR {label}"), || {
+            let group = crate::db::groups::get(self.db(), group_id)?
+                .ok_or_else(|| Error::validation("Grupo não encontrado."))?;
+            self.require_active([group.project_id].into_iter())?;
+            let mut result =
+                GroupPrLinkResult { url: url.clone(), label: label.clone(), group: group.clone(), already: false, changed: vec![] };
+            if prs_repo::group_has(self.db(), group_id, &url)? {
+                result.already = true;
+                return Ok(result);
+            }
+            prs_repo::insert_group(self.db(), group_id, &url, &self.g.now_iso())?;
+            let ids = group.item_ids();
+            let views = if ids.is_empty() { Vec::new() } else { repo::get_current_many(self.db(), &ids)? };
+            let mut todo = Vec::new();
+            for v in views {
+                if set_developed && !v.data.archived && BEFORE_DEVELOPED.contains(&v.data.status) {
+                    let data = ItemData { status: ItemStatus::Developed, ..v.data.clone() }.normalized()?;
+                    todo.push((v, data));
+                }
+            }
+            result.changed = self.save_many(todo, None)?.into_iter().flatten().collect();
+            Ok(result)
+        })
+    }
+
+    /// Remove a pull request from a group (the items' status does not change).
+    pub fn unlink_group_pr(&self, group_id: i64, url: &str) -> Result<crate::domain::ItemGroup> {
+        let group =
+            crate::db::groups::get(self.db(), group_id)?.ok_or_else(|| Error::validation("Grupo não encontrado."))?;
+        if !self.project(group.project_id)?.active {
+            return Err(Error::validation("Projeto arquivado: somente leitura."));
+        }
+        if prs_repo::delete_group(self.db(), group_id, &normalize_pr_url(url, false)?)? == 0 {
+            return Err(Error::validation(format!("Esse PR não está vinculado ao grupo {}.", group.code)));
+        }
+        Ok(group)
+    }
+
+    /// The PRs linked to a group.
+    pub fn group_prs(&self, group_id: i64) -> Result<Vec<ItemPr>> {
+        prs_repo::for_group(self.db(), group_id)
+    }
+
+    /// The PRs of every item (their own and their group's) and of every group of a project, in
+    /// ONE query: `(by item id, by group id)`.
+    pub fn prs_with_groups(&self, project_id: i64) -> Result<(BTreeMap<i64, Vec<ItemPr>>, BTreeMap<i64, Vec<ItemPr>>)> {
+        prs_repo::for_project_and_groups(self.db(), project_id)
+    }
+
+    /// The PRs of every group of a project, by group id (one query).
+    pub fn group_prs_by_group(&self, project_id: i64) -> Result<BTreeMap<i64, Vec<ItemPr>>> {
+        prs_repo::for_project_groups(self.db(), project_id)
     }
 
     pub fn set_status(&self, item_id: i64, status: ItemStatus) -> Result<Option<ItemView>> {

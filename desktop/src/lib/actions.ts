@@ -2,7 +2,8 @@
 
 import { api, errorMessage } from "./api";
 import { store } from "./state.svelte";
-import type { ItemView, StatusValue } from "./types";
+import { groupItemsToDevelop } from "./develop";
+import type { ItemGroup, ItemView, ProjectChat, StatusValue } from "./types";
 
 function readOnlyReason(item: ItemView | null): string | null {
   if (!store.pv) return "Nenhum projeto aberto.";
@@ -179,33 +180,91 @@ export function citeInChat(items: ItemView[]) {
   store.view = "chat";
 }
 
-/** "Desenvolver em novo chat": a new chat of the project, sent with the item and a prompt to
- * develop it in a new branch (the chat screen does it, `store.chatDevelop`). Refused when
- * this computer has no repository folder or no Claude Code for the project. */
-export async function developInChat(item: ItemView) {
-  if (refuse(item) || !store.pv) return;
-  const projectId = store.pv.project.id;
+/** Why a new chat can't start in the project on this computer (no repository folder, or no
+ * Claude Code), shown as an error; null when it can. */
+async function chatRefusal(projectId: number): Promise<string | null> {
   try {
     const repo = await api.repoInfo(projectId);
-    const reason = !repo.path
+    return !repo.path
       ? "Este projeto não tem pasta do repositório neste computador: vincule-a na tela do repositório antes de desenvolver no chat."
       : !repo.path_exists
         ? `A pasta do repositório (${repo.path}) não existe neste computador.`
         : !repo.claude
           ? "O Claude Code não foi encontrado neste computador."
           : null;
-    if (reason) {
-      store.toast(reason, "error");
-      return;
-    }
   } catch (e) {
-    store.toast(errorMessage(e), "error");
-    return;
+    return errorMessage(e);
   }
+}
+
+/** "Desenvolver em novo chat": a new chat of the project, sent with the item and a prompt to
+ * develop it in a new branch (the chat screen does it, `store.chatDevelop`). Refused when
+ * this computer has no repository folder or no Claude Code for the project. */
+export async function developInChat(item: ItemView) {
+  if (refuse(item) || !store.pv) return;
+  const projectId = store.pv.project.id;
+  const reason = await chatRefusal(projectId);
+  if (reason) return store.toast(reason, "error");
   if (store.projectId !== projectId) return;
   store.lastChat = { ...store.lastChat, [projectId]: null };
-  store.chatDevelop = { projectId, itemId: item.item_id };
+  store.chatDevelop = { projectId, itemId: item.item_id, groupId: null };
   store.view = "chat";
+}
+
+/** "Desenvolver grupo" (GIANO-18.2): a new chat named after the group and linked to it, sent
+ * with the group's items still to do (in its order) and a prompt for one branch and ONE pull
+ * request linked to the group. */
+export async function developGroupInChat(group: ItemGroup) {
+  if (refuse(null) || !store.pv) return;
+  const projectId = store.pv.project.id;
+  if (!groupItemsToDevelop(group, store.itemsById).length) {
+    return store.toast(
+      group.members.length ? `Nenhum item a desenvolver em ${group.code}: estão todos concluídos, descartados ou arquivados.` : `O grupo ${group.code} não tem itens.`,
+      "info",
+    );
+  }
+  const reason = await chatRefusal(projectId);
+  if (reason) return store.toast(reason, "error");
+  if (store.projectId !== projectId) return;
+  store.lastChat = { ...store.lastChat, [projectId]: null };
+  store.chatDevelop = { projectId, itemId: null, groupId: group.id };
+  store.view = "chat";
+}
+
+/** Open one of the project's chats (the chat screen opens the last one of the project). */
+export function openChat(chat: ProjectChat) {
+  if (!chat.local) return store.toast(`Este chat é do computador ${chat.computer}: a conversa só existe lá.`, "info");
+  store.lastChat = { ...store.lastChat, [chat.project_id]: chat.id };
+  store.view = "chat";
+}
+
+/** Link a pull request to a group (GIANO-18.2): its items show it; those not done yet move to
+ * "Desenvolvido" (one revision). */
+export async function linkGroupPr(group: ItemGroup, url: string): Promise<boolean> {
+  if (refuse(null)) return false;
+  try {
+    const r = await api.linkGroupPr(group.id, url);
+    if (r.already) {
+      store.toast(`Esse PR já estava vinculado a ${group.code}.`, "info");
+      return true;
+    }
+    const moved = r.changed.length ? ` · ${r.changed.map((v) => v.code).join(", ")} → Desenvolvido` : "";
+    store.toast(`PR ${r.label} vinculado ao grupo ${group.code}${moved}.`);
+    return true;
+  } catch (e) {
+    store.toast(errorMessage(e), "error");
+    return false;
+  }
+}
+
+/** Remove a pull request from a group (the items' status does not change; no revision). */
+export async function unlinkGroupPr(group: ItemGroup, url: string): Promise<void> {
+  if (refuse(null)) return;
+  try {
+    await api.unlinkGroupPr(group.id, url);
+  } catch (e) {
+    store.toast(errorMessage(e), "error");
+  }
 }
 
 export async function copyItemMarkdown(item: ItemView) {

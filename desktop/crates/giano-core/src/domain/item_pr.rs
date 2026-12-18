@@ -34,6 +34,11 @@ pub struct ItemPr {
     pub merged_at: Option<String>,
     /// When the status was last read.
     pub checked_at: Option<String>,
+    /// A PR of the item's group (GIANO-18.2: `group_prs`), shown with the item's own PRs; `id`
+    /// is then the id in `group_prs`. `None` = linked to the item itself.
+    pub group_id: Option<i64>,
+    /// `G3`, with `group_id`.
+    pub group_code: Option<String>,
 }
 
 impl ItemPr {
@@ -178,6 +183,8 @@ mod tests {
             state_label: None,
             merged_at: None,
             checked_at: None,
+            group_id: None,
+            group_code: None,
         }
     }
 

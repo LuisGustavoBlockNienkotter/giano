@@ -43,12 +43,14 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 
 from giano.db import Database
+from giano.db import groups as groups_repo
 from giano.db import items as repo
 from giano.db import projects as projects_repo
 from giano.db import prs as prs_repo
 from giano.domain import (
     ItemChange,
     ItemData,
+    ItemGroup,
     ItemPr,
     ItemStatus,
     ItemView,
@@ -107,6 +109,17 @@ class PrLinkResult:
     url: str
     linked: list[ItemView] = field(default_factory=list)
     already: list[ItemView] = field(default_factory=list)
+    changed: list[ItemView] = field(default_factory=list)
+
+
+@dataclass
+class GroupPrLinkResult:
+    """What ``link_group_pr`` did: ``already`` = the group had the PR (nothing changed);
+    ``changed`` = the new views of its items moved to "Desenvolvido"."""
+
+    url: str
+    group: ItemGroup
+    already: bool = False
     changed: list[ItemView] = field(default_factory=list)
 
 
@@ -578,8 +591,61 @@ class ItemService:
         current = self._require(item_id)
         if not self._project(current.project_id).active:
             raise ValidationError("Projeto arquivado: somente leitura.")
-        if prs_repo.delete(self.db, item_id, normalize_pr_url(url, validate=False)) == 0:
+        url = normalize_pr_url(url, validate=False)
+        if prs_repo.delete(self.db, item_id, url) == 0:
+            of_group = next(
+                (p for p in prs_repo.for_item(self.db, item_id) if p.url == url and p.group_id), None
+            )
+            if of_group is not None:
+                raise ValidationError(
+                    f"Esse PR é do grupo {of_group.group_code}: desvincule-o do grupo."
+                )
             raise ValidationError(f"Esse PR não está vinculado a {current.code}.")
+
+    def link_group_pr(
+        self, group_id: int, url: str, set_developed: bool = True
+    ) -> GroupPrLinkResult:
+        """Link a pull request to a group (GIANO-18.2: one PR for the whole group). Its items
+        show it as theirs; the ones still before "Desenvolvido" move to it, in ONE revision
+        (or into the open one), like ``link_pr``. Archived items are left as they are. The
+        link itself is not versioned."""
+        url = normalize_pr_url(url)
+        with self.batch(f"PR {pr_label(url)}"):
+            group = groups_repo.get(self.db, group_id)
+            if group is None:
+                raise ValidationError("Grupo não encontrado.")
+            if not self._project(group.project_id).active:
+                raise ValidationError("Projeto arquivado: somente leitura.")
+            result = GroupPrLinkResult(url, group)
+            if prs_repo.group_has(self.db, group_id, url):
+                result.already = True
+                return result
+            prs_repo.insert_group(self.db, group_id, url, self._now())
+            views = repo.get_current_many(self.db, group.item_ids) if group.item_ids else []
+            todo = [
+                (v, replace(v.data, status=ItemStatus.DEVELOPED).normalized())
+                for v in views
+                if set_developed and not v.data.archived and v.data.status in BEFORE_DEVELOPED
+            ]
+            result.changed = [v for v in self._save_many(todo) if v is not None]
+        return result
+
+    def unlink_group_pr(self, group_id: int, url: str) -> None:
+        """Remove a pull request from a group (the items' status does not change)."""
+        group = groups_repo.get(self.db, group_id)
+        if group is None:
+            raise ValidationError("Grupo não encontrado.")
+        if not self._project(group.project_id).active:
+            raise ValidationError("Projeto arquivado: somente leitura.")
+        if prs_repo.delete_group(self.db, group_id, normalize_pr_url(url, validate=False)) == 0:
+            raise ValidationError(f"Esse PR não está vinculado ao grupo {group.code}.")
+
+    def group_prs(self, group_id: int) -> list[ItemPr]:
+        return prs_repo.for_group(self.db, group_id)
+
+    def group_prs_by_group(self, project_id: int) -> dict[int, list[ItemPr]]:
+        """The PRs of every group of a project, by group id (one query)."""
+        return prs_repo.for_project_groups(self.db, project_id)
 
     def set_status(self, item_id: int, status: ItemStatus) -> ItemView | None:
         return self._change(item_id, lambda d: replace(d, status=status))

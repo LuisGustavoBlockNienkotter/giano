@@ -422,10 +422,18 @@ class ItemPr:
     state: PrState | None = None
     merged_at: str | None = None
     checked_at: str | None = None
+    # A PR of the item's group (GIANO-18.2: ``group_prs``), shown with the item's own PRs;
+    # ``id`` is then the id in ``group_prs``. ``None`` = linked to the item itself.
+    group_id: int | None = None
+    group_number: int | None = None
 
     @property
     def label(self) -> str:
         return pr_label(self.url)
+
+    @property
+    def group_code(self) -> str | None:
+        return f"G{self.group_number}" if self.group_number is not None else None
 
 
 @dataclass(frozen=True)

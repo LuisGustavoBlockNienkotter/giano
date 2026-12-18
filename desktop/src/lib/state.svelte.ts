@@ -121,8 +121,9 @@ class Store {
   lastChat = $state<Record<number, number | null>>({});
   /** Items to cite in the chat when its screen shows up ("Citar no chat"). */
   chatCite = $state<number[]>([]);
-  /** "Desenvolver em novo chat": the chat screen starts a new chat developing this item. */
-  chatDevelop = $state<{ projectId: number; itemId: number } | null>(null);
+  /** "Desenvolver em novo chat" / "Desenvolver grupo": the chat screen starts a new chat
+   * developing this item, or this group (GIANO-18.2: named after it and linked to it). */
+  chatDevelop = $state<{ projectId: number; itemId: number | null; groupId: number | null } | null>(null);
   /** Sent to the chat when it opens (the message Claude left for after a Giano update). */
   chatSendOnOpen = $state<{ chatId: number; text: string } | null>(null);
 
@@ -377,10 +378,23 @@ class Store {
         else groups = [...groups, g].sort((a, b) => a.number - b.number);
       }
       pv.groups = groups;
+      if (removedGroups.size) {
+        const gprs = { ...pv.group_prs };
+        for (const id of removedGroups) delete gprs[id];
+        pv.group_prs = gprs;
+      }
       if (this.groupId != null && removedGroups.has(this.groupId)) {
         this.groupId = null;
         if (this.view === "group") this.view = "items";
       }
+    }
+    if (p.group_prs) {
+      const gprs = { ...pv.group_prs };
+      for (const [id, list] of Object.entries(p.group_prs)) {
+        if (list.length) gprs[Number(id)] = list;
+        else delete gprs[Number(id)];
+      }
+      pv.group_prs = gprs;
     }
     if (p.pr_summary) {
       const summary = { ...pv.pr_summary };

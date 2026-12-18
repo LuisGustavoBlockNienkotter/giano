@@ -226,7 +226,7 @@ O status do item não muda.`, {
         <div class="mb-1 flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">
           <GitPullRequest size={12} /> Pull requests
         </div>
-        {#each prs as p (p.id)}
+        {#each prs as p (`${p.group_id ?? "item"}-${p.id}`)}
           <div class="group flex items-center gap-2 py-0.5 text-[13px]">
             <button class="code min-w-0 truncate text-left text-accent-600 hover:underline dark:text-accent-400" title={p.url} onclick={() => api.openUrl(p.url).catch((e) => store.toast(errorMessage(e), "error"))} oncontextmenu={(e) => prContextMenu(e, p.url)}>
               {p.label}
@@ -237,9 +237,16 @@ O status do item não muda.`, {
                 {p.state_label}
               </span>
             {/if}
+            {#if p.group_id != null}
+              <button
+                class="shrink-0 rounded px-1 text-[11px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-300"
+                title="PR do grupo: vale para todos os itens do grupo (desvincule-o na tela do grupo)"
+                onclick={() => openGroup(p.group_id!)}>do grupo {p.group_code}</button
+              >
+            {/if}
             <span class="truncate text-[11px] text-zinc-400" title={prTitle(p)}>vinculado em {formatDate(p.created_at)}</span>
             <span class="flex-1"></span>
-            {#if controlEditable}
+            {#if controlEditable && p.group_id == null}
               <button class="btn-ghost h-6 px-1 opacity-0 group-hover:opacity-100 hover:text-red-600" title="Desvincular" onclick={() => removePr(p.url, p.label)}>
                 <X size={13} />
               </button>

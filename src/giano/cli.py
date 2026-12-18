@@ -837,7 +837,8 @@ def item_pr(
                 if not prs:
                     console.print(f"{v.code}: nenhum PR vinculado.", markup=False, highlight=False)
                 for p in prs:
-                    console.print(f"{v.code}: {p.label} · {p.url} · vinculado em "
+                    of_group = f" (do grupo {p.group_code})" if p.group_id else ""
+                    console.print(f"{v.code}: {p.label}{of_group} · {p.url} · vinculado em "
                                   f"{format_date(p.created_at)}{_pr_state(p)}",
                                   markup=False, highlight=False, soft_wrap=True)
             return
@@ -1007,11 +1008,15 @@ def grupo_ver(
         group = g.groups.find(p.id, grupo)
         items = g.items.list_items(p.id)
         prs = g.items.prs_by_item(p.id)
+        group_prs = g.items.group_prs(group.id)
     except ValidationError as exc:
         _fail(str(exc))
         return
     console.print(_group_line(group, g.groups.summary(group, items)), markup=False,
                   highlight=False, soft_wrap=True)
+    for pr in group_prs:
+        console.print(f"PR do grupo: {pr.label} · {pr.url}{_pr_state(pr)}", markup=False,
+                      highlight=False, soft_wrap=True)
     if group.data.description:
         console.print(group.data.description, markup=False, highlight=False, soft_wrap=True)
     by_id = {v.item_id: v for v in items}
@@ -1124,6 +1129,59 @@ def grupo_remover(
         console.print("Nenhum desses itens estava num grupo.")
     else:
         console.print(f"Fora do grupo: {', '.join(v.code for v in removed)}.", markup=False, highlight=False)
+
+
+@grupo_app.command("pr")
+def grupo_pr(
+    ctx: typer.Context,
+    grupo: Annotated[str, typer.Argument(help=GRUPO_HELP)],
+    projeto: Annotated[str, typer.Option("--projeto", "-p", help="Sigla do projeto.")],
+    url: Annotated[
+        Optional[str], typer.Argument(help="Endereço do pull request. Sem ele, lista os PRs do grupo.")
+    ] = None,
+    remover: Annotated[
+        bool, typer.Option("--remover", help="Desvincula o PR do grupo (o status dos itens não muda).")
+    ] = False,
+    manter_status: Annotated[
+        bool, typer.Option("--manter-status", help="Só vincula, sem passar os itens para Desenvolvido.")
+    ] = False,
+) -> None:
+    """Vincula um pull request a um grupo (um PR para o grupo inteiro). Os itens do grupo
+    passam a mostrá-lo; os que ainda não estavam feitos passam para Desenvolvido, numa
+    revisão só."""
+    g = _giano(ctx)
+    try:
+        p = g.projects.require(projeto)
+        group = g.groups.find(p.id, grupo)
+        if url is None:
+            if remover:
+                raise ValidationError("Informe o endereço do PR a desvincular.")
+            prs = g.items.group_prs(group.id)
+            if not prs:
+                console.print(f"{group.code}: nenhum PR vinculado.", markup=False, highlight=False)
+            for pr in prs:
+                console.print(f"{group.code}: {pr.label} · {pr.url} · vinculado em "
+                              f"{format_date(pr.created_at)}{_pr_state(pr)}",
+                              markup=False, highlight=False, soft_wrap=True)
+            return
+        if remover:
+            g.items.unlink_group_pr(group.id, url)
+            console.print(f"{group.code}: PR desvinculado (o status dos itens não muda).",
+                          markup=False, highlight=False)
+            return
+        result = g.items.link_group_pr(group.id, url, set_developed=not manter_status)
+    except ValidationError as exc:
+        _fail(str(exc))
+        return
+    label = pr_label(result.url)
+    if result.already:
+        console.print(f"O PR {label} já estava vinculado a {group.code}.", markup=False, highlight=False)
+        return
+    console.print(f"PR {label} vinculado ao grupo {group.code} ({group.name}).",
+                  markup=False, highlight=False)
+    for v in result.changed:
+        console.print(f"{v.code}: status → {v.data.status.label} (Rev. {v.rev_start}).",
+                      markup=False, highlight=False)
 
 
 migracao_app = typer.Typer(
