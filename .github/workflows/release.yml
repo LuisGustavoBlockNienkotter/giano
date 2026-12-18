@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag de versão já enviada (ex.: v0.2.0) para gerar (de novo) a release
+        description: "Tag de versão já enviada (ex.: v0.2.0) para gerar (de novo) a release"
         required: true
 
 permissions:
