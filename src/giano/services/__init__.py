@@ -14,6 +14,7 @@ from giano.config import DbTarget, resolve_db_target
 from giano.db import Database, transfer
 from giano.domain import ValidationError
 from giano.services.exports import Exporter
+from giano.services.groups import GroupService
 from giano.services.items import ItemService
 from giano.services.notes import NoteService
 from giano.services.projects import ProjectService
@@ -26,6 +27,7 @@ class Giano:
         self.db = db
         self.projects = ProjectService(db, clock)
         self.items = ItemService(db, clock)
+        self.groups = GroupService(db, clock)
         self.notes = NoteService(db, self.items, clock)
         self.settings = SettingsService(db)
         self.search = SearchService(db)

@@ -7,6 +7,7 @@ pub mod chats;
 pub mod demo;
 pub mod exports;
 pub mod formatting;
+pub mod groups;
 pub mod items;
 pub mod markdown;
 pub mod notes;
@@ -105,6 +106,10 @@ impl Giano {
 
     pub fn chats(&self) -> chats::ChatService<'_> {
         chats::ChatService { g: self }
+    }
+
+    pub fn groups(&self) -> groups::GroupService<'_> {
+        groups::GroupService { g: self }
     }
 
     pub fn items(&self) -> items::ItemService<'_> {

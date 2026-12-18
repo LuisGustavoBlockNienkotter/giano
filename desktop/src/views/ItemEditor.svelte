@@ -106,7 +106,16 @@
         saved = req.sourceNoteId
           ? await api.createItemFromNote(req.sourceNoteId, req.projectId, payload)
           : await api.createItem(req.projectId, payload);
-        store.toast(`${saved.code} criado (Rev. ${saved.rev_start}).`);
+        if (req.groupId != null) {
+          // "Novo item" of a group's screen: created, then put in the group (not versioned).
+          const r = await api.addToGroup(req.groupId, [saved.item_id]).catch((e) => {
+            store.toast(`${saved!.code} criado, mas não entrou no grupo: ${errorMessage(e)}`, "error");
+            return null;
+          });
+          if (r) store.toast(`${saved.code} criado (Rev. ${saved.rev_start}) no grupo ${r.group.code} ${r.group.name}.`);
+        } else {
+          store.toast(`${saved.code} criado (Rev. ${saved.rev_start}).`);
+        }
       } else if (req.mode === "addendum") {
         saved = await api.createAddendum(req.base.item_id, payload);
         store.toast(`${saved.code} criado (Rev. ${saved.rev_start}).`);

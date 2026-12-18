@@ -24,6 +24,12 @@ export function newItem() {
   store.editor = { mode: "new", projectId: store.pv.project.id };
 }
 
+/** "Novo item" of a group's screen (GIANO-18): created, then put in the group. */
+export function newItemInGroup(groupId: number) {
+  if (refuse(null) || !store.pv) return;
+  store.editor = { mode: "new", projectId: store.pv.project.id, groupId };
+}
+
 export function editItem(item: ItemView) {
   if (readOnlyReason(item)) {
     store.editor = { mode: "view", item };

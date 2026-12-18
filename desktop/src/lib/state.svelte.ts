@@ -12,6 +12,7 @@ import type {
   Project,
   ProjectView,
   ProjectPatch,
+  ItemGroup,
   RepoCheck,
   RepoInfo,
   PriorityValue,
@@ -25,10 +26,10 @@ import type {
   Startup,
 } from "./types";
 
-export type View = "items" | "notes" | "revisions" | "repo" | "chat" | "settings";
+export type View = "items" | "group" | "notes" | "revisions" | "repo" | "chat" | "settings";
 
 export type EditorRequest =
-  | { mode: "new"; projectId: number; sourceNoteId?: number | null; initial?: Partial<ItemData> }
+  | { mode: "new"; projectId: number; sourceNoteId?: number | null; initial?: Partial<ItemData>; groupId?: number }
   | { mode: "edit"; item: ItemView }
   | { mode: "addendum"; base: ItemView; original: ItemView | null }
   | { mode: "view"; item: ItemView };
@@ -85,6 +86,10 @@ class Store {
    * while expanded, so moving through the list does no query). */
   itemTimelineOpen = $state(false);
   tags = $state<string[]>([]);
+  /** The group whose screen is open (`view === "group"`, GIANO-18). */
+  groupId = $state<number | null>(null);
+  /** "Adicionar ao grupo…" of the items of the list (the dialog with search and "Novo grupo"). */
+  addToGroup = $state<{ itemIds: number[]; onDone?: () => void } | null>(null);
 
   editor = $state<EditorRequest | null>(null);
   projectDialog = $state<{ project: Project | null } | null>(null);
@@ -138,6 +143,18 @@ class Store {
 
   get project(): Project | null {
     return this.projects.find((p) => p.id === this.projectId) ?? null;
+  }
+
+  /** The group of each item of the loaded project (one item, one group). */
+  get groupOf(): Map<number, ItemGroup> {
+    const out = new Map<number, ItemGroup>();
+    for (const g of this.pv?.groups ?? []) for (const m of g.members) out.set(m.item_id, g);
+    return out;
+  }
+
+  /** The loaded items by id. */
+  get itemsById(): Map<number, ItemView> {
+    return new Map((this.pv?.items ?? []).map((v) => [v.item_id, v]));
   }
 
   get readOnly(): boolean {
@@ -277,6 +294,8 @@ class Store {
     this.viewRev = null;
     this.showArchive = false;
     this.selectedItemId = null;
+    this.groupId = null;
+    if (this.view === "group") this.view = "items";
     this.repoInfo = null;
     this.repoChecks = [];
     try {
@@ -348,6 +367,20 @@ class Store {
         else delete prs[Number(id)];
       }
       pv.prs = prs;
+    }
+    if (p.groups || p.removed_groups?.length) {
+      const removedGroups = new Set(p.removed_groups ?? []);
+      let groups = pv.groups.filter((g) => !removedGroups.has(g.id));
+      for (const g of p.groups ?? []) {
+        const i = groups.findIndex((x) => x.id === g.id);
+        if (i >= 0) groups[i] = g;
+        else groups = [...groups, g].sort((a, b) => a.number - b.number);
+      }
+      pv.groups = groups;
+      if (this.groupId != null && removedGroups.has(this.groupId)) {
+        this.groupId = null;
+        if (this.view === "group") this.view = "items";
+      }
     }
     if (p.pr_summary) {
       const summary = { ...pv.pr_summary };
@@ -530,6 +563,7 @@ class Store {
       !!this.revisionDialog ||
       !!this.exportClaude ||
       !!this.checkDialog ||
+      !!this.addToGroup ||
       this.searchOpen ||
       this.dialogs.length > 0 ||
       !!this.busy

@@ -23,6 +23,8 @@ TABLES = (
     "repo_checks",
     "project_chats",
     "item_prs",
+    "item_groups",
+    "group_items",
 )
 _MAX_PARAMS = 900  # stay below SQLite's oldest limit (999 bound values per statement)
 

@@ -46,10 +46,12 @@ src/giano/
                      row["col"], :name -> ?N params, errors -> sqlite3.IntegrityError/OperationalError)
     transfer.py      copy all rows into an empty DB (`giano turso enviar`)
     migrations.py    runner: reads src/giano/migrations/NNNN_*.sql, schema_version (version, name)
-    projects.py items.py notes.py settings.py search.py   repositories (plain functions)
+    projects.py items.py notes.py settings.py search.py prs.py groups.py
+                     repositories (plain functions)
   services/          business rules; the UI and CLI only call these
     __init__.py      Giano facade (projects, items, notes, settings, search, exports)
     items.py         revision rules: create/update/delete, list at revision, diff
+    groups.py        groups of items (GIANO-18; not versioned)
     notes.py projects.py settings.py search.py
     exports.py       Claude Markdown export + HTML export (Jinja2 template)
     markdown.py      markdown-it-py + Pygments rendering, heading demotion
@@ -188,6 +190,18 @@ desktop/
   app (`github.rs`: `gh pr view`, run WITHOUT holding the DB by `commands::check_prs`;
   `ItemService::prs_to_check/store_pr_statuses`), not versioned, and never changes an item.
   `domain.pr_summary` (Python and Rust, same rules) gives the list's indicator/filter label.
+- Groups of items (GIANO-18, V11 `item_groups` + `group_items`) are not versioned either: no
+  revision, the same at every revision. `group_items.item_id` is the primary key (one item,
+  one group; `position` = order, `added_at` = the timeline's "Entrou no grupo"). A group's
+  `difficulty`/`priority` NULL = automatic; progress/status are derived from its items by
+  `domain.group_summary` (Python and Rust, same rules; the desktop recomputes it in
+  `lib/groups.ts` from the loaded list, so an item's change needs no query). Services:
+  `GroupService` (`g.groups`), `add` refuses an item in another group unless `move`. The
+  desktop loads the groups with the project (`ProjectView.groups`, one query) and group
+  commands patch them (`ProjectPatch.groups/removed_groups`). CLI `giano grupo ...`; MCP
+  `listar_grupos/criar_grupo/adicionar_ao_grupo/remover_do_grupo`. Views: `GroupView.svelte`
+  (`store.view = "group"`, `store.groupId`), `AddToGroupDialog.svelte`; the row cells are
+  shared by the list and the group (`lib/components/ItemCells.svelte`).
 - Automatic archiving (GIANO-4, V10 `projects.auto_archive_days`, NULL = off; options in
   `domain.AUTO_ARCHIVE_OPTIONS`): `ItemService.auto_archive(project)` (Python and Rust) finds
   the due items with ONE query (`db/items.done_before`: done since the `rev_end` of the last

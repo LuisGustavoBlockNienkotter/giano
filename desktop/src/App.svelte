@@ -18,6 +18,8 @@
   import ExportHtmlDialog from "./views/ExportHtmlDialog.svelte";
   import ExportClaudeDialog from "./views/ExportClaudeDialog.svelte";
   import SearchPalette from "./views/SearchPalette.svelte";
+  import AddToGroupDialog from "./views/AddToGroupDialog.svelte";
+  import GroupView from "./views/GroupView.svelte";
   import Overlays from "./lib/components/Overlays.svelte";
 
   let ready = $state(false);
@@ -119,6 +121,8 @@
         <RepoView />
       {:else if store.view === "chat"}
         <ChatView />
+      {:else if store.view === "group" && store.groupId != null}
+        {#key store.groupId}<GroupView groupId={store.groupId} />{/key}
       {:else}
         <ItemsView />
       {/if}
@@ -132,5 +136,6 @@
 {#if store.exportHtml}<ExportHtmlDialog />{/if}
 {#if store.exportClaude}<ExportClaudeDialog noteIds={store.exportClaude?.noteIds ?? null} />{/if}
 {#if store.searchOpen}<SearchPalette />{/if}
+{#if store.addToGroup}<AddToGroupDialog itemIds={store.addToGroup.itemIds} />{/if}
 {#if store.checkDialog}{#key store.checkDialog.id}<CheckDialog check={store.checkDialog} />{/key}{/if}
 <Overlays />

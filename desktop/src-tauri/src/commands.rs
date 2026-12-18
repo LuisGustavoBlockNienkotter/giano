@@ -13,9 +13,10 @@ use tauri_plugin_opener::OpenerExt;
 use giano_core::config::{self, DbTarget, DEFAULT_CLAUDE_PROMPT};
 use giano_core::db::notes::NoteFilter;
 use giano_core::domain::{
-    Choice, ItemData, ItemStatus, ItemType, ItemView, Note, NoteStatus, Priority, Project, Revision, RevisionDiff,
-    TimelineEntry,
+    Choice, GroupData, GroupStatus, ItemData, ItemGroup, ItemStatus, ItemType, ItemView, Note, NoteStatus, Priority,
+    Project, Revision, RevisionDiff, TimelineEntry, GROUP_COLORS,
 };
+use giano_core::services::groups::{GroupAddResult, NewGroup};
 use giano_core::claude_cli;
 use giano_core::claude_session::{self, ChatEntry, ChatEvent, Decision, PermissionRequest, Session, StartOptions};
 use giano_core::domain::{ProjectChat, RepoCheck};
@@ -194,6 +195,10 @@ pub struct Meta {
     note_statuses: Vec<ChoiceMeta>,
     /// Automatic archiving deadlines of a project (GIANO-4): days (`None` = off) and label.
     auto_archive: Vec<AutoArchiveMeta>,
+    /// The fixed palette of the groups (GIANO-18): key and label, in order.
+    group_colors: Vec<ChoiceMeta>,
+    /// The derived status of a group.
+    group_statuses: Vec<ChoiceMeta>,
 }
 
 #[derive(Serialize)]
@@ -221,6 +226,8 @@ pub fn meta() -> Meta {
             .iter()
             .map(|(days, label)| AutoArchiveMeta { days: *days, label })
             .collect(),
+        group_colors: GROUP_COLORS.iter().map(|(value, label)| ChoiceMeta { value, label, plural: None }).collect(),
+        group_statuses: choices::<GroupStatus>(),
     }
 }
 
@@ -281,6 +288,9 @@ pub struct ProjectView {
     pr_summary: std::collections::BTreeMap<i64, giano_core::domain::PrSummary>,
     /// Codes of the items archived automatically by this load (GIANO-4): a toast.
     auto_archived: Vec<String>,
+    /// The groups of the project with their members (GIANO-18; not versioned: the same at
+    /// every revision). One query.
+    groups: Vec<ItemGroup>,
 }
 
 #[tauri::command]
@@ -310,6 +320,7 @@ pub async fn load_project(app: AppHandle, project_id: i64, rev: Option<i64>) -> 
         let rev = rev.filter(|r| (0..=latest_rev).contains(r)).unwrap_or(latest_rev);
         let prs = items.prs_by_item(project_id)?;
         Ok(ProjectView {
+            groups: g.groups().list(project_id)?,
             items: items.list_items(project_id, Some(rev), Archived::Any)?,
             pr_summary: prs.iter().filter_map(|(id, p)| Some((*id, giano_core::domain::pr_summary(p)?))).collect(),
             prs,
@@ -341,6 +352,10 @@ pub struct ProjectPatch {
     /// and their summary (`None` = no PR left).
     prs: Option<std::collections::BTreeMap<i64, Vec<giano_core::domain::ItemPr>>>,
     pr_summary: Option<std::collections::BTreeMap<i64, Option<giano_core::domain::PrSummary>>>,
+    /// Only after a change of groups (GIANO-18): the groups changed or created (with their
+    /// members), and the ones deleted.
+    groups: Option<Vec<ItemGroup>>,
+    removed_groups: Vec<i64>,
 }
 
 /// A write's result and what it changed in the list (`None` when nothing changed).
@@ -360,7 +375,23 @@ fn project_patch(g: &Giano, project_id: i64, items: Vec<ItemView>, removed: Vec<
         revision,
         prs: None,
         pr_summary: None,
+        groups: None,
+        removed_groups: Vec::new(),
     })
+}
+
+/// The patch of a change of groups: no item changes (groups are not versioned).
+fn groups_patch(g: &Giano, project_id: i64, groups: Vec<ItemGroup>, removed: Vec<i64>) -> giano_core::Result<ProjectPatch> {
+    let mut patch = project_patch(g, project_id, Vec::new(), Vec::new())?;
+    patch.groups = Some(groups);
+    patch.removed_groups = removed;
+    Ok(patch)
+}
+
+fn add_patch(g: &Giano, r: &GroupAddResult) -> giano_core::Result<ProjectPatch> {
+    let mut groups = vec![r.group.clone()];
+    groups.extend(r.left.iter().cloned());
+    groups_patch(g, r.group.project_id, groups, Vec::new())
 }
 
 /// The patch of items changed together (one project); `None` when none changed.
@@ -592,6 +623,80 @@ pub async fn unlink_pr(app: AppHandle, item_id: i64, url: String) -> CmdResult<P
             None => None,
         };
         Ok(Patched { value: (), patch })
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Groups of items (GIANO-18; not versioned: no revision)
+// ---------------------------------------------------------------------------
+
+/// Create a group and, optionally, put items in it (`move_items`: also those in another group).
+#[tauri::command]
+pub async fn create_group(
+    app: AppHandle,
+    project_id: i64,
+    group: NewGroup,
+    item_ids: Vec<i64>,
+    move_items: bool,
+) -> CmdResult<Patched<GroupAddResult>> {
+    run(&app, move |g| {
+        let r = g.groups().create(project_id, &group, &item_ids, move_items)?;
+        Ok(Patched { patch: Some(add_patch(g, &r)?), value: r })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_group(app: AppHandle, group_id: i64, data: GroupData) -> CmdResult<Patched<ItemGroup>> {
+    run(&app, move |g| {
+        let group = g.groups().update(group_id, &data)?;
+        Ok(Patched { patch: Some(groups_patch(g, group.project_id, vec![group.clone()], Vec::new())?), value: group })
+    })
+    .await
+}
+
+/// Delete a group; its items stay in the list, without a group.
+#[tauri::command]
+pub async fn delete_group(app: AppHandle, group_id: i64) -> CmdResult<Patched<ItemGroup>> {
+    run(&app, move |g| {
+        let group = g.groups().delete(group_id)?;
+        Ok(Patched { patch: Some(groups_patch(g, group.project_id, Vec::new(), vec![group_id])?), value: group })
+    })
+    .await
+}
+
+/// Put items at the end of a group. One already in another group is refused unless `move_items`.
+#[tauri::command]
+pub async fn add_to_group(app: AppHandle, group_id: i64, item_ids: Vec<i64>, move_items: bool) -> CmdResult<Patched<GroupAddResult>> {
+    run(&app, move |g| {
+        let r = g.groups().add(group_id, &item_ids, move_items)?;
+        Ok(Patched { patch: Some(add_patch(g, &r)?), value: r })
+    })
+    .await
+}
+
+/// Take items out of their group (they stay in the list).
+#[tauri::command]
+pub async fn remove_from_group(app: AppHandle, project_id: i64, item_ids: Vec<i64>) -> CmdResult<Patched<()>> {
+    run(&app, move |g| {
+        let left = g.groups().remove(&item_ids)?;
+        let groups = if left.is_empty() {
+            Vec::new()
+        } else {
+            g.groups().list(project_id)?.into_iter().filter(|x| left.contains(&x.id)).collect()
+        };
+        Ok(Patched { patch: Some(groups_patch(g, project_id, groups, Vec::new())?), value: () })
+    })
+    .await
+}
+
+/// The new order of a group's items (all of them).
+#[tauri::command]
+pub async fn reorder_group(app: AppHandle, group_id: i64, item_ids: Vec<i64>) -> CmdResult<Patched<ItemGroup>> {
+    run(&app, move |g| {
+        let group = g.groups().reorder(group_id, &item_ids)?;
+        Ok(Patched { patch: Some(groups_patch(g, group.project_id, vec![group.clone()], Vec::new())?), value: group })
     })
     .await
 }

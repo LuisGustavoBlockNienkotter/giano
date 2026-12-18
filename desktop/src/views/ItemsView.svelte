@@ -31,36 +31,29 @@
     X,
     ChevronDown,
     ChevronUp,
-    CornerDownRight,
     History,
     GitCommitVertical,
     ListChecks,
     Archive,
     FolderOpen,
-    GitPullRequest,
     GitMerge,
-    GitPullRequestClosed,
     CircleCheck,
     MessageSquareQuote,
     Bot,
+    Layers,
   } from "@lucide/svelte";
   import { store } from "../lib/state.svelte";
   import { api } from "../lib/api";
-  import { parseRanges, CLOSED, plural, shortDate, formatDate } from "../lib/format";
+  import { parseRanges, CLOSED, plural } from "../lib/format";
   import { newItem, editItem, newAddendum, deleteItem, toggleArchive, setStatus, citeInChat, developInChat } from "../lib/actions";
-  import Badges, { PRIORITY_DOT, STATUS_DOT } from "../lib/components/Badges.svelte";
+  import { STATUS_DOT } from "../lib/components/Badges.svelte";
   import Menu from "../lib/components/Menu.svelte";
   import ItemDetail from "./ItemDetail.svelte";
+  import ItemCells from "../lib/components/ItemCells.svelte";
+  import { GROUP_BAR, groupTooltip, groupBarMenu, openGroup } from "../lib/groups";
   import type { StatusValue } from "../lib/types";
 
   const PRIORITY_RANK = { critical: 0, high: 1, medium: 2, low: 3 } as const;
-  const PR_COLOR = {
-    merged: "text-emerald-600 dark:text-emerald-400",
-    partial: "text-emerald-600/80 dark:text-emerald-400/80",
-    open: "text-cyan-600 dark:text-cyan-400",
-    closed: "text-zinc-400 dark:text-zinc-500",
-    unknown: "text-cyan-600/70 dark:text-cyan-400/70",
-  } as const;
   const STATUS_RANK = { open: 0, analysis: 1, approved: 2, in_progress: 3, developed: 4, done: 5, discarded: 6 } as const;
 
   let marked = new SvelteSet<number>();
@@ -70,6 +63,7 @@
   let tableBody: HTMLTableSectionElement | undefined = $state();
 
   let pv = $derived(store.pv);
+  let groupOf = $derived(store.groupOf);
   let all = $derived(pv?.items ?? []);
   let list = $derived(all.filter((v) => v.data.archived === store.showArchive));
   let archivedCount = $derived(all.filter((v) => v.data.archived).length);
@@ -239,6 +233,13 @@
     if (await setStatus(items, value as StatusValue)) marked.clear();
   }
 
+  /** "Adicionar ao grupo…" (G): the marked items, or the selected one. */
+  function addTargetsToGroup() {
+    const items = targets();
+    if (!items.length || store.showArchive || store.readOnly) return;
+    store.addToGroup = { itemIds: items.map((v) => v.item_id), onDone: () => marked.clear() };
+  }
+
   async function archiveTargets() {
     if (await toggleArchive(targets())) marked.clear();
   }
@@ -307,6 +308,7 @@
       x: () => exportHtml(e.shiftKey),
       c: () => (store.exportClaude = { noteIds: null }),
       a: () => (store.view = "notes"),
+      g: () => addTargetsToGroup(),
     };
     const h = handlers[key];
     if (h) {
@@ -480,6 +482,11 @@
                 <FileCode2 size={13} /> Gerar HTML <span class="kbd">Shift X</span>
               </button>
             {/if}
+            {#if !store.showArchive && !store.readOnly}
+              <button class="btn-ghost h-7 px-2" onclick={() => (store.addToGroup = { itemIds: markedItems.map((v) => v.item_id), onDone: () => marked.clear() })} title="Põe os itens selecionados num grupo (G)">
+                <Layers size={13} /> Adicionar ao grupo… <span class="kbd">G</span>
+              </button>
+            {/if}
             <button class="btn-ghost h-7 px-2" onclick={() => citeInChat(markedItems)} title="Levar os itens para o chat do projeto">
               <MessageSquareQuote size={13} /> Citar no chat
             </button>
@@ -522,6 +529,7 @@
               {#each visible as v (v.item_id)}
                 {@const isSel = v.item_id === store.selectedItemId}
                 {@const isMarked = marked.has(v.item_id)}
+                {@const group = groupOf.get(v.item_id)}
                 <tr
                   data-id={v.item_id}
                   class="group cursor-default {isSel
@@ -532,7 +540,22 @@
                   onclick={(e) => clickRow(e, v)}
                   ondblclick={() => editItem(v)}
                 >
-                  <td class="border-b border-zinc-100 pl-4 dark:border-zinc-900 {isSel ? 'shadow-[inset_2px_0_0] shadow-accent-500' : ''}">
+                  <td class="relative border-b border-zinc-100 pl-4 dark:border-zinc-900 {isSel ? 'shadow-[inset_2px_0_0] shadow-accent-500' : ''}">
+                    {#if group}
+                      <button
+                        class="group/bar absolute inset-y-0 left-0 flex w-2.5 cursor-pointer items-stretch py-0.5 pl-0.5"
+                        title={groupTooltip(group)}
+                        aria-label={groupTooltip(group)}
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          openGroup(group.id);
+                        }}
+                        ondblclick={(e) => e.stopPropagation()}
+                        oncontextmenu={(e) => groupBarMenu(e, v, group)}
+                      >
+                        <span class="w-[3px] rounded-full transition-[width] group-hover/bar:w-[5px] {GROUP_BAR[group.color]}"></span>
+                      </button>
+                    {/if}
                     <input
                       type="checkbox"
                       class="accent-accent-600"
@@ -541,50 +564,7 @@
                       onchange={() => toggleMark(v.item_id)}
                     />
                   </td>
-                  <td class="border-b border-zinc-100 px-2 py-2 dark:border-zinc-900">
-                    <span class="code inline-flex items-center gap-1 whitespace-nowrap {v.is_addendum ? 'pl-2' : ''}">
-                      {#if v.is_addendum}<CornerDownRight size={11} class="text-orange-500" />{/if}{v.code}
-                    </span>
-                  </td>
-                  <td class="border-b border-zinc-100 px-2 py-1.5 dark:border-zinc-900" title={v.data.title}>
-                    <div class="truncate font-medium {v.data.status === 'discarded' ? 'text-zinc-400 line-through' : ''}">{v.data.title}</div>
-                    {#if v.data.tags.length}
-                      <div class="truncate text-[11.5px] text-zinc-400">{v.data.tags.map((t) => `#${t}`).join(" ")}</div>
-                    {/if}
-                  </td>
-                  <td class="truncate border-b border-zinc-100 px-2 py-2 text-zinc-500 dark:border-zinc-900">{store.typeLabel(v.data.type)}</td>
-                  <td class="border-b border-zinc-100 px-2 py-2 dark:border-zinc-900">
-                    <span class="flex items-center gap-1.5 text-zinc-700 dark:text-zinc-300">
-                      <span class="h-2 w-2 shrink-0 rounded-full {PRIORITY_DOT[v.data.priority]}"></span>
-                      <span class="truncate">{store.priorityLabel(v.data.priority)}</span>
-                      <span class="ml-auto flex shrink-0 items-end gap-[2px] pl-1" title="Dificuldade {v.data.difficulty}/5">
-                        {#each [1, 2, 3, 4, 5] as n (n)}
-                          <span class="w-[2px] rounded-sm {n <= v.data.difficulty ? 'bg-zinc-500 dark:bg-zinc-400' : 'bg-zinc-200 dark:bg-zinc-700'}" style="height: {3 + n * 1.5}px"></span>
-                        {/each}
-                      </span>
-                    </span>
-                  </td>
-                  <td
-                    class="border-b border-zinc-100 px-2 py-2 text-zinc-500 tabular-nums dark:border-zinc-900"
-                    title={v.control_date ? `Data de controle: ${formatDate(v.control_date)}` : "Sem data de controle"}
-                  >
-                    {#if v.control_date}{shortDate(v.control_date)}{:else}<span class="text-zinc-300 dark:text-zinc-700">—</span>{/if}
-                  </td>
-                  <td class="border-b border-zinc-100 px-2 py-2 dark:border-zinc-900">
-                    <span class="flex items-center gap-1">
-                      <Badges status={v.data.status} />
-                      {#if pv.pr_summary[v.item_id]}
-                        {@const s = pv.pr_summary[v.item_id]}
-                        <span
-                          class="flex items-center gap-0.5 text-[10.5px] tabular-nums {PR_COLOR[s.kind]}"
-                          title="{s.label}: {(pv.prs[v.item_id] ?? []).map((p) => (p.state_label ? `${p.label} (${p.state_label.toLowerCase()})` : p.label)).join(', ')}"
-                        >
-                          {#if s.kind === "merged"}<GitMerge size={12} />{:else if s.kind === "closed"}<GitPullRequestClosed size={12} />{:else}<GitPullRequest size={12} />{/if}
-                          {#if s.kind === "partial"}{s.merged}/{s.total}{/if}
-                        </span>
-                      {/if}
-                    </span>
-                  </td>
+                  <ItemCells {v} />
                 </tr>
               {:else}
                 <tr>

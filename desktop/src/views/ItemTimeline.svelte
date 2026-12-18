@@ -12,10 +12,12 @@
     Trash2,
     GitPullRequest,
     LoaderCircle,
+    Layers,
   } from "@lucide/svelte";
   import { store } from "../lib/state.svelte";
   import { api, errorMessage } from "../lib/api";
   import { prContextMenu } from "../lib/actions";
+  import { openGroup } from "../lib/groups";
   import { formatDate } from "../lib/format";
   import type { ItemView, TimelineEntry } from "../lib/types";
 
@@ -27,7 +29,10 @@
 
   // Reload when the item, its content (new version) or its PRs change.
   let prCount = $derived(store.pv?.prs[item.item_id]?.length ?? 0);
-  let key = $derived(`${item.item_id}:${item.version_id}:${store.pv?.latest_rev}:${prCount}`);
+  // Joining a group is not versioned either: its date is part of the key.
+  let groupNow = $derived(store.pv?.groups.find((g) => g.members.some((m) => m.item_id === item.item_id)) ?? null);
+  let joined = $derived(groupNow?.members.find((m) => m.item_id === item.item_id)?.added_at ?? "");
+  let key = $derived(`${item.item_id}:${item.version_id}:${store.pv?.latest_rev}:${prCount}:${joined}`);
 
   $effect(() => {
     if (!store.itemTimelineOpen) return;
@@ -60,6 +65,7 @@
     restored: ArchiveRestore,
     deleted: Trash2,
     pr: GitPullRequest,
+    group: Layers,
   } as const;
 
   function openRevision(e: TimelineEntry) {
@@ -78,7 +84,7 @@
   <button
     class="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-zinc-400 uppercase hover:text-zinc-600 dark:hover:text-zinc-300"
     onclick={() => (store.itemTimelineOpen = !store.itemTimelineOpen)}
-    title="Cada revisão em que o item mudou e os PRs vinculados"
+    title="Cada revisão em que o item mudou, os PRs vinculados e quando entrou no grupo"
   >
     {#if store.itemTimelineOpen}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}
     <History size={12} /> Linha do tempo
@@ -126,6 +132,8 @@
                 <li>
                   {#if e.url}
                     <button class="text-left hover:underline" title={e.url} onclick={() => openPr(e.url!)} oncontextmenu={(ev) => prContextMenu(ev, e.url!)}>{ev}</button>
+                  {:else if e.kind === "group" && groupNow}
+                    <button class="text-left hover:underline" title="Abrir o grupo" onclick={() => openGroup(groupNow!.id)}>{ev}</button>
                   {:else}
                     {ev}
                   {/if}

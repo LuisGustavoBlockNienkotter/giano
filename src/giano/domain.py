@@ -463,6 +463,186 @@ def pr_summary(prs: list[ItemPr]) -> PrSummary | None:
     return PrSummary("unknown", 0, total, "PR vinculado" if total == 1 else "PRs vinculados")
 
 
+# ---------------------------------------------------------------------------
+# Groups of items (GIANO-18): not versioned, like PRs and the control date
+# ---------------------------------------------------------------------------
+
+# The fixed palette (key stored in the database, label); the interface maps each key to a
+# color readable in the light and the dark theme.
+GROUP_COLORS: tuple[tuple[str, str], ...] = (
+    ("blue", "Azul"),
+    ("emerald", "Verde"),
+    ("orange", "Laranja"),
+    ("violet", "Roxo"),
+    ("pink", "Rosa"),
+    ("cyan", "Ciano"),
+    ("amber", "Amarelo"),
+    ("red", "Vermelho"),
+    ("lime", "Lima"),
+    ("indigo", "Anil"),
+)
+
+
+def normalize_group_color(color: str) -> str:
+    """A palette key from its key or label (``Verde``, ``emerald``)."""
+    key = _fold(color)
+    for value, label in GROUP_COLORS:
+        if key in (value, _fold(label)):
+            return value
+    options = ", ".join(label.lower() for _, label in GROUP_COLORS)
+    raise ValidationError(f"Cor inválida: '{color}'. Use uma destas: {options}.")
+
+
+def next_group_color(used) -> str:
+    """The first palette color no group uses; with every one in use, the least used."""
+    counts = {value: 0 for value, _ in GROUP_COLORS}
+    for c in used:
+        if c in counts:
+            counts[c] += 1
+    least = min(counts.values())
+    return next(value for value, _ in GROUP_COLORS if counts[value] == least)
+
+
+_GROUP_REF_RE = re.compile(r"^(?:[A-Z][A-Z0-9]{0,9}-)?G?(\d+)$", re.IGNORECASE)
+
+
+def parse_group_number(text: str) -> int | None:
+    """``G3``, ``g3``, ``3`` or ``MERC-G3`` → 3; anything else (a name) → ``None``."""
+    m = _GROUP_REF_RE.match(text.strip())
+    return int(m.group(1)) if m else None
+
+
+class GroupStatus(StrEnum):
+    """The status of a group, derived from its items (``group_summary``)."""
+
+    OPEN = "open"
+    IN_PROGRESS = "in_progress"
+    DEVELOPED = "developed"
+    DONE = "done"
+
+    @property
+    def label(self) -> str:
+        return {
+            GroupStatus.OPEN: "Aberto",
+            GroupStatus.IN_PROGRESS: "Em andamento",
+            GroupStatus.DEVELOPED: "Desenvolvido",
+            GroupStatus.DONE: "Concluído",
+        }[self]
+
+
+@dataclass(frozen=True)
+class GroupData:
+    """What the user edits in a group. ``difficulty``/``priority`` ``None`` = automatic
+    (the highest among the group's items)."""
+
+    name: str
+    color: str
+    description: str = ""
+    difficulty: int | None = None
+    priority: Priority | None = None
+
+    def normalized(self) -> GroupData:
+        name = " ".join(self.name.split())
+        if not name:
+            raise ValidationError("O nome do grupo é obrigatório.")
+        difficulty = self.difficulty
+        if difficulty is not None:
+            try:
+                difficulty = int(difficulty)
+            except (TypeError, ValueError):
+                raise ValidationError("Dificuldade deve ser um número de 1 a 5.") from None
+            if difficulty not in DIFFICULTY_RANGE:
+                raise ValidationError("Dificuldade deve ser um número de 1 a 5.")
+        return GroupData(
+            name=name,
+            color=normalize_group_color(self.color),
+            description=normalize_body(self.description),
+            difficulty=difficulty,
+            priority=Priority(self.priority) if self.priority is not None else None,
+        )
+
+
+@dataclass(frozen=True)
+class GroupMember:
+    """An item in a group: its order there and when it joined (not versioned)."""
+
+    item_id: int
+    group_id: int
+    position: int
+    added_at: str
+
+
+@dataclass(frozen=True)
+class ItemGroup:
+    id: int
+    project_id: int
+    number: int
+    data: GroupData
+    archived: bool
+    created_at: str
+    # The items, in the group's order.
+    members: tuple[GroupMember, ...] = ()
+
+    @property
+    def code(self) -> str:
+        return f"G{self.number}"
+
+    @property
+    def name(self) -> str:
+        return self.data.name
+
+    @property
+    def item_ids(self) -> list[int]:
+        return [m.item_id for m in self.members]
+
+
+@dataclass(frozen=True)
+class GroupSummary:
+    """A group at a glance, from its items that are not archived: the difficulty and the
+    priority in effect (``*_auto``: computed, not set by hand; ``None`` without items),
+    progress (``done`` of ``total``, discarded items left out) and the derived status."""
+
+    difficulty: int | None
+    difficulty_auto: bool
+    priority: Priority | None
+    priority_auto: bool
+    done: int
+    total: int
+    status: GroupStatus
+
+
+_STARTED = {ItemStatus.IN_PROGRESS, ItemStatus.DEVELOPED, ItemStatus.DONE}
+
+
+def group_summary(group: ItemGroup, items: list[ItemView]) -> GroupSummary:
+    """The summary of a group; ``items`` = the views of its members (missing or deleted
+    ones are simply absent). Same rules as ``domain::group_summary`` in Rust."""
+    live = [v for v in items if not v.data.archived]
+    counted = [v for v in live if v.data.status is not ItemStatus.DISCARDED]
+    done = sum(1 for v in counted if v.data.status is ItemStatus.DONE)
+    total = len(counted)
+    if total and done == total:
+        status = GroupStatus.DONE
+    elif total and all(v.data.status in (ItemStatus.DEVELOPED, ItemStatus.DONE) for v in counted):
+        status = GroupStatus.DEVELOPED
+    elif any(v.data.status in _STARTED for v in counted):
+        status = GroupStatus.IN_PROGRESS
+    else:
+        status = GroupStatus.OPEN
+    auto_difficulty = max((v.data.difficulty for v in live), default=None)
+    auto_priority = min((v.data.priority for v in live), key=lambda p: p.rank, default=None)
+    d = group.data
+    return GroupSummary(
+        difficulty=d.difficulty if d.difficulty is not None else auto_difficulty,
+        difficulty_auto=d.difficulty is None,
+        priority=d.priority if d.priority is not None else auto_priority,
+        priority_auto=d.priority is None,
+        done=done,
+        total=total,
+        status=status,
+    )
+
+
 @dataclass(frozen=True)
 class Note:
     id: int

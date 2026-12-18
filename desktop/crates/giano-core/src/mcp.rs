@@ -15,11 +15,14 @@ use std::io::{BufRead, Write};
 
 use serde_json::{json, Value as Json};
 
-use crate::domain::{parse_choice, pr_summary, ItemData, ItemPr, ItemStatus, ItemType, ItemView, Priority, Project};
+use crate::domain::{
+    parse_choice, pr_summary, ItemData, ItemGroup, ItemPr, ItemStatus, ItemType, ItemView, Priority, Project, GROUP_COLORS,
+};
 use crate::config;
 use crate::error::{Error, Result};
 use crate::self_update::{self, BuildInfo, RestartRequest};
 use crate::services::formatting::item_preview;
+use crate::services::groups::NewGroup;
 use crate::services::items::Archived;
 use crate::services::Giano;
 
@@ -229,6 +232,8 @@ impl<'g> Server<'g> {
                 let tag = args["tag"].as_str().map(|t| t.trim().trim_start_matches('#').to_lowercase());
                 let text = args["texto"].as_str().map(fold).filter(|t| !t.is_empty());
                 let prs = items.prs_by_item(self.project_id)?;
+                let groups = self.g.groups().list(self.project_id)?;
+                let group_of = |id: i64| groups.iter().find(|g| g.has(id));
                 let list: Vec<String> = items
                     .list_items(self.project_id, None, archived)?
                     .iter()
@@ -240,7 +245,13 @@ impl<'g> Server<'g> {
                             fold(&format!("{} {} {}", v.data.title, v.data.body, v.data.tags.join(" "))).contains(t.as_str())
                         })
                     })
-                    .map(|v| item_line(v, prs.get(&v.item_id).map(Vec::as_slice).unwrap_or_default()))
+                    .map(|v| {
+                        let mut line = item_line(v, prs.get(&v.item_id).map(Vec::as_slice).unwrap_or_default());
+                        if let Some(g) = group_of(v.item_id) {
+                            line.push_str(&format!(" · grupo {} {}", g.code, g.name));
+                        }
+                        line
+                    })
                     .collect();
                 Ok(Json::String(if list.is_empty() { "Nenhum item.".into() } else { list.join("\n") }))
             }
@@ -258,7 +269,76 @@ impl<'g> Server<'g> {
                         }
                     }
                 }
+                if let Some((g, _)) = self.g.groups().group_of(v.item_id)? {
+                    text.push_str(&format!("\n\nGrupo: {} {}", g.code, g.name));
+                }
                 Ok(Json::String(text))
+            }
+            "listar_grupos" => {
+                let groups = self.g.groups();
+                let all = items.list_items(self.project_id, None, Archived::Any)?;
+                let list: Vec<String> = groups
+                    .list(self.project_id)?
+                    .iter()
+                    .map(|g| {
+                        let mut line = group_line(g, &groups.summary(g, &all));
+                        let codes: Vec<String> = g
+                            .members
+                            .iter()
+                            .filter_map(|m| all.iter().find(|v| v.item_id == m.item_id).map(ItemView::code))
+                            .collect();
+                        if !codes.is_empty() {
+                            line.push_str(&format!(" · itens: {}", codes.join(", ")));
+                        }
+                        if !g.description.is_empty() {
+                            line.push_str(&format!("\n  {}", g.description.replace('\n', "\n  ")));
+                        }
+                        line
+                    })
+                    .collect();
+                Ok(Json::String(if list.is_empty() { "Nenhum grupo.".into() } else { list.join("\n") }))
+            }
+            "criar_grupo" => {
+                let ids: Vec<i64> = if args["codigos"].is_null() {
+                    Vec::new()
+                } else {
+                    self.items_of(args)?.iter().map(|v| v.item_id).collect()
+                };
+                let new = NewGroup {
+                    name: args["nome"].as_str().unwrap_or("").to_string(),
+                    color: args["cor"].as_str().map(String::from),
+                    description: args["descricao"].as_str().unwrap_or("").to_string(),
+                    difficulty: args["dificuldade"].as_i64(),
+                    priority: opt_choice::<Priority>(&args["prioridade"])?,
+                };
+                let r = self.g.groups().create(self.project_id, &new, &ids, args["mover"].as_bool().unwrap_or(false))?;
+                Ok(group_changed(format!("Grupo {} criado: {}.", r.group.code, r.group.name), &r))
+            }
+            "adicionar_ao_grupo" => {
+                let group = self.g.groups().find(self.project_id, &json_text(&args["grupo"]))?;
+                let ids: Vec<i64> = self.items_of(args)?.iter().map(|v| v.item_id).collect();
+                let r = self.g.groups().add(group.id, &ids, args["mover"].as_bool().unwrap_or(false))?;
+                let mut parts = Vec::new();
+                if !r.added.is_empty() {
+                    parts.push(format!("{} → {} {}", codes_of(&r.added), r.group.code, r.group.name));
+                }
+                for m in &r.moved {
+                    parts.push(format!("{} saiu de {} {}", m.code, m.from_code, m.from_name));
+                }
+                if !r.already.is_empty() {
+                    parts.push(format!("já estava(m) no grupo: {}", codes_of(&r.already)));
+                }
+                Ok(group_changed(format!("{}.", parts.join("; ")), &r))
+            }
+            "remover_do_grupo" => {
+                let views = self.items_of(args)?;
+                let ids: Vec<i64> = views.iter().map(|v| v.item_id).collect();
+                let left = self.g.groups().remove(&ids)?;
+                Ok(json!({"mensagem": if left.is_empty() {
+                    "Nenhum desses itens estava num grupo.".to_string()
+                } else {
+                    format!("Fora do grupo: {}.", codes_of(&views))
+                }}))
             }
             "criar_item" => {
                 let data = item_data(ItemData::new(""), args, true)?;
@@ -447,6 +527,38 @@ fn changed(message: String, items: &[ItemView]) -> Json {
     })
 }
 
+/// A group reference given as text or number (`G1`, `1`, the name).
+fn json_text(v: &Json) -> String {
+    match v {
+        Json::Number(n) => n.to_string(),
+        other => other.as_str().unwrap_or("").to_string(),
+    }
+}
+
+/// One line of `listar_grupos`, like `giano grupo listar`.
+fn group_line(g: &ItemGroup, s: &crate::domain::GroupSummary) -> String {
+    let color = GROUP_COLORS.iter().find(|(c, _)| *c == g.color).map_or(g.color.clone(), |(_, l)| l.to_lowercase());
+    let mut line = format!("{} · {} · {color} · {} · {}/{} concluídos", g.code, g.name, s.status.label(), s.done, s.total);
+    if let Some(p) = s.priority {
+        line.push_str(&format!(" · prioridade {}{}", p.label(), if s.priority_auto { " (auto)" } else { "" }));
+    }
+    if let Some(d) = s.difficulty {
+        line.push_str(&format!(" · dif. {d}/5{}", if s.difficulty_auto { " (auto)" } else { "" }));
+    }
+    if g.archived {
+        line.push_str(" · arquivado");
+    }
+    line
+}
+
+/// The result of a group change (groups are not versioned: no revision).
+fn group_changed(message: String, r: &crate::services::groups::GroupAddResult) -> Json {
+    json!({
+        "mensagem": message,
+        "grupo": {"codigo": r.group.code, "nome": r.group.name, "cor": r.group.color, "itens": r.group.members.len()},
+    })
+}
+
 fn codes_of(items: &[ItemView]) -> String {
     items.iter().map(ItemView::code).collect::<Vec<_>>().join(", ")
 }
@@ -574,6 +686,39 @@ fn tools() -> Vec<Json> {
             "name": "restaurar",
             "description": "Restaura itens arquivados para a lista normal.",
             "inputSchema": {"type": "object", "properties": {"codigos": codigos}, "required": ["codigos"]},
+        }),
+        json!({
+            "name": "listar_grupos",
+            "description": "Lista os grupos de itens do projeto: código (G1...), nome, cor, status derivado, progresso, prioridade/dificuldade (auto = a maior dos itens), itens na ordem do grupo e descrição.",
+            "inputSchema": {"type": "object", "properties": {}},
+            "annotations": {"readOnlyHint": true},
+        }),
+        json!({
+            "name": "criar_grupo",
+            "description": "Cria um grupo de itens (não gera revisão). Um item fica em um grupo só. Sem cor, usa a próxima livre da paleta.",
+            "inputSchema": {"type": "object", "properties": {
+                "nome": s("Nome do grupo."),
+                "cor": s(&format!("Cor: {}.", GROUP_COLORS.iter().map(|(_, l)| l.to_lowercase()).collect::<Vec<_>>().join(", "))),
+                "descricao": s("Objetivo/contexto do grupo, em Markdown."),
+                "dificuldade": {"type": "integer", "minimum": 1, "maximum": 5, "description": "Opcional: sem ela, a maior dos itens."},
+                "prioridade": s(&format!("Opcional ({PRIORITY_VALUES}): sem ela, a maior dos itens.")),
+                "codigos": codigos.clone(),
+                "mover": {"type": "boolean", "description": "true = move para este grupo itens que já estão em outro."},
+            }, "required": ["nome"]},
+        }),
+        json!({
+            "name": "adicionar_ao_grupo",
+            "description": "Põe itens no fim de um grupo, na ordem dada. Item que já está em outro grupo é recusado, a menos que mover = true.",
+            "inputSchema": {"type": "object", "properties": {
+                "grupo": s("Grupo: G1, 1 ou o nome."),
+                "codigos": codigos.clone(),
+                "mover": {"type": "boolean", "description": "true = move os itens que já estão em outro grupo."},
+            }, "required": ["grupo", "codigos"]},
+        }),
+        json!({
+            "name": "remover_do_grupo",
+            "description": "Tira itens do grupo deles (continuam na lista).",
+            "inputSchema": {"type": "object", "properties": {"codigos": codigos.clone()}, "required": ["codigos"]},
         }),
         json!({
             "name": "vincular_pr",

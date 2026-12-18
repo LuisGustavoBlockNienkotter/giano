@@ -11,7 +11,7 @@ use crate::error::Result;
 use crate::params;
 
 /// Parents before children (foreign keys).
-pub const TABLES: [&str; 12] = [
+pub const TABLES: [&str; 14] = [
     "projects",
     "notes",
     "items",
@@ -24,6 +24,8 @@ pub const TABLES: [&str; 12] = [
     "repo_checks",
     "project_chats",
     "item_prs",
+    "item_groups",
+    "group_items",
 ];
 
 /// Stay below SQLite's oldest limit (999 bound values per statement).

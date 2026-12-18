@@ -36,6 +36,10 @@ import type {
   TimelineEntry,
   Patched,
   ProjectPatch,
+  GroupAddResult,
+  GroupData,
+  ItemGroup,
+  PriorityValue,
 } from "./types";
 
 /** Applies the patch of a write to the loaded list (set by the store; GIANO-15.3). */
@@ -98,6 +102,20 @@ export const api = {
   linkPr: (itemIds: number[], url: string, setDeveloped = true) =>
     patched<PrLinkResult>("link_pr", { itemIds, url, setDeveloped }),
   unlinkPr: (itemId: number, url: string) => patched<null>("unlink_pr", { itemId, url }),
+  // Groups of items (GIANO-18): not versioned, no revision.
+  createGroup: (
+    projectId: number,
+    group: { name: string; color?: string | null; description?: string; difficulty?: number | null; priority?: PriorityValue | null },
+    itemIds: number[] = [],
+    moveItems = false,
+  ) => patched<GroupAddResult>("create_group", { projectId, group, itemIds, moveItems }),
+  updateGroup: (groupId: number, data: GroupData) => patched<ItemGroup>("update_group", { groupId, data }),
+  deleteGroup: (groupId: number) => patched<ItemGroup>("delete_group", { groupId }),
+  /** An item already in another group is refused unless `moveItems`. */
+  addToGroup: (groupId: number, itemIds: number[], moveItems = false) =>
+    patched<GroupAddResult>("add_to_group", { groupId, itemIds, moveItems }),
+  removeFromGroup: (projectId: number, itemIds: number[]) => patched<null>("remove_from_group", { projectId, itemIds }),
+  reorderGroup: (groupId: number, itemIds: number[]) => patched<ItemGroup>("reorder_group", { groupId, itemIds }),
   /** Read from GitHub (`gh`) the PRs still open or never read; not versioned. */
   checkPrs: (projectId: number) => invoke<PrCheckOutcome>("check_prs", { projectId }),
   setStatusMany: (itemIds: number[], status: StatusValue) =>
