@@ -369,7 +369,8 @@ impl<'g> ItemService<'g> {
     }
 
     /// The timeline of an item (GIANO-12): when it changed, revision by revision, and the PRs
-    /// linked to it, oldest first. Three queries, whatever the size of the history.
+    /// linked to it and when it joined its group, oldest first. Four queries, whatever the
+    /// size of the history.
     pub fn timeline(&self, item_id: i64) -> Result<Vec<TimelineEntry>> {
         let history = repo::item_history(self.db(), item_id)?;
         let Some(first) = history.first() else {
@@ -377,7 +378,8 @@ impl<'g> ItemService<'g> {
         };
         let revisions = repo::item_revisions(self.db(), first.project_id, item_id)?;
         let prs = prs_repo::for_item(self.db(), item_id)?;
-        Ok(item_timeline(&history, &revisions, &prs))
+        let group = crate::db::groups::membership_of(self.db(), item_id)?;
+        Ok(item_timeline(&history, &revisions, &prs, group.as_ref().map(|(g, at)| (g, at.as_str()))))
     }
 
     pub fn all_tags(&self) -> Result<Vec<String>> {

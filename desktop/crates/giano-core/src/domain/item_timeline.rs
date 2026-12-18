@@ -7,7 +7,7 @@
 
 use serde::Serialize;
 
-use super::{compare_items, Field, FieldChange, FieldValue, ItemPr, ItemView, Revision};
+use super::{compare_items, Field, FieldChange, FieldValue, ItemGroup, ItemPr, ItemView, Revision};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -19,6 +19,8 @@ pub enum TimelineKind {
     Deleted,
     /// A pull request linked to the item (not versioned: no revision).
     Pr,
+    /// The item joined its group (GIANO-18; not versioned: no revision).
+    Group,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -58,8 +60,14 @@ fn describe(change: &FieldChange) -> String {
 
 /// The timeline of an item, oldest first. `history` = its versions ordered by `rev_start`;
 /// `revisions` = at least the revisions they start or end in (others are ignored); `prs` =
-/// the PRs linked to it.
-pub fn item_timeline(history: &[ItemView], revisions: &[Revision], prs: &[ItemPr]) -> Vec<TimelineEntry> {
+/// the PRs linked to it; `group` = its group and when it joined (only the current group is
+/// known: membership is not versioned).
+pub fn item_timeline(
+    history: &[ItemView],
+    revisions: &[Revision],
+    prs: &[ItemPr],
+    group: Option<(&ItemGroup, &str)>,
+) -> Vec<TimelineEntry> {
     let rev = |number: i64| revisions.iter().find(|r| r.number == number);
     let entry = |kind, number: i64, archived: bool, events: Vec<String>| {
         let r = rev(number);
@@ -126,6 +134,18 @@ pub fn item_timeline(history: &[ItemView], revisions: &[Revision], prs: &[ItemPr
             archived: false,
             events: vec![format!("PR vinculado: {}", pr.label)],
             url: Some(pr.url.clone()),
+        });
+    }
+    if let Some((g, at)) = group {
+        out.push(TimelineEntry {
+            kind: TimelineKind::Group,
+            revision: None,
+            revision_title: String::new(),
+            revision_open: false,
+            at: at.to_string(),
+            archived: false,
+            events: vec![format!("Entrou no grupo {} · {}", g.code, g.name)],
+            url: None,
         });
     }
     // Revisions are in order already (and their dates grow with the number: an open revision

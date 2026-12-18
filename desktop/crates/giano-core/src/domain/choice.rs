@@ -75,7 +75,7 @@ macro_rules! choice_enum {
 pub(crate) use choice_enum;
 
 /// Lowercase, no accents, `_`/`-`/spaces collapsed: `Em_Análise` → `em analise`.
-fn fold(text: &str) -> String {
+pub fn fold(text: &str) -> String {
     static SEP_RE: OnceLock<Regex> = OnceLock::new();
     let ascii: String = text.nfkd().filter(char::is_ascii).collect();
     re(&SEP_RE, r"[\s_-]+").replace_all(&ascii.to_lowercase(), " ").trim().to_string()

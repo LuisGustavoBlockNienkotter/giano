@@ -41,7 +41,21 @@ fn protocol_over_stdio() {
     let names: Vec<&str> = replies[1]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         names,
-        ["listar_itens", "ver_item", "criar_item", "editar_item", "mudar_status", "criar_adendo", "arquivar", "restaurar", "vincular_pr"]
+        [
+            "listar_itens",
+            "ver_item",
+            "criar_item",
+            "editar_item",
+            "mudar_status",
+            "criar_adendo",
+            "arquivar",
+            "restaurar",
+            "listar_grupos",
+            "criar_grupo",
+            "adicionar_ao_grupo",
+            "remover_do_grupo",
+            "vincular_pr"
+        ]
     );
     assert_eq!(replies[2]["error"]["code"], -32601);
     assert_eq!(replies[3]["error"]["code"], -32700);

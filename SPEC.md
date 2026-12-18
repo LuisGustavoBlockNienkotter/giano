@@ -89,6 +89,45 @@ Cada projeto tem a sua lista. Cada item tem:
   (` · PR mergeado`, ` · PRs: 1 de 2 mergeados`...); `giano item ver`/`item pr` mostram o
   status de cada PR. GitLab, Bitbucket e Azure não são consultados.
 
+### Grupos de itens (GIANO-18)
+- Um projeto tem **grupos de itens**: código sequencial (`G1`, `G2`...), **nome**, **cor** de
+  uma paleta fixa de 10 (azul, verde, laranja, roxo, rosa, ciano, amarelo, vermelho, lima,
+  anil; legíveis no tema claro e no escuro; o grupo novo recebe a próxima cor que nenhum grupo
+  usa), **descrição** em Markdown (objetivo/contexto), **dificuldade** e **prioridade**.
+- Dificuldade e prioridade são **automáticas** por padrão: a maior entre os itens não
+  arquivados do grupo. Definidas à mão, ficam fixas até "voltar ao automático".
+- Um item fica em **no máximo um grupo** (adendos são itens: podem ter grupo próprio). Pôr num
+  grupo um item que já está em outro pede confirmação ("mover de X para Y"). Itens arquivados
+  continuam no grupo, mas ficam fora do progresso; item arquivado não entra num grupo.
+- Grupo e participação **não são versionados** (como PRs e data de controle): não geram
+  revisão e valem em todas as revisões. A ordem dos itens no grupo é guardada; a linha do
+  tempo do item mostra "Entrou no grupo G1 · nome" na data em que entrou.
+- **Progresso e status** do grupo vêm dos itens não arquivados (descartados ficam de fora):
+  "3/7 concluídos"; Concluído (todos concluídos), Desenvolvido (todos desenvolvidos ou
+  concluídos), Em andamento (algum em desenvolvimento ou adiante) ou Aberto.
+- App desktop: na lista, barra vertical fina com a cor do grupo na ponta esquerda da linha
+  (alarga no hover; dica "Grupo: nome · 3/7"; clique abre o grupo; botão direito "Abrir
+  grupo" / "Remover do grupo"); os grupos aparecem na barra lateral, sob "Itens"; chip do
+  grupo no detalhe do item. Seleção múltipla (ou o item selecionado) + "Adicionar ao grupo…"
+  (`G`): busca de grupos e "Novo grupo" com o nome digitado. **Tela do grupo**: cabeçalho com
+  a cor (paleta), nome editável no lugar, status, barra de progresso, prioridade/dificuldade
+  ("Auto (…)" e botão para voltar ao automático), descrição e excluir grupo (os itens ficam
+  na lista); a lista dos itens com a mesma linha da lista principal, na ordem do grupo
+  (arrastar para reordenar), remover do grupo, "Adicionar itens" (busca) e "Novo item" já
+  dentro do grupo.
+- CLI: `giano grupo criar NOME -p SIGLA [--cor --descricao --dificuldade --prioridade
+  --itens MERC-1,MERC-2 --mover]`, `grupo listar -p SIGLA`, `grupo ver G1 -p SIGLA`,
+  `grupo editar G1 -p SIGLA [--nome --cor --descricao --dificuldade N|auto --prioridade
+  P|auto]`, `grupo adicionar G1 MERC-3,MERC-4 -p SIGLA [--mover]`, `grupo remover
+  MERC-3,MERC-4`, `grupo excluir G1 -p SIGLA` (o grupo pode ser dado por `G1`, `1` ou o nome).
+  `giano itens` acrescenta ` · grupo G1 nome` e `giano item ver` mostra o grupo. MCP do chat:
+  `listar_grupos`, `criar_grupo`, `adicionar_ao_grupo`, `remover_do_grupo` (sem revisão).
+- Banco: `item_groups` e `group_items` (V11; a chave primária de `group_items` é o item: um
+  item, um grupo). A TUI não mostra grupos.
+- Próximas entregas: desenvolver o grupo num chat com uma PR só (GIANO-18.2); lista agrupada,
+  filtro, busca, exportação e arquivamento de grupos (GIANO-18.3); `@grupo` no chat e grupos
+  sugeridos pelo Claude (GIANO-18.4).
+
 ### Arquivo de itens
 - Um item pode ser **arquivado manualmente**: sai da lista normal
   e das exportações (HTML e Claude), mas continua guardado com todas as características que

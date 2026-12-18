@@ -19,6 +19,9 @@ from rich.text import Text
 from giano import config as cfg
 from giano.config import DbTarget, normalize_turso_url, resolve_db_target
 from giano.domain import (
+    GROUP_COLORS,
+    GroupSummary,
+    ItemGroup,
     auto_archive_label,
     ItemData,
     ItemPr,
@@ -486,14 +489,15 @@ def _item(g: Giano, code: str) -> ItemView:
     return view
 
 
-def _item_line(v: ItemView, prs: list[ItemPr] | None = None) -> str:
+def _item_line(v: ItemView, prs: list[ItemPr] | None = None, group: ItemGroup | None = None) -> str:
     d = v.data
     tags = ", ".join(d.tags) or "—"
     of = f" · adendo de {v.parent_code}" if v.is_addendum else ""
     summary = pr_summary(prs or [])
     pr = f" · {summary.label}" if summary else ""
+    grp = f" · grupo {group.code} {group.name}" if group else ""
     return (f"{v.code} · {d.title} · {d.type.label} · {d.priority.label} · "
-            f"dif. {d.difficulty}/5 · {d.status.label} · tags: {tags}{of}{pr}")
+            f"dif. {d.difficulty}/5 · {d.status.label} · tags: {tags}{of}{pr}{grp}")
 
 
 def _pr_state(p: ItemPr) -> str:
@@ -520,14 +524,15 @@ def itens(
         p = g.projects.require(projeto)
         views = g.items.list_items(p.id, rev, archived=arquivados)
         prs = g.items.prs_by_item(p.id)
+        group_of = {m.item_id: grp for grp in g.groups.list(p.id) for m in grp.members}
     except ValidationError as exc:
         _fail(str(exc))
         return
     if not views:
         console.print("Nenhum item arquivado." if arquivados else "Nenhum item.")
     for v in views:
-        console.print(_item_line(v, prs.get(v.item_id)), markup=False, highlight=False,
-                      soft_wrap=True)
+        console.print(_item_line(v, prs.get(v.item_id), group_of.get(v.item_id)), markup=False,
+                      highlight=False, soft_wrap=True)
 
 
 @item_app.command("novo")
@@ -586,6 +591,9 @@ def item_ver(
     for p in g.items.prs(v.item_id):
         console.print(f"PR: {p.label} · {p.url}{_pr_state(p)}", markup=False, highlight=False,
                       soft_wrap=True)
+    group = g.groups.group_of(v.item_id)
+    if group:
+        console.print(f"Grupo: {group.code} {group.name}", markup=False, highlight=False)
 
 
 @item_app.command("controle")
@@ -888,6 +896,234 @@ def item_restaurar(
         _fail(str(exc))
         return
     console.print(f"{v.code} restaurado à lista (Rev. {v.rev_start}).", markup=False, highlight=False)
+
+
+grupo_app = typer.Typer(
+    help="Grupos de itens: cor, nome, descrição e ordem (não geram revisão).", no_args_is_help=True
+)
+app.add_typer(grupo_app, name="grupo")
+
+GRUPO_HELP = "Grupo: G1, 1 ou o nome."
+COR_HELP = "Cor: " + ", ".join(label.lower() for _, label in GROUP_COLORS) + " (padrão: a próxima livre)."
+
+
+def _items_of(g: Giano, codigos: str) -> list[ItemView]:
+    views = [_item(g, c.strip()) for c in codigos.split(",") if c.strip()]
+    if not views:
+        raise ValidationError("Informe os itens, ex.: MERC-12,MERC-14.1.")
+    return views
+
+
+def _group_line(group: ItemGroup, summary: GroupSummary) -> str:
+    color = dict(GROUP_COLORS).get(group.data.color, group.data.color)
+    parts = [f"{group.code} · {group.name} · {color.lower()} · {summary.status.label} · "
+             f"{summary.done}/{summary.total} concluídos"]
+    if summary.priority is not None:
+        parts.append(f"prioridade {summary.priority.label}{' (auto)' if summary.priority_auto else ''}")
+    if summary.difficulty is not None:
+        parts.append(f"dif. {summary.difficulty}/5{' (auto)' if summary.difficulty_auto else ''}")
+    if group.archived:
+        parts.append("arquivado")
+    return " · ".join(parts)
+
+
+def _auto_choice(value: str | None, parse):
+    """``None`` = not given; ``auto`` = back to automatic (returns ``None`` too, with a flag)."""
+    if value is None:
+        return False, None
+    if value.strip().lower() in ("auto", "automatico", "automático"):
+        return True, None
+    return True, parse(value)
+
+
+@grupo_app.command("criar")
+def grupo_criar(
+    ctx: typer.Context,
+    nome: Annotated[str, typer.Argument(help="Nome do grupo.")],
+    projeto: Annotated[str, typer.Option("--projeto", "-p", help="Sigla do projeto.")],
+    cor: Annotated[Optional[str], typer.Option("--cor", help=COR_HELP)] = None,
+    descricao: Annotated[Optional[str], typer.Option("--descricao", help=CORPO_HELP)] = None,
+    dificuldade: Annotated[
+        Optional[int], typer.Option("--dificuldade", "-d", help="1 a 5 (padrão: a maior dos itens).")
+    ] = None,
+    prioridade: Annotated[
+        Optional[str], typer.Option("--prioridade", help="Padrão: a maior dos itens.")
+    ] = None,
+    itens: Annotated[
+        Optional[str], typer.Option("--itens", "-i", help="Itens do grupo, ex.: MERC-12,MERC-14.1.")
+    ] = None,
+    mover: Annotated[
+        bool, typer.Option("--mover", help="Move para este grupo os itens que já estão em outro.")
+    ] = False,
+) -> None:
+    """Cria um grupo de itens (não gera revisão)."""
+    g = _giano(ctx)
+    try:
+        p = g.projects.require(projeto)
+        ids = [v.item_id for v in _items_of(g, itens)] if itens else []
+        group = g.groups.create(
+            p.id, nome, cor, _read_body(descricao) or "", dificuldade,
+            parse_choice(Priority, prioridade) if prioridade else None, ids, move=mover,
+        )
+    except ValidationError as exc:
+        _fail(str(exc))
+        return
+    color = dict(GROUP_COLORS)[group.data.color].lower()
+    console.print(f"Grupo {group.code} criado: {group.name} ({color}, {len(group.members)} itens).",
+                  markup=False, highlight=False)
+
+
+@grupo_app.command("listar")
+def grupo_listar(
+    ctx: typer.Context,
+    projeto: Annotated[str, typer.Option("--projeto", "-p", help="Sigla do projeto.")],
+) -> None:
+    """Lista os grupos de um projeto (uma linha por grupo)."""
+    g = _giano(ctx)
+    try:
+        p = g.projects.require(projeto)
+        groups = g.groups.list(p.id)
+        items = g.items.list_items(p.id)
+    except ValidationError as exc:
+        _fail(str(exc))
+        return
+    if not groups:
+        console.print("Nenhum grupo.")
+    for group in groups:
+        console.print(_group_line(group, g.groups.summary(group, items)), markup=False,
+                      highlight=False, soft_wrap=True)
+
+
+@grupo_app.command("ver")
+def grupo_ver(
+    ctx: typer.Context,
+    grupo: Annotated[str, typer.Argument(help=GRUPO_HELP)],
+    projeto: Annotated[str, typer.Option("--projeto", "-p", help="Sigla do projeto.")],
+) -> None:
+    """Mostra um grupo: resumo, descrição e os itens na ordem do grupo."""
+    g = _giano(ctx)
+    try:
+        p = g.projects.require(projeto)
+        group = g.groups.find(p.id, grupo)
+        items = g.items.list_items(p.id)
+        prs = g.items.prs_by_item(p.id)
+    except ValidationError as exc:
+        _fail(str(exc))
+        return
+    console.print(_group_line(group, g.groups.summary(group, items)), markup=False,
+                  highlight=False, soft_wrap=True)
+    if group.data.description:
+        console.print(group.data.description, markup=False, highlight=False, soft_wrap=True)
+    by_id = {v.item_id: v for v in items}
+    if not group.members:
+        console.print("Nenhum item no grupo.")
+    for m in group.members:
+        v = by_id.get(m.item_id)
+        if v is not None:
+            console.print(_item_line(v, prs.get(v.item_id)) + (" · arquivado" if v.data.archived else ""),
+                          markup=False, highlight=False, soft_wrap=True)
+
+
+@grupo_app.command("editar")
+def grupo_editar(
+    ctx: typer.Context,
+    grupo: Annotated[str, typer.Argument(help=GRUPO_HELP)],
+    projeto: Annotated[str, typer.Option("--projeto", "-p", help="Sigla do projeto.")],
+    nome: Annotated[Optional[str], typer.Option("--nome", help="Novo nome.")] = None,
+    cor: Annotated[Optional[str], typer.Option("--cor", help=COR_HELP)] = None,
+    descricao: Annotated[Optional[str], typer.Option("--descricao", help=CORPO_HELP)] = None,
+    dificuldade: Annotated[
+        Optional[str], typer.Option("--dificuldade", "-d", help="1 a 5, ou 'auto' (a maior dos itens).")
+    ] = None,
+    prioridade: Annotated[
+        Optional[str], typer.Option("--prioridade", help="Prioridade, ou 'auto' (a maior dos itens).")
+    ] = None,
+) -> None:
+    """Altera só os campos informados de um grupo (não gera revisão)."""
+    g = _giano(ctx)
+    try:
+        p = g.projects.require(projeto)
+        group = g.groups.find(p.id, grupo)
+        d = group.data
+        set_dif, dif = _auto_choice(dificuldade, int)
+        set_pri, pri = _auto_choice(prioridade, lambda v: parse_choice(Priority, v))
+        data = replace(
+            d,
+            name=nome if nome is not None else d.name,
+            color=cor if cor is not None else d.color,
+            description=_read_body(descricao) if descricao is not None else d.description,
+            difficulty=dif if set_dif else d.difficulty,
+            priority=pri if set_pri else d.priority,
+        )
+        group = g.groups.update(group.id, data)
+    except ValueError as exc:  # ValidationError, or a difficulty that is not a number
+        _fail(str(exc) if isinstance(exc, ValidationError) else "Dificuldade deve ser um número de 1 a 5.")
+        return
+    console.print(f"Grupo {group.code} alterado: {group.name}.", markup=False, highlight=False)
+
+
+@grupo_app.command("excluir")
+def grupo_excluir(
+    ctx: typer.Context,
+    grupo: Annotated[str, typer.Argument(help=GRUPO_HELP)],
+    projeto: Annotated[str, typer.Option("--projeto", "-p", help="Sigla do projeto.")],
+) -> None:
+    """Exclui um grupo; os itens continuam na lista, sem grupo."""
+    g = _giano(ctx)
+    try:
+        p = g.projects.require(projeto)
+        group = g.groups.delete(g.groups.find(p.id, grupo).id)
+    except ValidationError as exc:
+        _fail(str(exc))
+        return
+    console.print(f"Grupo {group.code} excluído: {group.name}.", markup=False, highlight=False)
+
+
+@grupo_app.command("adicionar")
+def grupo_adicionar(
+    ctx: typer.Context,
+    grupo: Annotated[str, typer.Argument(help=GRUPO_HELP)],
+    codigos: Annotated[str, typer.Argument(help="Itens, ex.: MERC-12 ou MERC-12,MERC-14.1.")],
+    projeto: Annotated[str, typer.Option("--projeto", "-p", help="Sigla do projeto.")],
+    mover: Annotated[
+        bool, typer.Option("--mover", help="Move os itens que já estão em outro grupo.")
+    ] = False,
+) -> None:
+    """Põe itens no fim de um grupo (um item fica em um grupo só)."""
+    g = _giano(ctx)
+    try:
+        p = g.projects.require(projeto)
+        group = g.groups.find(p.id, grupo)
+        r = g.groups.add(group.id, [v.item_id for v in _items_of(g, codigos)], move=mover)
+    except ValidationError as exc:
+        _fail(str(exc))
+        return
+    moved = {v.item_id: other for v, other in r.moved}
+    for v in r.added:
+        other = moved.get(v.item_id)
+        where = f" (saiu de {other.code} {other.name})" if other else ""
+        console.print(f"{v.code} → {r.group.code} {r.group.name}{where}.", markup=False, highlight=False)
+    for v in r.already:
+        console.print(f"{v.code} já estava em {r.group.code}.", markup=False, highlight=False)
+
+
+@grupo_app.command("remover")
+def grupo_remover(
+    ctx: typer.Context,
+    codigos: Annotated[str, typer.Argument(help="Itens, ex.: MERC-12 ou MERC-12,MERC-14.1.")],
+) -> None:
+    """Tira itens do grupo deles (continuam na lista)."""
+    g = _giano(ctx)
+    try:
+        views = _items_of(g, codigos)
+        removed = g.groups.remove([v.item_id for v in views])
+    except ValidationError as exc:
+        _fail(str(exc))
+        return
+    if not removed:
+        console.print("Nenhum desses itens estava num grupo.")
+    else:
+        console.print(f"Fora do grupo: {', '.join(v.code for v in removed)}.", markup=False, highlight=False)
 
 
 migracao_app = typer.Typer(

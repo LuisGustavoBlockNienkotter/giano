@@ -18,6 +18,7 @@
     X,
     MessageSquareQuote,
     Bot,
+    Layers,
   } from "@lucide/svelte";
   import Markdown from "../lib/components/Markdown.svelte";
   import Badges from "../lib/components/Badges.svelte";
@@ -26,6 +27,7 @@
   import { editItem, newAddendum, toggleArchive, deleteItem, copyItemMarkdown, readOnlyReason, setControlDate, linkPr, unlinkPr, prContextMenu, citeInChat, developInChat, setStatus } from "../lib/actions";
   import { api, errorMessage } from "../lib/api";
   import { formatDate, todayIso } from "../lib/format";
+  import { GROUP_BAR, GROUP_CHIP, groupBarMenu, openGroup } from "../lib/groups";
   import type { ItemView } from "../lib/types";
 
   let { item }: { item: ItemView } = $props();
@@ -39,6 +41,7 @@
   // project is read-only.
   let controlEditable = $derived(!!store.pv?.project.active);
 
+  let group = $derived(store.pv?.groups.find((g) => g.members.some((m) => m.item_id === item.item_id)) ?? null);
   let prs = $derived(store.pv?.prs[item.item_id] ?? []);
   let prSummary = $derived(store.pv?.pr_summary[item.item_id] ?? null);
   const PR_STATE_CLASS = {
@@ -108,6 +111,24 @@ O status do item não muda.`, {
       {#each item.data.tags as t (t)}
         <span class="chip text-zinc-500 ring-1 ring-zinc-200 ring-inset dark:text-zinc-400 dark:ring-zinc-700">#{t}</span>
       {/each}
+      {#if group}
+        <button
+          class="chip {GROUP_CHIP[group.color]} hover:brightness-95"
+          title="Abrir o grupo"
+          onclick={() => openGroup(group!.id)}
+          oncontextmenu={(e) => groupBarMenu(e, item, group!)}
+        >
+          <span class="h-2.5 w-1 rounded-full {GROUP_BAR[group.color]}"></span>{group.code} · {group.name}
+        </button>
+      {:else if listEditable && !item.data.archived}
+        <button
+          class="chip text-zinc-400 ring-1 ring-zinc-200 ring-dashed ring-inset hover:text-zinc-600 dark:ring-zinc-700 dark:hover:text-zinc-300"
+          title="Pôr o item num grupo (G)"
+          onclick={() => (store.addToGroup = { itemIds: [item.item_id] })}
+        >
+          <Layers size={11} /> Grupo…
+        </button>
+      {/if}
     </div>
 
     <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px] text-zinc-500">

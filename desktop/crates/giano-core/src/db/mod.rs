@@ -16,6 +16,7 @@
 //! so the tests can pin how many each operation needs.
 
 pub mod chats;
+pub mod groups;
 pub mod items;
 pub mod migrations;
 pub mod notes;

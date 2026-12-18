@@ -81,6 +81,57 @@ export interface ProjectView {
   pr_summary: Record<number, PrSummary>;
   /** Codes of the items this load archived automatically (GIANO-4). */
   auto_archived: string[];
+  /** The groups of the project with their members (GIANO-18; not versioned). */
+  groups: ItemGroup[];
+}
+
+/** A color of the fixed palette of the groups (`meta.group_colors`). */
+export type GroupColor = "blue" | "emerald" | "orange" | "violet" | "pink" | "cyan" | "amber" | "red" | "lime" | "indigo";
+export type GroupStatusValue = "open" | "in_progress" | "developed" | "done";
+
+/** An item in a group: its order there and when it joined (not versioned). */
+export interface GroupMember {
+  item_id: number;
+  position: number;
+  added_at: string;
+}
+
+/** A group of items (GIANO-18). `difficulty`/`priority` null = automatic (the highest among
+ * the items, `groupSummary`). */
+export interface ItemGroup {
+  id: number;
+  project_id: number;
+  number: number;
+  /** `G3`. */
+  code: string;
+  name: string;
+  color: GroupColor;
+  description: string;
+  difficulty: number | null;
+  priority: PriorityValue | null;
+  archived: boolean;
+  created_at: string;
+  /** In the group's order. */
+  members: GroupMember[];
+}
+
+/** What the user edits in a group (`update_group`). */
+export interface GroupData {
+  name: string;
+  color: GroupColor;
+  description: string;
+  difficulty: number | null;
+  priority: PriorityValue | null;
+}
+
+export interface GroupAddResult {
+  group: ItemGroup;
+  added: ItemView[];
+  /** Items that came from another group. */
+  moved: { item_id: number; code: string; from_id: number; from_code: string; from_name: string }[];
+  already: ItemView[];
+  /** The groups the moved items left, after the move. */
+  left: ItemGroup[];
 }
 
 /** What a write changed in a project's current list (GIANO-15.3), applied in place by
@@ -97,6 +148,9 @@ export interface ProjectPatch {
   prs: Record<number, ItemPr[]> | null;
   /** Their summary (null = no PR left). */
   pr_summary: Record<number, PrSummary | null> | null;
+  /** Only after a change of groups: the groups changed or created, and the ones deleted. */
+  groups: ItemGroup[] | null;
+  removed_groups: number[];
 }
 
 /** A write command's result and its patch (null = nothing changed in the list). */
@@ -216,6 +270,9 @@ export interface Meta {
   note_statuses: ChoiceMeta[];
   /** Automatic archiving deadlines (null = off). */
   auto_archive: { days: number | null; label: string }[];
+  /** The fixed palette of the groups, in order. */
+  group_colors: ChoiceMeta[];
+  group_statuses: ChoiceMeta[];
 }
 
 export interface AppStatus {
@@ -502,7 +559,7 @@ export interface GianoUpdateInfo {
 
 /** One moment in the life of an item (GIANO-12, `item_timeline`), oldest first. */
 export interface TimelineEntry {
-  kind: "created" | "changed" | "archived" | "restored" | "deleted" | "pr";
+  kind: "created" | "changed" | "archived" | "restored" | "deleted" | "pr" | "group";
   /** The revision of the change (null for a pull request: not versioned). */
   revision: number | null;
   revision_title: string;

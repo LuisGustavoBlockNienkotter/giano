@@ -15,6 +15,7 @@
     MessagesSquare,
   } from "@lucide/svelte";
   import { store, type View } from "../lib/state.svelte";
+  import { GROUP_BAR, groupSummary, openGroup } from "../lib/groups";
 
   let showArchived = $state(false);
   let active = $derived(store.projects.filter((p) => p.active));
@@ -105,6 +106,23 @@
                 <Icon size={14} />
                 {n.label}
               </button>
+              {#if n.view === "items" && store.pv?.project.id === p.id}
+                {@const byId = store.itemsById}
+                {#each store.pv.groups.filter((g) => !g.archived) as g (g.id)}
+                  {@const s = groupSummary(g, byId)}
+                  <button
+                    class="flex h-6 w-full items-center gap-2 rounded-md pr-2 pl-4 text-[12.5px] {store.view === 'group' && store.groupId === g.id
+                      ? 'text-accent-700 dark:text-accent-300'
+                      : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'}"
+                    title="Grupo {g.code}: {g.name} · {s.done}/{s.total}"
+                    onclick={() => openGroup(g.id)}
+                  >
+                    <span class="h-3 w-[3px] shrink-0 rounded-full {GROUP_BAR[g.color]}"></span>
+                    <span class="min-w-0 flex-1 truncate text-left">{g.name}</span>
+                    <span class="shrink-0 text-[10.5px] text-zinc-400 tabular-nums">{s.done}/{s.total}</span>
+                  </button>
+                {/each}
+              {/if}
             {/each}
           </div>
         {/if}
