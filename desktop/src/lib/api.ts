@@ -226,6 +226,8 @@ export const api = {
   chatTaskOutput: (path: string) => invoke<string | null>("chat_task_output", { path }),
   renameChat: (chatId: number, title: string) => invoke<ProjectChat>("rename_chat", { chatId, title }),
   unlinkChat: (chatId: number) => invoke<void>("unlink_chat", { chatId }),
+  /** Archive/unarchive chats (only the Giano's sidebar; the session is not touched). */
+  archiveChats: (chatIds: number[], archived: boolean) => invoke<ProjectChat[]>("archive_chats", { chatIds, archived }),
   chatSessions: (projectId: number, allFolders: boolean) =>
     invoke<SessionChoice[]>("chat_sessions", { projectId, allFolders }),
   linkChats: (projectId: number, sessionIds: string[]) =>

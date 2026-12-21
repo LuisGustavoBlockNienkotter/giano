@@ -56,6 +56,35 @@ fn chats_of_a_project() {
     std::fs::remove_dir_all(&repo).unwrap();
     assert!(e.chats().resume_plan(a.id).unwrap_err().to_string().contains("não existe mais"));
 
+    // Archiving (GIANO-21): one UPDATE for several, only the Giano's list; still listed (the
+    // sidebar splits them), a linked archived session is offered to unarchive, and a message
+    // sent in it (touch) unarchives it.
+    let before = e.db().round_trips();
+    let archived = e.chats().set_archived(&[a.id, b.id, a.id], true).unwrap();
+    assert!(e.db().round_trips() - before <= 2, "one read + one UPDATE");
+    assert_eq!(archived.len(), 2);
+    assert!(archived.iter().all(|c| c.archived_at.is_some()));
+    assert!(e.chats().get(a.id).unwrap().archived_at.is_some());
+    assert_eq!(e.chats().list(p.id).unwrap().len(), 2);
+    let info = |id: &str| giano_core::claude_session::SessionInfo {
+        session_id: id.into(),
+        title: id.into(),
+        first_message: String::new(),
+        cwd: cwd.clone(),
+        last_activity_at: "2026-01-01T00:00:00".into(),
+    };
+    let choices = e.chats().choices(vec![info("s-a"), info("s-new")]).unwrap();
+    assert_eq!((choices[0].chat_id, choices[0].archived, choices[0].linked_to.as_deref()), (Some(a.id), true, Some("MERC")));
+    assert_eq!((choices[1].chat_id, choices[1].archived), (None, false));
+    let err = e.chats().link(p.id, &[info("s-a")]).unwrap_err().to_string();
+    assert!(err.contains("desarquive"), "{err}");
+    e.chats().touch(a.id).unwrap();
+    assert!(e.chats().get(a.id).unwrap().archived_at.is_none());
+    let back = e.chats().set_archived(&[b.id], false).unwrap();
+    assert!(back[0].archived_at.is_none());
+    assert!(e.chats().set_archived(&[], true).is_err());
+    assert!(e.chats().set_archived(&[a.id, 9999], true).is_err());
+
     // Unlinking removes the link only.
     e.chats().unlink(b.id).unwrap();
     assert_eq!(ids(e.chats().list(p.id).unwrap()), [a.id]);

@@ -1654,6 +1654,13 @@ pub async fn link_chats(app: AppHandle, project_id: i64, session_ids: Vec<String
     run(&app, move |g| Ok(g.chats().link(project_id, &sessions)?)).await
 }
 
+/// Archive or unarchive chats (GIANO-21): only the Giano's sidebar, the Claude Code session
+/// and its process are not touched.
+#[tauri::command]
+pub async fn archive_chats(app: AppHandle, chat_ids: Vec<i64>, archived: bool) -> CmdResult<Vec<ProjectChat>> {
+    run(&app, move |g| Ok(g.chats().set_archived(&chat_ids, archived)?)).await
+}
+
 /// Remove the chat from the project (the Claude Code session is kept).
 #[tauri::command]
 pub async fn unlink_chat(app: AppHandle, chat_id: i64) -> CmdResult<()> {

@@ -121,7 +121,13 @@ Cada projeto tem a sua lista. Cada item tem:
   P|auto]`, `grupo adicionar G1 MERC-3,MERC-4 -p SIGLA [--mover]`, `grupo remover
   MERC-3,MERC-4`, `grupo excluir G1 -p SIGLA` (o grupo pode ser dado por `G1`, `1` ou o nome).
   `giano itens` acrescenta ` · grupo G1 nome` e `giano item ver` mostra o grupo. MCP do chat:
-  `listar_grupos`, `criar_grupo`, `adicionar_ao_grupo`, `remover_do_grupo` (sem revisão).
+  `listar_grupos` (`arquivados: true` = só os arquivados), `ver_grupo`, `criar_grupo`,
+  `editar_grupo` (só os campos dados; `"auto"`/null volta ao automático), `reordenar_grupo`
+  (os códigos dados vão para o início, os outros seguem na ordem), `arquivar_grupo`,
+  `restaurar_grupo`, `excluir_grupo` (`destructiveHint`: confirmar com o usuário),
+  `adicionar_ao_grupo` (`posicao` opcional), `remover_do_grupo` e `desvincular_pr` (itens ou
+  `grupo`) — GIANO-22. Nenhuma abre revisão; o resultado traz `"recarregar": true` e o app
+  recarrega o projeto ao fim da resposta.
 - Banco: `item_groups` e `group_items` (V11; a chave primária de `group_items` é o item: um
   item, um grupo). A TUI não mostra grupos.
 - **Desenvolver o grupo** (GIANO-18.2, app desktop): "Desenvolver grupo" no cabeçalho da tela
@@ -428,6 +434,18 @@ Claude trabalha no repositório vinculado ao projeto.
   sessões de todas as pastas, para casos fora do repositório (ex.: um worktree).
 - Um chat pertence a um projeto só. Desvincular tira o chat da lista e não apaga a sessão
   do Claude Code. Renomear muda só o título no Giano.
+- **Arquivar um chat** (GIANO-21): só visualização no Giano, a sessão do Claude Code (o
+  `.jsonl`) e o processo não mudam. Pelo botão direito do chat na barra lateral ou pelo
+  botão no cabeçalho do chat aberto; Ctrl/Shift+clique seleciona vários. Um chat ainda
+  trabalhando (respondendo ou com tarefa em segundo plano) pede confirmação. A barra mostra
+  os ativos e, no fim, "Arquivados (N)" recolhível, em cinza. Um arquivado abre
+  normalmente; enviar uma mensagem nele o desarquiva (ou "Desarquivar"). A tela do grupo
+  continua mostrando o chat do grupo arquivado. "Adicionar chats" mostra a sessão
+  arquivada deste projeto com "Desarquivar". Coluna `project_chats.archived_at` (V13,
+  NULL = ativo), não versionada; arquivar/desarquivar vários = um `UPDATE`.
+- **Largura da barra de chats** (GIANO-20): arrastar a borda direita (180 px até metade da
+  janela, no máximo 480 px), duplo clique volta a 256 px, setas ←/→ com a alça focada; fica
+  guardada por computador (`localStorage`).
 - **Onde fica o vínculo**: no banco (compartilhado), tabela `project_chats` (migração V7
   em `migrations.py` e `migrations.rs`): projeto, `session_id`, título, computador,
   pasta, criado em, última atividade. Num banco Turso, outro computador vê que o chat

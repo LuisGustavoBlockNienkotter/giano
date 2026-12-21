@@ -109,3 +109,10 @@ def test_cli_migracao_nova(tmp_path):
 
 def test_slugify():
     assert slugify("Ação: PRs & chats") == "acao_prs_chats"
+
+
+def test_chats_can_be_archived(tmp_path):
+    # V13 (GIANO-21): project_chats.archived_at, NULL = active (used by the desktop app).
+    db = Database(tmp_path / "g.db")
+    cols = {r["name"] for r in db.query("PRAGMA table_info(project_chats)")}
+    assert "archived_at" in cols

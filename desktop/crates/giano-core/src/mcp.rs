@@ -10,6 +10,10 @@
 //! left open); every result says which revision the change went into and whether this chat
 //! opened it (`revisao`, `revisao_do_chat`). The app closes that revision when the answer
 //! ends (`claude_session` reads those fields from the tool results).
+//!
+//! Groups (GIANO-18, GIANO-22) and PR unlinking are not versioned: those tools open no
+//! revision; their results carry `"recarregar": true` instead, so the app reloads the
+//! project when the answer ends.
 
 use std::io::{BufRead, Write};
 
@@ -37,6 +41,20 @@ const PRIORITY_VALUES: &str = "critica, alta, media, baixa";
 /// Tools that change items (their results carry the revision; the rest only read).
 const CHANGES: [&str; 7] =
     ["criar_item", "editar_item", "mudar_status", "criar_adendo", "arquivar", "restaurar", "vincular_pr"];
+
+/// Tools that change groups or PRs without a revision (the app reloads the project).
+const RELOADS: [&str; 10] = [
+    "criar_grupo",
+    "editar_grupo",
+    "adicionar_ao_grupo",
+    "remover_do_grupo",
+    "reordenar_grupo",
+    "arquivar_grupo",
+    "restaurar_grupo",
+    "excluir_grupo",
+    "desvincular_pr",
+    "vincular_pr",
+];
 
 pub struct Server<'g> {
     g: &'g Giano,
@@ -164,6 +182,11 @@ impl<'g> Server<'g> {
             obj.insert("revisao".into(), json!(number));
             obj.insert("revisao_do_chat".into(), json!(ours));
         }
+        if !is_error && RELOADS.contains(&name) {
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("recarregar".into(), json!(true));
+            }
+        }
         let text = match body {
             Json::String(s) => s,
             other => serde_json::to_string_pretty(&other).unwrap_or_default(),
@@ -277,10 +300,12 @@ impl<'g> Server<'g> {
             }
             "listar_grupos" => {
                 let groups = self.g.groups();
+                let archived = args["arquivados"].as_bool().unwrap_or(false);
                 let all = items.list_items(self.project_id, None, Archived::Any)?;
                 let list: Vec<String> = groups
                     .list(self.project_id)?
                     .iter()
+                    .filter(|g| g.archived == archived)
                     .map(|g| {
                         let mut line = group_line(g, &groups.summary(g, &all));
                         let codes: Vec<String> = g
@@ -297,7 +322,103 @@ impl<'g> Server<'g> {
                         line
                     })
                     .collect();
-                Ok(Json::String(if list.is_empty() { "Nenhum grupo.".into() } else { list.join("\n") }))
+                Ok(Json::String(if list.is_empty() {
+                    if archived { "Nenhum grupo arquivado.".into() } else { "Nenhum grupo.".into() }
+                } else {
+                    list.join("\n")
+                }))
+            }
+            "ver_grupo" => {
+                let group = self.group(args)?;
+                Ok(Json::String(self.group_markdown(&group)?))
+            }
+            "editar_grupo" => {
+                let group = self.group(args)?;
+                let mut data = group.data();
+                let given = |k: &str| args.get(k).is_some();
+                if let Some(n) = args["nome"].as_str() {
+                    data.name = n.to_string();
+                }
+                if let Some(c) = args["cor"].as_str() {
+                    data.color = c.to_string();
+                }
+                if let Some(d) = args["descricao"].as_str() {
+                    data.description = d.to_string();
+                }
+                if given("dificuldade") {
+                    data.difficulty = match &args["dificuldade"] {
+                        Json::Null => None,
+                        Json::String(t) if is_auto(t) => None,
+                        v => Some(
+                            v.as_i64()
+                                .or_else(|| v.as_str().and_then(|t| t.trim().parse().ok()))
+                                .ok_or_else(|| Error::validation("A dificuldade vai de 1 a 5 (ou \"auto\")."))?,
+                        ),
+                    };
+                }
+                if given("prioridade") {
+                    data.priority = match &args["prioridade"] {
+                        Json::String(t) if !is_auto(t) => Some(parse_choice::<Priority>(t.trim())?),
+                        Json::Null | Json::String(_) => None,
+                        _ => return Err(Error::validation(format!("Prioridade: {PRIORITY_VALUES} ou \"auto\"."))),
+                    };
+                }
+                let before = group.data().normalized()?;
+                let after = data.normalized()?;
+                if before == after {
+                    return Ok(group_json(format!("Nada mudou em {}.", group.code), &group));
+                }
+                let updated = self.g.groups().update(group.id, &after)?;
+                Ok(group_json(format!("Grupo {} alterado: {}.", updated.code, updated.name), &updated))
+            }
+            "reordenar_grupo" => {
+                let group = self.group(args)?;
+                let first: Vec<i64> = self.items_of(args)?.iter().map(|v| v.item_id).collect();
+                let order = self.order_with(&group, &first, 0)?;
+                let updated = self.g.groups().reorder(group.id, &order)?;
+                let codes = self.codes_in_order(&updated)?;
+                Ok(group_json(format!("Nova ordem de {}: {}.", updated.code, codes.join(", ")), &updated))
+            }
+            "arquivar_grupo" | "restaurar_grupo" => {
+                let group = self.group(args)?;
+                let archive = name == "arquivar_grupo";
+                let updated = self.g.groups().set_archived(group.id, archive)?;
+                let msg = match (group.archived == archive, archive) {
+                    (true, true) => format!("O grupo {} já estava arquivado.", group.code),
+                    (true, false) => format!("O grupo {} não estava arquivado.", group.code),
+                    (false, true) => format!("Grupo {} ({}) arquivado: os itens continuam na lista e no grupo.", group.code, group.name),
+                    (false, false) => format!("Grupo {} ({}) restaurado.", group.code, group.name),
+                };
+                Ok(group_json(msg, &updated))
+            }
+            "excluir_grupo" => {
+                let group = self.group(args)?;
+                let gone = self.g.groups().delete(group.id)?;
+                let n = gone.members.len();
+                Ok(json!({
+                    "mensagem": format!(
+                        "Grupo {} ({}) excluído. {} continuam na lista, sem grupo.",
+                        gone.code,
+                        gone.name,
+                        if n == 1 { "1 item".to_string() } else { format!("{n} itens") }
+                    ),
+                    "grupo": {"codigo": gone.code, "nome": gone.name},
+                }))
+            }
+            "desvincular_pr" => {
+                let url = args["url"].as_str().unwrap_or("");
+                if !args["grupo"].is_null() {
+                    if !codes(&args["codigos"]).is_empty() {
+                        return Err(Error::validation("Informe `grupo` ou `codigos`, não os dois."));
+                    }
+                    let group = self.group(args)?;
+                    let g = items.unlink_group_pr(group.id, url)?;
+                    return Ok(json!({"mensagem": format!("PR desvinculado do grupo {} ({}). O status dos itens não muda.", g.code, g.name)}));
+                }
+                let views = self.items_of(args)?;
+                // No revision (PRs are not versioned): all or nothing in one transaction.
+                self.g.db.transaction(|| views.iter().try_for_each(|v| items.unlink_pr(v.item_id, url)))?;
+                Ok(json!({"mensagem": format!("PR desvinculado de {}. O status não muda.", codes_of(&views))}))
             }
             "criar_grupo" => {
                 let ids: Vec<i64> = if args["codigos"].is_null() {
@@ -318,7 +439,15 @@ impl<'g> Server<'g> {
             "adicionar_ao_grupo" => {
                 let group = self.g.groups().find(self.project_id, &json_text(&args["grupo"]))?;
                 let ids: Vec<i64> = self.items_of(args)?.iter().map(|v| v.item_id).collect();
-                let r = self.g.groups().add(group.id, &ids, args["mover"].as_bool().unwrap_or(false))?;
+                let position = match &args["posicao"] {
+                    Json::Null => None,
+                    v => Some(v.as_i64().filter(|&n| n >= 1).ok_or_else(|| Error::validation("`posicao` começa em 1."))?),
+                };
+                let mut r = self.g.groups().add(group.id, &ids, args["mover"].as_bool().unwrap_or(false))?;
+                if let Some(pos) = position {
+                    let order = self.order_with(&r.group, &ids, pos as usize - 1)?;
+                    r.group = self.g.groups().reorder(group.id, &order)?;
+                }
                 let mut parts = Vec::new();
                 if !r.added.is_empty() {
                     parts.push(format!("{} → {} {}", codes_of(&r.added), r.group.code, r.group.name));
@@ -469,6 +598,93 @@ impl<'g> Server<'g> {
         }
     }
 
+    /// The group of `args["grupo"]` (G1, 1 or the name), of this project.
+    fn group(&self, args: &Json) -> Result<ItemGroup> {
+        let reference = json_text(&args["grupo"]);
+        if reference.trim().is_empty() {
+            return Err(Error::validation("Informe o grupo em `grupo`: G1, 1 ou o nome."));
+        }
+        self.g.groups().find(self.project_id, &reference)
+    }
+
+    /// The group's items with `ids` (in that order) moved to `at` (0-based; past the end =
+    /// the end), the others keeping their order. An item not in the group is refused.
+    fn order_with(&self, group: &ItemGroup, ids: &[i64], at: usize) -> Result<Vec<i64>> {
+        let all = group.item_ids();
+        let mut seen = std::collections::HashSet::new();
+        let ids: Vec<i64> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+        if let Some(&out) = ids.iter().find(|id| !all.contains(id)) {
+            let code = self.g.items().get(out, None)?.map(|v| v.code()).unwrap_or_default();
+            return Err(Error::validation(format!("{code} não está no grupo {}.", group.code)));
+        }
+        let mut rest: Vec<i64> = all.into_iter().filter(|id| !ids.contains(id)).collect();
+        let at = at.min(rest.len());
+        rest.splice(at..at, ids);
+        Ok(rest)
+    }
+
+    fn codes_in_order(&self, group: &ItemGroup) -> Result<Vec<String>> {
+        let views = crate::db::items::get_current_many(&self.g.db, &group.item_ids())?;
+        Ok(group.item_ids().iter().filter_map(|id| views.iter().find(|v| v.item_id == *id).map(ItemView::code)).collect())
+    }
+
+    /// `ver_grupo`: the whole group in Markdown.
+    fn group_markdown(&self, g: &ItemGroup) -> Result<String> {
+        let items = self.g.items();
+        let views = crate::db::items::get_current_many(&self.g.db, &g.item_ids())?;
+        let s = self.g.groups().summary(g, &views);
+        let color = GROUP_COLORS.iter().find(|(c, _)| *c == g.color).map_or(g.color.clone(), |(_, l)| l.to_string());
+        let mut out = format!("# {} — {}\n\n", g.code, g.name);
+        let mut facts = vec![
+            format!("Cor **{color}**"),
+            format!("Status **{}**", s.status.label()),
+            format!("**{}/{}** concluídos", s.done, s.total),
+        ];
+        facts.push(match s.priority {
+            Some(p) => format!("Prioridade **{}**{}", p.label(), if s.priority_auto { " (auto)" } else { "" }),
+            None => "Prioridade auto".into(),
+        });
+        facts.push(match s.difficulty {
+            Some(d) => format!("Dificuldade **{d}/5**{}", if s.difficulty_auto { " (auto)" } else { "" }),
+            None => "Dificuldade auto".into(),
+        });
+        if g.archived {
+            facts.push("**Arquivado**".into());
+        }
+        out.push_str(&facts.join(" · "));
+        out.push('\n');
+        if !g.description.is_empty() {
+            out.push_str(&format!("\n## Descrição\n\n{}\n", g.description));
+        }
+        out.push_str("\n## Itens (na ordem do grupo)\n\n");
+        if g.members.is_empty() {
+            out.push_str("Nenhum item.\n");
+        }
+        for (i, id) in g.item_ids().iter().enumerate() {
+            if let Some(v) = views.iter().find(|v| v.item_id == *id) {
+                let archived = if v.data.archived { " · arquivado" } else { "" };
+                out.push_str(&format!("{}. {} — {} · {}{archived}\n", i + 1, v.code(), v.data.title, v.data.status.label()));
+            }
+        }
+        let prs = items.group_prs(g.id)?;
+        if !prs.is_empty() {
+            out.push_str("\n## PRs do grupo\n\n");
+            for pr in prs {
+                let state = pr.state.map(|st| format!(" · {}", st.label())).unwrap_or_default();
+                out.push_str(&format!("- {} · {}{state}\n", pr.label, pr.url));
+            }
+        }
+        let chats: Vec<_> = self.g.chats().list(self.project_id)?.into_iter().filter(|c| c.group_id == Some(g.id)).collect();
+        if !chats.is_empty() {
+            out.push_str("\n## Chats do grupo\n\n");
+            for c in chats {
+                let archived = if c.archived_at.is_some() { " · arquivado" } else { "" };
+                out.push_str(&format!("- {} (computador {}){archived}\n", c.title, c.computer));
+            }
+        }
+        Ok(out)
+    }
+
     fn require_giano_repo(&self) -> Result<std::path::PathBuf> {
         self.giano_repo().ok_or_else(|| {
             Error::validation("Só no projeto cujo repositório (neste computador) é o código do próprio Giano.")
@@ -570,6 +786,20 @@ fn group_line(g: &ItemGroup, s: &crate::domain::GroupSummary) -> String {
     line
 }
 
+/// "auto" (or empty): back to the automatic difficulty/priority of a group.
+fn is_auto(text: &str) -> bool {
+    let t = text.trim().to_lowercase();
+    t.is_empty() || t == "auto" || t == "automatico" || t == "automático"
+}
+
+/// The result of a change of a group's own fields.
+fn group_json(message: String, g: &ItemGroup) -> Json {
+    json!({
+        "mensagem": message,
+        "grupo": {"codigo": g.code, "nome": g.name, "cor": g.color, "arquivado": g.archived, "itens": g.members.len()},
+    })
+}
+
 /// The result of a group change (groups are not versioned: no revision).
 fn group_changed(message: String, r: &crate::services::groups::GroupAddResult) -> Json {
     json!({
@@ -640,6 +870,8 @@ fn tools() -> Vec<Json> {
     let s = |d: &str| json!({"type": "string", "description": d});
     let codigo = s("Código do item, ex.: MERC-12, MERC-12.1 ou só 12.");
     let codigos = json!({"type": "array", "items": {"type": "string"}, "description": "Códigos dos itens, ex.: [\"MERC-12\", \"MERC-14.1\"]."});
+    let grupo = s("Grupo: G1, 1 ou o nome.");
+    let colors = GROUP_COLORS.iter().map(|(_, l)| l.to_lowercase()).collect::<Vec<_>>().join(", ");
     let fields = || {
         let mut props = serde_json::Map::new();
         props.insert("titulo".into(), s("Título do item (em português)."));
@@ -708,16 +940,57 @@ fn tools() -> Vec<Json> {
         }),
         json!({
             "name": "listar_grupos",
-            "description": "Lista os grupos de itens do projeto: código (G1...), nome, cor, status derivado, progresso, prioridade/dificuldade (auto = a maior dos itens), itens na ordem do grupo e descrição.",
-            "inputSchema": {"type": "object", "properties": {}},
+            "description": "Lista os grupos de itens do projeto: código (G1...), nome, cor, status derivado, progresso, prioridade/dificuldade (auto = a maior dos itens), itens na ordem do grupo e descrição. Sem filtros, só os não arquivados.",
+            "inputSchema": {"type": "object", "properties": {
+                "arquivados": {"type": "boolean", "description": "true = lista os grupos arquivados."},
+            }},
             "annotations": {"readOnlyHint": true},
+        }),
+        json!({
+            "name": "ver_grupo",
+            "description": "O grupo completo em Markdown: nome, cor, status derivado, progresso, prioridade/dificuldade (auto ou definidas), descrição, itens na ordem (código, título, status), PRs e chats do grupo.",
+            "inputSchema": {"type": "object", "properties": {"grupo": grupo.clone()}, "required": ["grupo"]},
+            "annotations": {"readOnlyHint": true},
+        }),
+        json!({
+            "name": "editar_grupo",
+            "description": "Altera só os campos informados de um grupo (não gera revisão). Dificuldade/prioridade \"auto\" (ou null) voltam ao automático: a maior dos itens.",
+            "inputSchema": {"type": "object", "properties": {
+                "grupo": grupo.clone(),
+                "nome": s("Novo nome."),
+                "cor": s(&format!("Cor: {colors}.")),
+                "descricao": s("Objetivo/contexto do grupo, em Markdown (substitui a atual)."),
+                "dificuldade": {"type": ["integer", "string", "null"], "description": "1 a 5, ou \"auto\"."},
+                "prioridade": {"type": ["string", "null"], "description": format!("{PRIORITY_VALUES}, ou \"auto\".")},
+            }, "required": ["grupo"]},
+        }),
+        json!({
+            "name": "reordenar_grupo",
+            "description": "Muda a ordem dos itens de um grupo: os `codigos` informados vão para o início, nessa ordem, e os demais seguem na ordem atual (para a ordem inteira, informe todos). Código que não é do grupo é recusado.",
+            "inputSchema": {"type": "object", "properties": {"grupo": grupo.clone(), "codigos": codigos.clone()}, "required": ["grupo", "codigos"]},
+        }),
+        json!({
+            "name": "arquivar_grupo",
+            "description": "Arquiva um grupo (não gera revisão): sai da barra lateral, do filtro e da lista agrupada; os itens continuam na lista e no grupo. Grupo arquivado não recebe itens.",
+            "inputSchema": {"type": "object", "properties": {"grupo": grupo.clone()}, "required": ["grupo"]},
+        }),
+        json!({
+            "name": "restaurar_grupo",
+            "description": "Restaura um grupo arquivado.",
+            "inputSchema": {"type": "object", "properties": {"grupo": grupo.clone()}, "required": ["grupo"]},
+        }),
+        json!({
+            "name": "excluir_grupo",
+            "description": "Exclui um grupo: os itens saem do grupo (continuam na lista), os PRs do grupo são desvinculados e os chats do grupo ficam só no projeto. Não dá para desfazer: confirme com o usuário antes de chamar.",
+            "inputSchema": {"type": "object", "properties": {"grupo": grupo.clone()}, "required": ["grupo"]},
+            "annotations": {"destructiveHint": true},
         }),
         json!({
             "name": "criar_grupo",
             "description": "Cria um grupo de itens (não gera revisão). Um item fica em um grupo só. Sem cor, usa a próxima livre da paleta.",
             "inputSchema": {"type": "object", "properties": {
                 "nome": s("Nome do grupo."),
-                "cor": s(&format!("Cor: {}.", GROUP_COLORS.iter().map(|(_, l)| l.to_lowercase()).collect::<Vec<_>>().join(", "))),
+                "cor": s(&format!("Cor: {colors}.")),
                 "descricao": s("Objetivo/contexto do grupo, em Markdown."),
                 "dificuldade": {"type": "integer", "minimum": 1, "maximum": 5, "description": "Opcional: sem ela, a maior dos itens."},
                 "prioridade": s(&format!("Opcional ({PRIORITY_VALUES}): sem ela, a maior dos itens.")),
@@ -727,11 +1000,12 @@ fn tools() -> Vec<Json> {
         }),
         json!({
             "name": "adicionar_ao_grupo",
-            "description": "Põe itens no fim de um grupo, na ordem dada. Item que já está em outro grupo é recusado, a menos que mover = true.",
+            "description": "Põe itens no fim de um grupo (ou em `posicao`), na ordem dada. Item que já está em outro grupo é recusado, a menos que mover = true.",
             "inputSchema": {"type": "object", "properties": {
-                "grupo": s("Grupo: G1, 1 ou o nome."),
+                "grupo": grupo.clone(),
                 "codigos": codigos.clone(),
                 "mover": {"type": "boolean", "description": "true = move os itens que já estão em outro grupo."},
+                "posicao": {"type": "integer", "minimum": 1, "description": "Opcional: posição (1 = início) onde os itens entram, em vez do fim."},
             }, "required": ["grupo", "codigos"]},
         }),
         json!({
@@ -743,10 +1017,19 @@ fn tools() -> Vec<Json> {
             "name": "vincular_pr",
             "description": "Vincula um pull request aos itens (`codigos`) ou a um grupo (`grupo`: um PR para o grupo inteiro, que os itens do grupo passam a mostrar). Os que ainda não estavam feitos passam para Desenvolvido (não Concluído: o PR ainda pode voltar).",
             "inputSchema": {"type": "object", "properties": {
-                "codigos": codigos,
+                "codigos": codigos.clone(),
                 "grupo": s("Grupo do PR, em vez de `codigos`: G1, 1 ou o nome."),
                 "url": s("Endereço do pull request (https://...)."),
                 "manter_status": {"type": "boolean", "description": "true = só vincula, sem mudar o status."},
+            }, "required": ["url"]},
+        }),
+        json!({
+            "name": "desvincular_pr",
+            "description": "Desvincula um pull request dos itens (`codigos`) ou de um grupo (`grupo`). Não muda o status dos itens. Um PR do grupo só sai pelo grupo.",
+            "inputSchema": {"type": "object", "properties": {
+                "codigos": codigos,
+                "grupo": s("Grupo do PR, em vez de `codigos`: G1, 1 ou o nome."),
+                "url": s("Endereço do pull request."),
             }, "required": ["url"]},
         }),
     ]

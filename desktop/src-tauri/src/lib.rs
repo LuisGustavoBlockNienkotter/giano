@@ -272,6 +272,7 @@ pub fn run() {
             commands::chat_sessions,
             commands::link_chats,
             commands::unlink_chat,
+            commands::archive_chats,
             commands::startup_info,
             commands::giano_update_info,
             commands::release_info,

@@ -104,6 +104,10 @@ desktop/
 
 - Commands (in `desktop/`): `npm run tauri dev`, `npm run tauri build`,
   `cargo test -p giano-core`, `npm run check`.
+- `tauri.conf.json` sets `dragDropEnabled: false` on the window: with Tauri's file drop on
+  (the default), WebView2 on Windows never delivers HTML5 `dragover`/`drop` to the page, so
+  in-app drag and drop (reordering a group's items) silently does nothing. The app takes no
+  file drops; turning it back on needs another way to reorder.
 - Same rules as the Python core. There is no SQL in `db/migrations.rs`: `build.rs` embeds
   the `src/giano/migrations/*.sql` files (`MIGRATIONS`), so a new file needs no Rust change.
 - Rust SQL uses positional `?` / `?N` params (`params![...]`); `Database::transaction`
@@ -119,7 +123,10 @@ desktop/
   stores only the link (session id, computer, cwd); the conversation is Claude Code's own
   session file, read by `claude_session::load_transcript`. The Tauri side keeps one
   `Session` (Claude Code process) per open chat in `AppState.chats`, emits `chat` /
-  `chat_exit` events and kills them on exit. Linking existing sessions:
+  `chat_exit` events and kills them on exit. Archived chats (GIANO-21, V13
+  `project_chats.archived_at`): only the sidebar (`ChatService::set_archived`, one `UPDATE`;
+  `touch` = a message sent unarchives); the session is not touched. The sidebar width
+  (GIANO-20) is `lib/components/ResizeHandle.svelte` (reusable, saved in `localStorage`). Linking existing sessions:
   `claude_session::list_sessions/find_session` read only the head and tail of each `.jsonl`
   (no DB held), `ChatService::choices/link` add the DB side. Cited items: `chat_send` takes
   item ids, `ChatService::cited` gives their Markdown, `claude_session::with_cited` appends
@@ -209,7 +216,10 @@ desktop/
   `GroupService` (`g.groups`), `add` refuses an item in another group unless `move`. The
   desktop loads the groups with the project (`ProjectView.groups`, one query) and group
   commands patch them (`ProjectPatch.groups/removed_groups`). CLI `giano grupo ...`; MCP
-  `listar_grupos/criar_grupo/adicionar_ao_grupo/remover_do_grupo`. Views: `GroupView.svelte`
+  `listar_grupos/ver_grupo/criar_grupo/editar_grupo/reordenar_grupo/arquivar_grupo/
+  restaurar_grupo/excluir_grupo/adicionar_ao_grupo/remover_do_grupo` + `desvincular_pr`
+  (GIANO-22): no revision; `mcp::RELOADS` adds `"recarregar": true` to their results, which
+  `claude_session` turns into `used_giano` (the app reloads the project after the answer). Views: `GroupView.svelte`
   (`store.view = "group"`, `store.groupId`), `AddToGroupDialog.svelte`; the row cells are
   shared by the list and the group (`lib/components/ItemCells.svelte`).
 - Groups in lists, search, export, archive (GIANO-18.3): `item_groups.archived` (V11) via

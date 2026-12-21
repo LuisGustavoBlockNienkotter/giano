@@ -51,10 +51,17 @@ fn protocol_over_stdio() {
             "arquivar",
             "restaurar",
             "listar_grupos",
+            "ver_grupo",
+            "editar_grupo",
+            "reordenar_grupo",
+            "arquivar_grupo",
+            "restaurar_grupo",
+            "excluir_grupo",
             "criar_grupo",
             "adicionar_ao_grupo",
             "remover_do_grupo",
-            "vincular_pr"
+            "vincular_pr",
+            "desvincular_pr"
         ]
     );
     assert_eq!(replies[2]["error"]["code"], -32601);

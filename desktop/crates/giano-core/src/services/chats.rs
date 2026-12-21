@@ -37,6 +37,10 @@ pub struct SessionChoice {
     pub session: SessionInfo,
     /// Code of the project the session is already linked to (it can't join another one).
     pub linked_to: Option<String>,
+    /// Its chat when it is already linked (GIANO-21: an archived one is offered to unarchive).
+    pub chat_id: Option<i64>,
+    /// The linked chat is archived.
+    pub archived: bool,
 }
 
 impl<'g> ChatService<'g> {
@@ -117,7 +121,15 @@ impl<'g> ChatService<'g> {
         let linked = repo::linked_sessions(&self.g.db)?;
         Ok(sessions
             .into_iter()
-            .map(|s| SessionChoice { linked_to: linked.get(&s.session_id).cloned(), session: s })
+            .map(|s| {
+                let l = linked.get(&s.session_id);
+                SessionChoice {
+                    linked_to: l.map(|l| l.code.clone()),
+                    chat_id: l.map(|l| l.chat_id),
+                    archived: l.is_some_and(|l| l.archived),
+                    session: s,
+                }
+            })
             .collect())
     }
 
@@ -143,8 +155,11 @@ impl<'g> ChatService<'g> {
             let now = self.g.now_iso();
             let mut ids = Vec::new();
             for s in sessions {
-                if let Some(code) = linked.get(&s.session_id) {
-                    return Err(Error::validation(if *code == project.code {
+                if let Some(l) = linked.get(&s.session_id) {
+                    let code = &l.code;
+                    return Err(Error::validation(if *code == project.code && l.archived {
+                        format!("O chat “{}” já está neste projeto (arquivado): desarquive-o.", s.title)
+                    } else if *code == project.code {
                         format!("O chat “{}” já está neste projeto.", s.title)
                     } else {
                         format!("O chat “{}” já está no projeto {code}.", s.title)
@@ -229,7 +244,35 @@ impl<'g> ChatService<'g> {
         }
     }
 
-    /// A message was sent: the chat goes to the top of the list.
+    /// Archive (`archived`) or unarchive chats of a project (GIANO-21), all in one `UPDATE`.
+    /// Only the Giano's list: the Claude Code session is not touched. Returns them updated.
+    pub fn set_archived(&self, chat_ids: &[i64], archived: bool) -> Result<Vec<ProjectChat>> {
+        if chat_ids.is_empty() {
+            return Err(Error::validation("Escolha ao menos um chat."));
+        }
+        let mut ids = chat_ids.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut chats = repo::get_many(&self.g.db, &ids, &config::computer_name())?;
+        if chats.len() != ids.len() {
+            return Err(Error::validation("Chat não encontrado (foi desvinculado?)."));
+        }
+        if chats.iter().any(|c| c.project_id != chats[0].project_id) {
+            return Err(Error::validation("Os chats não são do mesmo projeto."));
+        }
+        let now = self.g.now_iso();
+        let changed: Vec<i64> =
+            chats.iter().filter(|c| c.archived_at.is_some() != archived).map(|c| c.id).collect();
+        repo::set_archived(&self.g.db, &changed, archived.then_some(now.as_str()))?;
+        for c in &mut chats {
+            if changed.contains(&c.id) {
+                c.archived_at = archived.then(|| now.clone());
+            }
+        }
+        Ok(chats)
+    }
+
+    /// A message was sent: the chat goes to the top of the list (and leaves the archived ones).
     pub fn touch(&self, chat_id: i64) -> Result<()> {
         repo::touch(&self.g.db, chat_id, &self.g.now_iso())
     }
