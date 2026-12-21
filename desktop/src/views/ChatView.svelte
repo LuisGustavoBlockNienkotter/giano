@@ -31,6 +31,7 @@
   import { buildLabel, CLOSED, formatDate, relativeTime } from "../lib/format";
   import Markdown from "../lib/components/Markdown.svelte";
   import Menu from "../lib/components/Menu.svelte";
+  import ResizeHandle, { savedWidth } from "../lib/components/ResizeHandle.svelte";
   import { editItem } from "../lib/actions";
   import { developGroupPrompt, developGroupTitle, developPrompt, developTitle, groupItemsToDevelop } from "../lib/develop";
   import { listBreak } from "../lib/lists";
@@ -74,6 +75,10 @@
   let mentionIndex = $state(0);
   /** "Mostrar todos" in this opening of the suggestions (done, discarded and archived too). */
   let mentionAll = $state(false);
+
+  /** Width of the chats sidebar (GIANO-20: dragged by its edge, kept per computer). */
+  const SIDEBAR_KEY = "giano.chatSidebarWidth";
+  let sidebarWidth = $state(savedWidth(SIDEBAR_KEY, 256));
 
   let scroller: HTMLDivElement | undefined = $state();
   let textarea: HTMLTextAreaElement | undefined = $state();
@@ -714,7 +719,8 @@
 
 <div class="flex h-full min-h-0">
   <!-- Chats of the project -->
-  <aside class="flex w-64 shrink-0 flex-col border-r border-zinc-200/80 dark:border-zinc-800">
+  <aside class="relative flex shrink-0 flex-col border-r border-zinc-200/80 dark:border-zinc-800" style="width: {sidebarWidth}px">
+    <ResizeHandle bind:width={sidebarWidth} storageKey={SIDEBAR_KEY} label="Largura da lista de chats" />
     <div class="flex items-center gap-2 px-3 pt-4 pb-2">
       <MessagesSquare size={16} class="text-zinc-400" />
       <h1 class="font-display flex-1 text-[15px] font-semibold">Chat {store.project ? `de ${store.project.code}` : ""}</h1>
