@@ -104,6 +104,10 @@ desktop/
 
 - Commands (in `desktop/`): `npm run tauri dev`, `npm run tauri build`,
   `cargo test -p giano-core`, `npm run check`.
+- `tauri.conf.json` sets `dragDropEnabled: false` on the window: with Tauri's file drop on
+  (the default), WebView2 on Windows never delivers HTML5 `dragover`/`drop` to the page, so
+  in-app drag and drop (reordering a group's items) silently does nothing. The app takes no
+  file drops; turning it back on needs another way to reorder.
 - Same rules as the Python core. There is no SQL in `db/migrations.rs`: `build.rs` embeds
   the `src/giano/migrations/*.sql` files (`MIGRATIONS`), so a new file needs no Rust change.
 - Rust SQL uses positional `?` / `?N` params (`params![...]`); `Database::transaction`
