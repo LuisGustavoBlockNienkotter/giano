@@ -189,3 +189,112 @@ fn mcp_tools() {
     assert_eq!(e.items().latest_revision(p.id).unwrap(), rev);
     assert!(e.items().get_open_revision(p.id).unwrap().is_none());
 }
+
+/// GIANO-22: managing groups through the MCP server (no revision; `recarregar` for the app).
+#[test]
+fn mcp_group_management() {
+    let e = env();
+    let p = project(&e);
+    for t in ["A", "B", "C", "D"] {
+        e.items().create(p.id, &make(t).difficulty(2), None).unwrap();
+    }
+    let rev = e.items().latest_revision(p.id).unwrap();
+    let mut server = Server::new(&e.g, p.id, None);
+    let json_of = |r: &Value| -> Value { serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap() };
+    call(&mut server, "criar_grupo", json!({"nome": "Checkout", "cor": "verde", "codigos": ["1", "2", "3"]}));
+
+    // ver_grupo: read only, the whole group in Markdown.
+    let r = server.call("ver_grupo", &json!({"grupo": "G1"}));
+    let out = r["content"][0]["text"].as_str().unwrap();
+    assert!(out.starts_with("# G1 — Checkout"), "{out}");
+    assert!(out.contains("Prioridade **Média** (auto)") && out.contains("Dificuldade **2/5** (auto)"), "{out}");
+    assert!(out.contains("1. MERC-1 — A · Aberto\n2. MERC-2 — B · Aberto\n3. MERC-3 — C · Aberto"), "{out}");
+    assert!(!out.contains("recarregar"));
+
+    // editar_grupo: only the fields given; "auto" goes back to automatic.
+    let r = server.call("editar_grupo", &json!({"grupo": "checkout", "nome": "Checkout novo", "dificuldade": 5, "prioridade": "alta"}));
+    assert_eq!(r["isError"], false, "{r}");
+    let b = json_of(&r);
+    assert_eq!(b["mensagem"], "Grupo G1 alterado: Checkout novo.");
+    assert_eq!(b["recarregar"], true);
+    assert!(b.get("revisao").is_none());
+    let g = e.groups().find(p.id, "G1").unwrap();
+    assert_eq!((g.name.as_str(), g.color.as_str(), g.difficulty, g.priority.map(|x| x.value())), ("Checkout novo", "emerald", Some(5), Some("high")));
+    let (out, _) = call(&mut server, "editar_grupo", json!({"grupo": "G1", "dificuldade": "auto", "prioridade": null}));
+    assert!(out.contains("alterado"), "{out}");
+    let g = e.groups().find(p.id, "G1").unwrap();
+    assert_eq!((g.difficulty, g.priority), (None, None));
+    let (out, _) = call(&mut server, "editar_grupo", json!({"grupo": "G1", "nome": "Checkout novo"}));
+    assert!(out.contains("Nada mudou em G1"), "{out}");
+    let (out, err) = call(&mut server, "editar_grupo", json!({"grupo": "G1", "dificuldade": 9}));
+    assert!(err && out.contains("1 a 5"), "{out}");
+    let (out, err) = call(&mut server, "editar_grupo", json!({"grupo": "G9", "nome": "x"}));
+    assert!(err && out.contains("Grupo não encontrado"), "{out}");
+
+    // reordenar_grupo: the codes given go first, the rest keep their order.
+    let (out, err) = call(&mut server, "reordenar_grupo", json!({"grupo": "G1", "codigos": ["MERC-3"]}));
+    assert!(!err && out.contains("Nova ordem de G1: MERC-3, MERC-1, MERC-2."), "{out}");
+    let (out, _) = call(&mut server, "reordenar_grupo", json!({"grupo": "G1", "codigos": ["2", "1", "3"]}));
+    assert!(out.contains("MERC-2, MERC-1, MERC-3"), "{out}");
+    let (out, err) = call(&mut server, "reordenar_grupo", json!({"grupo": "G1", "codigos": ["MERC-4"]}));
+    assert!(err && out.contains("MERC-4 não está no grupo G1"), "{out}");
+
+    // adicionar_ao_grupo with posicao (1 = the start).
+    let (out, err) = call(&mut server, "adicionar_ao_grupo", json!({"grupo": "G1", "codigos": ["MERC-4"], "posicao": 2}));
+    assert!(!err, "{out}");
+    let g = e.groups().find(p.id, "G1").unwrap();
+    let codes: Vec<String> =
+        g.item_ids().iter().map(|&id| e.items().get(id, None).unwrap().unwrap().code()).collect();
+    assert_eq!(codes, ["MERC-2", "MERC-4", "MERC-1", "MERC-3"]);
+
+    // arquivar_grupo / restaurar_grupo: an archived group takes no items; listar_grupos hides it.
+    let (out, err) = call(&mut server, "arquivar_grupo", json!({"grupo": "G1"}));
+    assert!(!err && out.contains("arquivado"), "{out}");
+    assert!(e.groups().find(p.id, "G1").unwrap().archived);
+    let (out, _) = call(&mut server, "listar_grupos", json!({}));
+    assert_eq!(out, "Nenhum grupo.");
+    let (out, _) = call(&mut server, "listar_grupos", json!({"arquivados": true}));
+    assert!(out.starts_with("G1 · Checkout novo") && out.contains("arquivado"), "{out}");
+    assert!(call(&mut server, "ver_grupo", json!({"grupo": "G1"})).0.contains("**Arquivado**"));
+    call(&mut server, "remover_do_grupo", json!({"codigos": ["MERC-4"]}));
+    let (out, err) = call(&mut server, "adicionar_ao_grupo", json!({"grupo": "G1", "codigos": ["MERC-4"]}));
+    assert!(err && out.contains("arquivado"), "{out}");
+    let (out, _) = call(&mut server, "arquivar_grupo", json!({"grupo": "G1"}));
+    assert!(out.contains("já estava arquivado"), "{out}");
+    let (out, err) = call(&mut server, "restaurar_grupo", json!({"grupo": "G1"}));
+    assert!(!err && out.contains("restaurado"), "{out}");
+    assert!(!e.groups().find(p.id, "G1").unwrap().archived);
+
+    // desvincular_pr: the group's PR only through the group; an item's PR by its codes.
+    let url = "https://github.com/acme/loja/pull/9";
+    call(&mut server, "vincular_pr", json!({"grupo": "G1", "url": url, "manter_status": true}));
+    call(&mut server, "vincular_pr", json!({"codigos": ["MERC-4"], "url": url, "manter_status": true}));
+    e.items().close_revision(p.id, None).ok();
+    assert!(call(&mut server, "ver_grupo", json!({"grupo": "G1"})).0.contains("## PRs do grupo\n\n- acme/loja#9"));
+    let (out, err) = call(&mut server, "desvincular_pr", json!({"codigos": ["MERC-1"], "url": url}));
+    assert!(err && out.contains("do grupo G1"), "{out}");
+    let (out, err) = call(&mut server, "desvincular_pr", json!({"grupo": "G1", "codigos": ["MERC-1"], "url": url}));
+    assert!(err && out.contains("não os dois"), "{out}");
+    let r = server.call("desvincular_pr", &json!({"grupo": "G1", "url": url}));
+    assert_eq!(r["isError"], false, "{r}");
+    assert_eq!(json_of(&r)["recarregar"], true);
+    assert!(e.items().group_prs(g.id).unwrap().is_empty());
+    let (out, err) = call(&mut server, "desvincular_pr", json!({"codigos": ["MERC-4"], "url": url}));
+    assert!(!err && out.contains("PR desvinculado de MERC-4"), "{out}");
+    let m4 = e.items().get_by_code("MERC-4").unwrap().unwrap();
+    assert!(e.items().prs(m4.item_id).unwrap().is_empty());
+
+    // excluir_grupo: destructive (annotated); the items stay, without a group.
+    let tools = server.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
+    let excluir = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "excluir_grupo").unwrap().clone();
+    assert_eq!(excluir["annotations"]["destructiveHint"], true);
+    assert!(excluir["description"].as_str().unwrap().contains("confirme com o usuário"));
+    let (out, err) = call(&mut server, "excluir_grupo", json!({"grupo": "G1"}));
+    assert!(!err && out.contains("Grupo G1 (Checkout novo) excluído. 3 itens continuam na lista"), "{out}");
+    assert!(e.groups().list(p.id).unwrap().is_empty());
+    assert_eq!(e.items().list_items(p.id, None, giano_core::services::items::Archived::No).unwrap().len(), 4);
+
+    // Groups are not versioned: only the PR links above touched revisions (manter_status: none).
+    assert!(e.items().get_open_revision(p.id).unwrap().is_none());
+    assert!(e.items().latest_revision(p.id).unwrap() <= rev + 1);
+}

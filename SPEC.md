@@ -121,7 +121,13 @@ Cada projeto tem a sua lista. Cada item tem:
   P|auto]`, `grupo adicionar G1 MERC-3,MERC-4 -p SIGLA [--mover]`, `grupo remover
   MERC-3,MERC-4`, `grupo excluir G1 -p SIGLA` (o grupo pode ser dado por `G1`, `1` ou o nome).
   `giano itens` acrescenta ` · grupo G1 nome` e `giano item ver` mostra o grupo. MCP do chat:
-  `listar_grupos`, `criar_grupo`, `adicionar_ao_grupo`, `remover_do_grupo` (sem revisão).
+  `listar_grupos` (`arquivados: true` = só os arquivados), `ver_grupo`, `criar_grupo`,
+  `editar_grupo` (só os campos dados; `"auto"`/null volta ao automático), `reordenar_grupo`
+  (os códigos dados vão para o início, os outros seguem na ordem), `arquivar_grupo`,
+  `restaurar_grupo`, `excluir_grupo` (`destructiveHint`: confirmar com o usuário),
+  `adicionar_ao_grupo` (`posicao` opcional), `remover_do_grupo` e `desvincular_pr` (itens ou
+  `grupo`) — GIANO-22. Nenhuma abre revisão; o resultado traz `"recarregar": true` e o app
+  recarrega o projeto ao fim da resposta.
 - Banco: `item_groups` e `group_items` (V11; a chave primária de `group_items` é o item: um
   item, um grupo). A TUI não mostra grupos.
 - **Desenvolver o grupo** (GIANO-18.2, app desktop): "Desenvolver grupo" no cabeçalho da tela

@@ -205,10 +205,15 @@ impl Parser {
         Parser { cwd: cwd.to_path_buf(), ..Default::default() }
     }
 
-    /// A result of a Giano tool that changes items: `"revisao": N`, `"revisao_do_chat": true`.
+    /// A result of a Giano tool that changes items: `"revisao": N`, `"revisao_do_chat": true`;
+    /// or groups/PRs (not versioned, GIANO-22): `"recarregar": true` (the app reloads the project).
     fn giano_result(&mut self, result: &str) {
         if let Some(r) = crate::self_update::RestartRequest::from_result(result) {
             self.restart = Some(r);
+        }
+        static RELOAD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        if RELOAD.get_or_init(|| regex::Regex::new(r#""recarregar":\s*true"#).unwrap()).is_match(result) {
+            self.used_giano = true;
         }
         static NUM: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         static OURS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
@@ -1676,6 +1681,20 @@ mod tests {
         p.line(&result("t4", &json!({"mensagem": "ok", "revisao": 8, "revisao_do_chat": false}).to_string()));
         match &p.line(end)[0] {
             Out::Event(ChatEvent::Result { used_giano, chat_revision, .. }) => assert_eq!((*used_giano, *chat_revision), (true, None)),
+            o => panic!("{o:?}"),
+        }
+
+        // A group change (GIANO-22): no revision, but the app reloads the project.
+        p.line(&call("t5", "mcp__giano__editar_grupo", json!({"grupo": "G1", "nome": "Novo"})));
+        p.line(&result("t5", &json!({"mensagem": "ok", "recarregar": true}).to_string()));
+        match &p.line(end)[0] {
+            Out::Event(ChatEvent::Result { used_giano, chat_revision, .. }) => assert_eq!((*used_giano, *chat_revision), (true, None)),
+            o => panic!("{o:?}"),
+        }
+        p.line(&call("t6", "mcp__giano__ver_grupo", json!({"grupo": "G1"})));
+        p.line(&result("t6", "# G1 — Novo"));
+        match &p.line(end)[0] {
+            Out::Event(ChatEvent::Result { used_giano, .. }) => assert!(!*used_giano),
             o => panic!("{o:?}"),
         }
         assert_eq!(giano_summary(&json!({"codigos": ["MERC-1", "MERC-2"], "status": "concluido"})).unwrap(), "MERC-1, MERC-2 → concluido");
