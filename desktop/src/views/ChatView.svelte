@@ -23,6 +23,8 @@
     ListPlus,
     AtSign,
     RotateCw,
+    Archive,
+    ArchiveRestore,
   } from "@lucide/svelte";
   import LinkChatsDialog from "./LinkChatsDialog.svelte";
   import ChatCommands from "./ChatCommands.svelte";
@@ -80,6 +82,13 @@
   const SIDEBAR_KEY = "giano.chatSidebarWidth";
   let sidebarWidth = $state(savedWidth(SIDEBAR_KEY, 256));
 
+  /** Archived chats (GIANO-21): shown at the end of the sidebar only when opened. */
+  const ARCHIVED_KEY = "giano.chatArchivedOpen";
+  let showArchived = $state(localStorage.getItem(ARCHIVED_KEY) === "1");
+  /** Chats selected with Ctrl/Shift+click (archived together); `anchor` = start of a Shift range. */
+  let selected = $state<number[]>([]);
+  let anchor: number | null = null;
+
   let scroller: HTMLDivElement | undefined = $state();
   let textarea: HTMLTextAreaElement | undefined = $state();
 
@@ -89,6 +98,10 @@
 
   let projectId = $derived(store.projectId);
   let current = $derived(chats.find((c) => c.id === currentId) ?? null);
+  let activeChats = $derived(chats.filter((c) => !c.archived_at));
+  let archivedChats = $derived(chats.filter((c) => c.archived_at));
+  /** The chats in the order they are on screen (for Shift+click ranges). */
+  let shownChats = $derived(showArchived ? [...activeChats, ...archivedChats] : activeChats);
   let busy = $derived(currentId != null && !!store.chatBusy[currentId]);
   let modeKey = $derived(currentId == null ? "new" : String(currentId));
   let mode = $derived<ChatMode>(store.chatModes[modeKey] ?? "auto");
@@ -129,6 +142,7 @@
       pending = [];
       streaming = "";
       chats = [];
+      selected = [];
       repo = null;
       cited = [];
       citedGroups = [];
@@ -146,10 +160,11 @@
       const list = await api.listChats(id);
       if (id !== store.projectId) return;
       chats = list;
+      selected = selected.filter((s) => list.some((c) => c.id === s));
       if (openFirst) {
         const last = store.lastChat[id];
         if (last === null) return focusComposer(); // a new chat was being written
-        const first = list.find((c) => c.id === last && c.local) ?? list.find((c) => c.local);
+        const first = list.find((c) => c.id === last && c.local) ?? list.find((c) => c.local && !c.archived_at);
         if (first) await openChat(first.id);
         else focusComposer();
       }
@@ -409,18 +424,100 @@
     }
   }
 
-  async function unlink() {
-    if (!current) return;
+  // -- archiving (GIANO-21) ----------------------------------------------------
+
+  /** The chat is still working: answering, or a background task of its process running. */
+  function isRunning(c: ProjectChat): boolean {
+    if (store.chatBusy[c.id]) return true;
+    return c.id === currentId && entries.some((e) => e.kind === "tool" && e.task?.status === "running");
+  }
+
+  /** Archive or unarchive chats: only the Giano's sidebar (the Claude Code session and its
+   *  process are not touched). A chat still working asks first. */
+  async function setArchived(list: ProjectChat[], archived: boolean) {
+    const targets = list.filter((c) => !!c.archived_at !== archived);
+    if (!targets.length) return;
+    const running = archived ? targets.filter(isRunning) : [];
+    if (running.length) {
+      const names = running.map((c) => `“${c.title}”`).join(", ");
+      const ok = await store.confirm(
+        `${running.length === 1 ? `O chat ${names} ainda está` : `Os chats ${names} ainda estão`} trabalhando. Arquivar não interrompe nada: só tira da lista.`,
+        { title: "Arquivar chat", confirmLabel: "Arquivar" },
+      );
+      if (!ok) return;
+    }
+    try {
+      const updated = await api.archiveChats(
+        targets.map((c) => c.id),
+        archived,
+      );
+      for (const u of updated) {
+        const i = chats.findIndex((c) => c.id === u.id);
+        if (i >= 0) chats[i] = u;
+      }
+      selected = [];
+      const what = updated.length === 1 ? `Chat “${updated[0].title}”` : `${updated.length} chats`;
+      store.toast(`${what} ${archived ? (updated.length === 1 ? "arquivado" : "arquivados") : updated.length === 1 ? "desarquivado" : "desarquivados"}.`);
+    } catch (e) {
+      store.toast(errorMessage(e), "error");
+    }
+  }
+
+  function toggleArchived() {
+    showArchived = !showArchived;
+    localStorage.setItem(ARCHIVED_KEY, showArchived ? "1" : "0");
+    if (!showArchived) selected = selected.filter((id) => activeChats.some((c) => c.id === id));
+  }
+
+  /** Click on a chat: opens it; Ctrl+click adds/removes it from the selection; Shift+click
+   *  selects the range from the last one clicked. */
+  function clickChat(e: MouseEvent, c: ProjectChat) {
+    if (e.ctrlKey || e.metaKey) {
+      if (!selected.length && currentId != null && currentId !== c.id && shownChats.some((x) => x.id === currentId)) selected = [currentId];
+      selected = selected.includes(c.id) ? selected.filter((id) => id !== c.id) : [...selected, c.id];
+      anchor = c.id;
+      return;
+    }
+    if (e.shiftKey) {
+      const from = shownChats.findIndex((x) => x.id === (anchor ?? currentId));
+      const to = shownChats.findIndex((x) => x.id === c.id);
+      if (from >= 0 && to >= 0) {
+        selected = shownChats.slice(Math.min(from, to), Math.max(from, to) + 1).map((x) => x.id);
+        return;
+      }
+    }
+    selected = [];
+    anchor = c.id;
+    openChat(c.id);
+  }
+
+  function chatMenu(e: MouseEvent, c: ProjectChat) {
+    const group = selected.length > 1 && selected.includes(c.id) ? chats.filter((x) => selected.includes(x.id)) : [c];
+    const items: { label: string; run: () => void | Promise<void> }[] = [];
+    if (group.length === 1 && c.id !== currentId) items.push({ label: "Abrir", run: () => openChat(c.id) });
+    const toArchive = group.filter((x) => !x.archived_at);
+    const toRestore = group.filter((x) => x.archived_at);
+    const n = (k: number) => (group.length > 1 ? ` ${k} chats` : "");
+    if (toArchive.length) items.push({ label: `Arquivar${n(toArchive.length)}`, run: () => setArchived(toArchive, true) });
+    if (toRestore.length) items.push({ label: `Desarquivar${n(toRestore.length)}`, run: () => setArchived(toRestore, false) });
+    if (group.length === 1) items.push({ label: "Desvincular do projeto…", run: () => unlink(c) });
+    store.showContextMenu(e, items);
+  }
+
+  async function unlink(chat: ProjectChat | null = current) {
+    if (!chat) return;
     const ok = await store.confirm(
-      `Tirar o chat "${current.title}" do projeto? A conversa continua no Claude Code (dá para retomá-la por lá).`,
+      `Tirar o chat "${chat.title}" do projeto? A conversa continua no Claude Code (dá para retomá-la por lá).`,
       { title: "Desvincular chat", confirmLabel: "Desvincular" },
     );
     if (!ok) return;
     try {
-      await api.unlinkChat(current.id);
-      currentId = null;
-      entries = [];
-      pending = [];
+      await api.unlinkChat(chat.id);
+      if (chat.id === currentId) {
+        currentId = null;
+        entries = [];
+        pending = [];
+      }
       await loadChats();
     } catch (e) {
       store.toast(errorMessage(e), "error");
@@ -717,6 +814,30 @@
   const running = (e: Shown) => e.kind === "tool" && ((e.result == null && busy) || e.task?.status === "running");
 </script>
 
+{#snippet chatRow(c: ProjectChat)}
+  {@const sel = selected.includes(c.id)}
+  <button
+    class="flex w-full flex-col items-start rounded-md px-2 py-1.5 text-left {c.id === currentId
+      ? 'bg-white shadow-xs ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:ring-zinc-700'
+      : sel
+        ? 'bg-accent-50 ring-1 ring-accent-200 dark:bg-accent-500/15 dark:ring-accent-500/30'
+        : 'hover:bg-zinc-200/60 dark:hover:bg-zinc-800/70'} {c.local ? '' : 'opacity-60'} {c.archived_at ? 'text-zinc-500 dark:text-zinc-400' : ''}"
+    onclick={(e) => clickChat(e, c)}
+    oncontextmenu={(e) => chatMenu(e, c)}
+    aria-pressed={sel}
+    title={c.local ? c.cwd : `Chat do computador ${c.computer}: a conversa só existe lá.`}
+  >
+    <span class="flex w-full items-center gap-1.5">
+      <span class="min-w-0 flex-1 truncate text-[13px] {c.id === currentId ? 'font-medium' : ''}">{c.title}</span>
+      {#if store.chatBusy[c.id]}<LoaderCircle size={12} class="shrink-0 animate-spin text-accent-500" />{/if}
+    </span>
+    <span class="flex items-center gap-1 text-[11px] text-zinc-400">
+      {relativeTime(c.last_activity_at)}
+      {#if !c.local}<Monitor size={11} class="ml-1" /> {c.computer}{/if}
+    </span>
+  </button>
+{/snippet}
+
 <div class="flex h-full min-h-0">
   <!-- Chats of the project -->
   <aside class="relative flex shrink-0 flex-col border-r border-zinc-200/80 dark:border-zinc-800" style="width: {sidebarWidth}px">
@@ -736,29 +857,45 @@
       >
         <Plus size={14} /> Novo chat
       </button>
-      {#each chats as c (c.id)}
-        <button
-          class="flex w-full flex-col items-start rounded-md px-2 py-1.5 text-left {c.id === currentId
-            ? 'bg-white shadow-xs ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:ring-zinc-700'
-            : 'hover:bg-zinc-200/60 dark:hover:bg-zinc-800/70'} {c.local ? '' : 'opacity-60'}"
-          onclick={() => openChat(c.id)}
-          title={c.local ? c.cwd : `Chat do computador ${c.computer}: a conversa só existe lá.`}
-        >
-          <span class="flex w-full items-center gap-1.5">
-            <span class="min-w-0 flex-1 truncate text-[13px] {c.id === currentId ? 'font-medium' : ''}">{c.title}</span>
-            {#if store.chatBusy[c.id]}<LoaderCircle size={12} class="shrink-0 animate-spin text-accent-500" />{/if}
-          </span>
-          <span class="flex items-center gap-1 text-[11px] text-zinc-400">
-            {relativeTime(c.last_activity_at)}
-            {#if !c.local}<Monitor size={11} class="ml-1" /> {c.computer}{/if}
-          </span>
-        </button>
+      {#each activeChats as c (c.id)}
+        {@render chatRow(c)}
       {:else}
         <p class="px-2 py-2 text-xs text-zinc-400">
-          Nenhum chat ainda.
-          <button class="text-accent-600 hover:underline dark:text-accent-400" onclick={() => (linking = true)}>Adicionar um que já existe</button>
+          {#if archivedChats.length}
+            Nenhum chat ativo.
+          {:else}
+            Nenhum chat ainda.
+            <button class="text-accent-600 hover:underline dark:text-accent-400" onclick={() => (linking = true)}>Adicionar um que já existe</button>
+          {/if}
         </p>
       {/each}
+      {#if archivedChats.length}
+        <button
+          class="mt-2 flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-[12px] text-zinc-500 hover:bg-zinc-200/60 dark:hover:bg-zinc-800/70"
+          aria-expanded={showArchived}
+          onclick={toggleArchived}
+        >
+          <ChevronRight size={13} class="transition-transform {showArchived ? 'rotate-90' : ''}" />
+          <Archive size={12} /> Arquivados ({archivedChats.length})
+        </button>
+        {#if showArchived}
+          {#each archivedChats as c (c.id)}
+            {@render chatRow(c)}
+          {/each}
+        {/if}
+      {/if}
+      {#if selected.length > 1}
+        <div class="sticky bottom-0 mt-2 flex items-center gap-1 rounded-md bg-white px-2 py-1.5 text-[12px] shadow-sm ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:ring-zinc-700">
+          <span class="flex-1">{selected.length} selecionados</span>
+          {#if chats.some((c) => selected.includes(c.id) && !c.archived_at)}
+            <button class="btn-icon h-6 w-6" title="Arquivar os selecionados" onclick={() => setArchived(chats.filter((c) => selected.includes(c.id)), true)}><Archive size={13} /></button>
+          {/if}
+          {#if chats.some((c) => selected.includes(c.id) && c.archived_at)}
+            <button class="btn-icon h-6 w-6" title="Desarquivar os selecionados" onclick={() => setArchived(chats.filter((c) => selected.includes(c.id)), false)}><ArchiveRestore size={13} /></button>
+          {/if}
+          <button class="btn-icon h-6 w-6" title="Limpar a seleção" onclick={() => (selected = [])}><X size={13} /></button>
+        </div>
+      {/if}
     </div>
   </aside>
 
@@ -783,7 +920,12 @@
           <button class="btn-icon h-7 w-7 shrink-0" title="Renomear" onclick={() => (renaming = current?.title ?? "")}><Pencil size={13} /></button>
         {/if}
         <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-400" title={current.cwd}>{current.cwd}</span>
-        <button class="btn-icon h-7 w-7 shrink-0" title="Desvincular do projeto" onclick={unlink}><Unlink size={13} /></button>
+        {#if current.archived_at}
+          <button class="btn-icon h-7 w-7 shrink-0" title="Desarquivar (volta à lista de chats)" onclick={() => current && setArchived([current], false)}><ArchiveRestore size={13} /></button>
+        {:else}
+          <button class="btn-icon h-7 w-7 shrink-0" title="Arquivar (só tira da lista; a conversa continua no Claude Code)" onclick={() => current && setArchived([current], true)}><Archive size={13} /></button>
+        {/if}
+        <button class="btn-icon h-7 w-7 shrink-0" title="Desvincular do projeto" onclick={() => unlink()}><Unlink size={13} /></button>
       {:else}
         <h2 class="text-[14px] font-semibold">Novo chat</h2>
         <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-400">{repo?.path ?? ""}</span>
@@ -811,6 +953,13 @@
       ontouchmove={onUserScroll}
     >
       <div class="mx-auto max-w-3xl space-y-3 px-6 py-5" bind:this={content}>
+        {#if current?.archived_at}
+          <div class="flex items-center gap-2 rounded-lg bg-zinc-100 px-3 py-2 text-[12.5px] text-zinc-600 dark:bg-zinc-800/70 dark:text-zinc-300">
+            <Archive size={14} class="shrink-0 text-zinc-400" />
+            <span class="flex-1">Chat arquivado em {formatDate(current.archived_at)}. Enviar uma mensagem o desarquiva.</span>
+            <button class="btn-ghost h-7 px-2 text-[12px]" onclick={() => current && setArchived([current], false)}>Desarquivar</button>
+          </div>
+        {/if}
         {#if current && !current.local}
           <div class="card flex items-start gap-2 p-4 text-[13px] text-zinc-600 dark:text-zinc-300">
             <Monitor size={16} class="mt-0.5 shrink-0 text-zinc-400" />

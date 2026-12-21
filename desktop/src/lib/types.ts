@@ -444,6 +444,8 @@ export interface ProjectChat {
   local: boolean;
   /** The group this chat develops ("Desenvolver grupo", GIANO-18.2). */
   group_id: number | null;
+  /** When it was archived (GIANO-21: out of the sidebar's list); null = active. */
+  archived_at: string | null;
 }
 
 /** A Claude Code session of this computer offered to be linked to the project. */
@@ -456,6 +458,10 @@ export interface SessionChoice {
   last_activity_at: string;
   /** Code of the project it is already linked to. */
   linked_to: string | null;
+  /** Its chat, when already linked. */
+  chat_id: number | null;
+  /** The linked chat is archived (offered to unarchive). */
+  archived: boolean;
 }
 
 /** A group cited with `@G1` in a message (GIANO-18.4): its items are among `cited`. */

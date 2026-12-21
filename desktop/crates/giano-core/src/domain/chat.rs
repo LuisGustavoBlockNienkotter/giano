@@ -20,6 +20,8 @@ pub struct ProjectChat {
     pub last_activity_at: String,
     /// The group this chat develops ("Desenvolver grupo", GIANO-18.2); reopened from the group.
     pub group_id: Option<i64>,
+    /// When the chat was archived (GIANO-21: out of the sidebar, only in the Giano); None = active.
+    pub archived_at: Option<String>,
     /// The session is on this computer (it can be opened and continued here).
     pub local: bool,
 }

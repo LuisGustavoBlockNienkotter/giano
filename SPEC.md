@@ -428,6 +428,18 @@ Claude trabalha no repositório vinculado ao projeto.
   sessões de todas as pastas, para casos fora do repositório (ex.: um worktree).
 - Um chat pertence a um projeto só. Desvincular tira o chat da lista e não apaga a sessão
   do Claude Code. Renomear muda só o título no Giano.
+- **Arquivar um chat** (GIANO-21): só visualização no Giano, a sessão do Claude Code (o
+  `.jsonl`) e o processo não mudam. Pelo botão direito do chat na barra lateral ou pelo
+  botão no cabeçalho do chat aberto; Ctrl/Shift+clique seleciona vários. Um chat ainda
+  trabalhando (respondendo ou com tarefa em segundo plano) pede confirmação. A barra mostra
+  os ativos e, no fim, "Arquivados (N)" recolhível, em cinza. Um arquivado abre
+  normalmente; enviar uma mensagem nele o desarquiva (ou "Desarquivar"). A tela do grupo
+  continua mostrando o chat do grupo arquivado. "Adicionar chats" mostra a sessão
+  arquivada deste projeto com "Desarquivar". Coluna `project_chats.archived_at` (V13,
+  NULL = ativo), não versionada; arquivar/desarquivar vários = um `UPDATE`.
+- **Largura da barra de chats** (GIANO-20): arrastar a borda direita (180 px até metade da
+  janela, no máximo 480 px), duplo clique volta a 256 px, setas ←/→ com a alça focada; fica
+  guardada por computador (`localStorage`).
 - **Onde fica o vínculo**: no banco (compartilhado), tabela `project_chats` (migração V7
   em `migrations.py` e `migrations.rs`): projeto, `session_id`, título, computador,
   pasta, criado em, última atividade. Num banco Turso, outro computador vê que o chat

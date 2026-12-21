@@ -76,6 +76,18 @@
     saving = false;
   }
 
+  /** A session already in this project but archived (GIANO-21): offered to unarchive. */
+  async function unarchive(s: SessionChoice) {
+    if (s.chat_id == null) return;
+    try {
+      const chats = await api.archiveChats([s.chat_id], false);
+      store.toast(`Chat “${chats[0]?.title ?? s.title}” desarquivado.`);
+      onlinked(chats);
+    } catch (e) {
+      store.toast(errorMessage(e), "error");
+    }
+  }
+
   /** The folder, shown when it is not the repository itself. */
   function folderOf(s: SessionChoice): string | null {
     if (!repoPath) return s.cwd;
@@ -144,7 +156,7 @@
         <li>
           <label
             class="flex gap-3 px-5 py-2.5 {s.linked_to
-              ? 'cursor-default opacity-50'
+              ? s.archived && s.linked_to === code ? 'cursor-default text-zinc-500' : 'cursor-default opacity-50'
               : 'cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-800/50'}"
             title={s.linked_to ? `Já está no projeto ${s.linked_to}` : s.session_id}
           >
@@ -158,7 +170,10 @@
             <span class="min-w-0 flex-1">
               <span class="flex items-baseline gap-2">
                 <span class="min-w-0 flex-1 truncate text-[13.5px] font-medium">{s.title}</span>
-                {#if s.linked_to}
+                {#if s.linked_to === code && s.archived}
+                  <span class="chip shrink-0 bg-zinc-100 text-zinc-500 dark:bg-zinc-800">arquivado neste projeto</span>
+                  <button class="btn-ghost h-6 shrink-0 px-2 text-[12px]" onclick={(e) => (e.preventDefault(), unarchive(s))}>Desarquivar</button>
+                {:else if s.linked_to}
                   <span class="chip shrink-0 bg-zinc-100 text-zinc-500 dark:bg-zinc-800">{s.linked_to === code ? "já neste projeto" : `no projeto ${s.linked_to}`}</span>
                 {/if}
                 <span class="shrink-0 text-[11px] text-zinc-400 tabular-nums">{relativeTime(s.last_activity_at)}</span>
