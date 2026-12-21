@@ -646,11 +646,17 @@
     }
   }
 
+  // Collapsing the height to "auto" to measure resets the textarea's scroll, which threw away
+  // the scroll the browser had just made to keep the caret visible (GIANO-17): keep it, and
+  // with the caret at the end of the text show the end.
   function autosize() {
     if (!textarea) return;
+    const scrollTop = textarea.scrollTop;
     textarea.style.height = "auto";
     textarea.style.height = `${Math.min(textarea.scrollHeight, 240)}px`;
     textarea.style.overflowY = textarea.scrollHeight > 240 ? "auto" : "hidden";
+    const caretAtEnd = textarea.selectionEnd === textarea.value.length;
+    textarea.scrollTop = caretAtEnd && document.activeElement === textarea ? textarea.scrollHeight : scrollTop;
   }
 
   $effect(() => {
