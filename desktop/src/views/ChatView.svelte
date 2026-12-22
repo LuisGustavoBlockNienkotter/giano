@@ -156,7 +156,24 @@
       off();
       unlisten.forEach((u) => u.then((f) => f()));
       if (currentId != null) api.chatRelease(currentId);
+      store.seeChat(null);
     };
+  });
+
+  // The names of the chats, for the popover of running chats (GIANO-34).
+  $effect(() => {
+    const list = $state.snapshot(chats);
+    untrack(() => store.noteChats(list));
+  });
+
+  // A chat clicked in the popover of running chats.
+  $effect(() => {
+    const id = store.openChatRequest;
+    if (id == null) return;
+    untrack(() => {
+      store.openChatRequest = null;
+      openChat(id);
+    });
   });
 
   // Another project: its chats (the chat open here is released).
@@ -211,6 +228,7 @@
     if (projectId != null) store.lastChat = { ...store.lastChat, [projectId]: id };
     if (currentId != null) api.chatRelease(currentId);
     currentId = id;
+    store.seeChat(id);
     liveModel = null;
     entries = [];
     pending = [];
@@ -229,6 +247,8 @@
       entries = h.entries;
       pending = h.pending;
       store.chatBusy = { ...store.chatBusy, [id]: h.busy };
+      if (h.busy && projectId != null)
+        store.setChatRun(id, { projectId, state: h.pending.length ? "waiting" : "running", pending: h.pending.length });
       const i = chats.findIndex((c) => c.id === id);
       if (i >= 0) chats[i] = h.chat;
       await scrollToEnd(true);
@@ -398,6 +418,7 @@
         store.chatModes = { ...store.chatModes, [String(chat.id)]: mode };
         store.chatBusy = { ...store.chatBusy, [chat.id]: true };
         currentId = chat.id;
+        store.seeChat(chat.id);
         newModel = null; // kept with the chat now (chat.model)
         store.lastChat = { ...store.lastChat, [pid]: chat.id };
         for (const e of early.filter((x) => x.chat_id === chat.id)) apply(e.event);
@@ -429,12 +450,15 @@
 
   async function answer(p: PermissionRequest, decision: "allow" | "always" | "deny" | "answers", answers: string[] | null = null) {
     if (currentId == null) return;
+    const id = currentId;
     try {
-      const newMode = await api.chatPermission(currentId, p.request_id, decision, answers);
+      const newMode = await api.chatPermission(id, p.request_id, decision, answers);
       pending = pending.filter((x) => x.request_id !== p.request_id);
+      store.chatAnswered(id);
       if (newMode) setModeLocal(newMode);
     } catch (e) {
       pending = pending.filter((x) => x.request_id !== p.request_id);
+      store.chatAnswered(id);
       store.toast(errorMessage(e), "error");
     }
   }
@@ -573,6 +597,7 @@
     if (!ok) return;
     try {
       await api.unlinkChat(chat.id);
+      store.setChatRun(chat.id, null);
       if (chat.id === currentId) {
         currentId = null;
         entries = [];
