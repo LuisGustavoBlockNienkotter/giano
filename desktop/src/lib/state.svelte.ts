@@ -26,9 +26,18 @@ import type {
   RestartRequest,
   Startup,
   ModelChoice,
+  ProjectChat,
 } from "./types";
 
 export type View = "items" | "group" | "notes" | "revisions" | "repo" | "chat" | "settings";
+
+/** State of a chat in the popover of running chats (GIANO-34). */
+export type ChatRunState = "running" | "waiting" | "done";
+export interface ChatRun {
+  projectId: number;
+  state: ChatRunState;
+  pending: number;
+}
 
 export type EditorRequest =
   | { mode: "new"; projectId: number; sourceNoteId?: number | null; initial?: Partial<ItemData>; groupId?: number }
@@ -117,6 +126,16 @@ class Store {
   /** The check whose result is open (item links change status from it). */
   checkDialog = $state<RepoCheck | null>(null);
 
+  /** Chats with something to show in the popover of running chats (GIANO-34), any project:
+   * answering, waiting for the user (a question or a permission) or done and not seen yet.
+   * `pending` = permission requests / questions not answered. */
+  chatRuns = $state<Record<number, ChatRun>>({});
+  /** Names of the chats (for the popover), filled from the chat lists read. */
+  chatTitles = $state<Record<number, string>>({});
+  /** The chat on screen (ChatView), null when none: its end is seen as it happens. */
+  chatOnScreen = $state<number | null>(null);
+  /** A chat to open in the chat screen (clicked in the popover); ChatView takes it. */
+  openChatRequest = $state<number | null>(null);
   /** Chats answering right now (any project): a dot in the list, and the list reloads after. */
   chatBusy = $state<Record<number, boolean>>({});
   /** Permission mode chosen per chat (key "new" = the chat being started). */
@@ -198,13 +217,90 @@ class Store {
   statusLabel = (v: StatusValue) => this.find("statuses", v)?.label ?? v;
   noteStatusLabel = (v: NoteStatusValue) => this.find("note_statuses", v)?.label ?? v;
 
+  // -- running chats (GIANO-34) -----------------------------------------------
+
+  /** A chat event: the chat's state in the popover. */
+  private trackChat(chatId: number, projectId: number, ev: ChatEvent) {
+    const run = this.chatRuns[chatId];
+    if (ev.type === "init") {
+      this.setChatRun(chatId, { projectId, state: run?.pending ? "waiting" : "running", pending: run?.pending ?? 0 });
+    } else if (ev.type === "permission") {
+      const pending = (run?.pending ?? 0) + 1;
+      this.setChatRun(chatId, { projectId, state: "waiting", pending });
+    } else if (ev.type === "result") {
+      this.setChatRun(chatId, { projectId, state: "done", pending: 0 });
+    } else if (ev.type === "delta" || ev.type === "entry") {
+      if (!run) this.setChatRun(chatId, { projectId, state: "running", pending: 0 });
+    }
+    if (this.chatTitles[chatId] == null) void this.loadChatTitles(projectId);
+  }
+
+  /** The Claude Code process of a chat ended: a turn cut short counts as done (to be seen). */
+  private chatExited(chatId: number, projectId: number) {
+    const run = this.chatRuns[chatId];
+    if (run && run.state !== "done") this.setChatRun(chatId, { projectId, state: "done", pending: 0 });
+  }
+
+  /** `null` = nothing to show. A chat done while on screen is seen at once. */
+  setChatRun(chatId: number, run: ChatRun | null) {
+    const next = { ...this.chatRuns };
+    if (run && !(run.state === "done" && this.chatOnScreen === chatId && this.view === "chat")) next[chatId] = run;
+    else delete next[chatId];
+    this.chatRuns = next;
+  }
+
+  /** A permission request / question of a chat was answered (or dropped). */
+  chatAnswered(chatId: number) {
+    const run = this.chatRuns[chatId];
+    if (!run || run.state !== "waiting") return;
+    const pending = Math.max(0, run.pending - 1);
+    this.setChatRun(chatId, { ...run, pending, state: pending ? "waiting" : "running" });
+  }
+
+  /** The chat screen shows this chat (null = none): a finished answer is now seen. */
+  seeChat(chatId: number | null) {
+    this.chatOnScreen = chatId;
+    if (chatId != null && this.chatRuns[chatId]?.state === "done") this.setChatRun(chatId, null);
+  }
+
+  /** Remember the names of chats read by a screen. */
+  noteChats(chats: ProjectChat[]) {
+    const next = { ...this.chatTitles };
+    for (const c of chats) next[c.id] = c.title;
+    this.chatTitles = next;
+  }
+
+  /** Projects whose chat names are being read (once, not on every streamed event). */
+  private titlesLoading = new Set<number>();
+
+  private async loadChatTitles(projectId: number) {
+    if (this.titlesLoading.has(projectId)) return;
+    this.titlesLoading.add(projectId);
+    try {
+      this.noteChats(await api.listChats(projectId));
+    } catch {
+      // only the names of the popover: it shows "Chat" meanwhile
+    } finally {
+      this.titlesLoading.delete(projectId);
+    }
+  }
+
+  /** Open a chat of the current project (popover of running chats). */
+  openChat(chatId: number) {
+    if (this.projectId != null) this.lastChat = { ...this.lastChat, [this.projectId]: chatId };
+    // Already on the chat screen: it opens the chat; else it opens `lastChat` when it shows up.
+    if (this.view === "chat") this.openChatRequest = chatId;
+    else this.view = "chat";
+  }
+
   // -- loading --------------------------------------------------------------
 
   async init() {
     listen<{ project_id: number; message: string }>("repo_check", (e) => {
       if (this.repoRun?.projectId === e.payload.project_id) this.repoRun = { ...this.repoRun, message: e.payload.message };
     });
-    listen<{ chat_id: number; event: ChatEvent }>("chat", (e) => {
+    listen<{ chat_id: number; project_id: number; event: ChatEvent }>("chat", (e) => {
+      this.trackChat(e.payload.chat_id, e.payload.project_id, e.payload.event);
       const ev = e.payload.event;
       // A turn starts (also the one Claude Code starts by itself when a background task ends).
       if (ev.type === "init" && !this.chatBusy[e.payload.chat_id]) this.chatBusy = { ...this.chatBusy, [e.payload.chat_id]: true };
@@ -218,7 +314,8 @@ class Store {
         if (ev.used_giano && this.pv) this.loadProject();
       }
     });
-    listen<{ chat_id: number }>("chat_exit", (e) => {
+    listen<{ chat_id: number; project_id: number }>("chat_exit", (e) => {
+      this.chatExited(e.payload.chat_id, e.payload.project_id);
       this.chatBusy = { ...this.chatBusy, [e.payload.chat_id]: false };
     });
     listen<{ line: string }>("giano_build", (e) => {

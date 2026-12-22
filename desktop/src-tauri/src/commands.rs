@@ -1296,12 +1296,15 @@ pub struct ChatHistory {
 
 #[derive(Clone, Serialize)]
 struct ChatEventPayload {
+    /// The chat's project: the popover of running chats (GIANO-34) shows those of the project.
+    project_id: i64,
     chat_id: i64,
     event: ChatEvent,
 }
 
 #[derive(Clone, Serialize)]
 struct ChatExitPayload {
+    project_id: i64,
     chat_id: i64,
     code: Option<i32>,
     error: Option<String>,
@@ -1387,7 +1390,7 @@ async fn giano_tools(app: &AppHandle, project_id: i64, chat_id: i64) -> CmdResul
     Ok((path, env))
 }
 
-fn start_session(app: &AppHandle, _project_id: i64, chat_id: i64, opts: StartOptions<'_>) -> CmdResult<Arc<Session>> {
+fn start_session(app: &AppHandle, project_id: i64, chat_id: i64, opts: StartOptions<'_>) -> CmdResult<Arc<Session>> {
     let (session, streams) = Session::start(opts)?;
     app.state::<AppState>().chats.lock().unwrap_or_else(|e| e.into_inner()).insert(chat_id, session.clone());
     let events = app.clone();
@@ -1396,7 +1399,7 @@ fn start_session(app: &AppHandle, _project_id: i64, chat_id: i64, opts: StartOpt
     // (no revision of the chat to close when the answer ends).
     std::thread::spawn(move || {
         let exit = reader.read(streams, &mut |event| {
-            let _ = events.emit("chat", ChatEventPayload { chat_id, event });
+            let _ = events.emit("chat", ChatEventPayload { chat_id, project_id, event });
         });
         let state = events.state::<AppState>();
         {
@@ -1410,7 +1413,7 @@ fn start_session(app: &AppHandle, _project_id: i64, chat_id: i64, opts: StartOpt
             .ok()
             .and_then(|c| transcript_mtime_of(&c));
         remember_seen(&events, chat_id, seen);
-        let _ = events.emit("chat_exit", ChatExitPayload { chat_id, code: exit.code, error: exit.error });
+        let _ = events.emit("chat_exit", ChatExitPayload { chat_id, project_id, code: exit.code, error: exit.error });
     });
     Ok(session)
 }

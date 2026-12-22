@@ -21,6 +21,7 @@
   import SuggestGroupsDialog from "./views/SuggestGroupsDialog.svelte";
   import GroupView from "./views/GroupView.svelte";
   import Overlays from "./lib/components/Overlays.svelte";
+  import RunningChats from "./lib/components/RunningChats.svelte";
 
   let ready = $state(false);
   let retrying = $state(false);
@@ -128,6 +129,7 @@
       {/if}
     </main>
   </div>
+  <RunningChats />
 {/if}
 
 {#if store.editor}<ItemEditor request={store.editor} />{/if}

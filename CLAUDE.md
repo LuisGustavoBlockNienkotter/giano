@@ -150,7 +150,10 @@ desktop/
   `commands.rs::giano_tools`). Its changes go into the project's open revision like any
   other (`Giano::set_source("chat")`: event source `chat`); results carry `revisao` (the
   `revisao_do_chat`/`chat_revision` path is legacy, always false/None). The `giano` CLI
-  stays allowed too.
+  stays allowed too. Running chats (GIANO-34, `lib/components/RunningChats.svelte`, bottom
+  left of the window): the `chat`/`chat_exit` events carry `project_id`; `store.chatRuns`
+  (running / waiting = a question or permission pending / done = answer ended and not seen,
+  `store.seeChat` from `ChatView`) for the current project; a click = `store.openChat`.
 - Updating the Giano from its own code (desktop only, SPEC "Atualizar o Giano", GIANO-6):
   `self_update.rs` (build with `npm run tauri build -- --no-bundle`, rename-then-copy swap of
   the running exe, detached relaunch with `--aguardar-pid/--projeto/--chat/--modo/--mensagem
