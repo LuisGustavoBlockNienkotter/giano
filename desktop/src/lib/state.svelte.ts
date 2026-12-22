@@ -24,6 +24,7 @@ import type {
   BuildInfo,
   RestartRequest,
   Startup,
+  ModelChoice,
 } from "./types";
 
 export type View = "items" | "group" | "notes" | "revisions" | "repo" | "chat" | "settings";
@@ -120,6 +121,8 @@ class Store {
   chatBusy = $state<Record<number, boolean>>({});
   /** Permission mode chosen per chat (key "new" = the chat being started). */
   chatModes = $state<Record<string, ChatMode>>({});
+  /** The models Claude Code offers (from the first chat process of the session, GIANO-29). */
+  chatModels = $state<ModelChoice[]>([]);
   /** Chat last open per project (null = a new chat): the chat screen opens it again. */
   lastChat = $state<Record<number, number | null>>({});
   /** Items to cite in the chat when its screen shows up ("Citar no chat"). */
@@ -228,10 +231,32 @@ class Store {
         this.view = "chat";
       }
     }
-    if (s.updated && this.status) this.toast(`Giano atualizado: ${buildLabel(this.status.build)}.`);
+    if (s.updated && this.status) {
+      // GIANO-27: the `giano` CLI is reinstalled from the same code (when uv tool installed it).
+      const cli = s.cli_updated ? " CLI atualizada." : "";
+      this.toast(`Giano atualizado: ${buildLabel(this.status.build)}.${cli}`);
+      if (s.cli_error) void this.cliNotUpdated(s.cli_error);
+    }
   }
 
   // -- updating the Giano from its own code (GIANO-6) ------------------------
+
+  /** The app updated but the `giano` CLI did not (GIANO-27): a warning that stays until
+   * dismissed, offering to copy the manual command. */
+  private async cliNotUpdated(why: string) {
+    const command = why.match(/uv tool install .*--reinstall/)?.[0] ?? null;
+    const copy = await this.confirm(why, {
+      title: "A CLI giano não foi atualizada",
+      confirmLabel: command ? "Copiar comando" : "OK",
+      cancelLabel: command ? "Fechar" : null,
+    });
+    if (copy && command) {
+      await navigator.clipboard.writeText(command).then(
+        () => this.toast("Comando copiado.", "info"),
+        () => this.toast(command, "info"),
+      );
+    }
+  }
 
   /** Install the build of the project's repository and reopen in the chat (if any). `ask`:
    * confirm first (an editor open always asks: its unsaved text would be lost). */

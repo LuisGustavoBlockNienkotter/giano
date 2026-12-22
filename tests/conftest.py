@@ -67,3 +67,41 @@ def make(title: str, **kw) -> ItemData:
     )
     defaults.update(kw)
     return ItemData(title=title, **defaults)
+
+
+def cut(g, project_id: int):
+    """A milestone (GIANO-23): close the project's open revision, so the next change goes
+    into a revision of its own (its summary is the only change, as the old one-revision-per-
+    change model; most tests number revisions this way)."""
+    return g.items.close_revision(project_id)
+
+
+_CHANGES = (
+    "create", "create_addendum", "update", "set_status", "set_priority", "set_tags", "archive",
+    "unarchive", "delete", "set_status_many", "link_pr", "link_group_pr", "auto_archive_all",
+)
+
+
+@pytest.fixture
+def per_change(g, monkeypatch):
+    """For tests about other things (diffs, archive, exports, the TUI) written with one
+    revision per change: every change made through ``g.items`` closes the open revision
+    right after (GIANO-23 milestones; ``cut`` after each call)."""
+    items = g.items
+
+    def wrap(name):
+        real = getattr(items, name)
+
+        def call(*args, **kwargs):
+            result = real(*args, **kwargs)
+            if items._batch is None:
+                for p in g.projects.list():
+                    if items.get_open_revision(p.id) is not None:
+                        items.close_revision(p.id)
+            return result
+
+        monkeypatch.setattr(items, name, call)
+
+    for name in _CHANGES:
+        wrap(name)
+    return g

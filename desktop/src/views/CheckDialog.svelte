@@ -1,10 +1,9 @@
 <script lang="ts">
   // Result of an "Atualizar e verificar": Claude's summary and the items the commits touched.
-  // Every item code opens the status menu. The status changes made here go into ONE revision:
-  // opened on the first change (unless the project already has an open revision, which is
-  // then used and left open) and closed as "Pull abc..def" when this dialog closes.
+  // Every item code opens the status menu. The status changes made here go into the project's
+  // open revision of the day (GIANO-23), recorded with the source "repo_check".
   import { untrack } from "svelte";
-  import { GitCommitVertical, FileCode, ExternalLink, CircleHelp } from "@lucide/svelte";
+  import { FileCode, ExternalLink, CircleHelp } from "@lucide/svelte";
   import Modal from "../lib/components/Modal.svelte";
   import Markdown from "../lib/components/Markdown.svelte";
   import Menu from "../lib/components/Menu.svelte";
@@ -20,7 +19,6 @@
 
   const short = (s: string) => s.slice(0, 7);
   const range = c.from_commit ? `${short(c.from_commit)}..${short(c.to_commit)}` : short(c.to_commit);
-  const revisionSummary = `Pull ${range}`;
 
   const RELATION: Record<TouchRelation, { label: string; class: string; suggest: StatusValue | null }> = {
     resolves: { label: "Resolve", class: "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300", suggest: "done" },
@@ -29,8 +27,6 @@
     cited: { label: "Citado no commit", class: "bg-sky-100 text-sky-800 dark:bg-sky-500/15 dark:text-sky-300", suggest: null },
   };
 
-  /** This dialog opened the revision (and closes it). */
-  let openedRevision = $state<number | null>(null);
   let target = $state<ItemView | null>(null);
   let suggested = $state<StatusValue | null>(null);
   let menu: ReturnType<typeof Menu> | undefined = $state();
@@ -68,31 +64,11 @@
   async function applyStatus(value: string) {
     const item = target;
     if (!item || item.data.status === value) return;
-    if (openedRevision == null && !(store.pv?.rev === store.pv?.latest_rev && store.pv?.revision?.is_open)) {
-      try {
-        const rev = await api.openRevision(c.project_id, revisionSummary);
-        openedRevision = rev.number;
-      } catch (e) {
-        // Opened meanwhile (another window or computer): the change goes into it.
-        if (!/já está aberta/.test(errorMessage(e))) {
-          store.toast(errorMessage(e), "error");
-          return;
-        }
-      }
-    }
-    await setStatus([item], value as StatusValue);
+    await setStatus([item], value as StatusValue, true);
   }
 
-  async function close() {
+  function close() {
     store.checkDialog = null;
-    if (openedRevision == null) return;
-    try {
-      const rev = await api.closeRevision(c.project_id, revisionSummary);
-      store.toast(rev ? `Rev. ${rev.number} fechada: ${revisionSummary}.` : "Nenhum status mudou: a revisão aberta foi descartada.", rev ? "success" : "info");
-    } catch (e) {
-      store.toast(errorMessage(e), "error");
-      await store.loadProject();
-    }
   }
 
   function openFile(path: string) {
@@ -115,13 +91,6 @@
 
 <Modal title="Verificação {range}" {subtitle} width="max-w-3xl" onclose={close}>
   <div class="space-y-5 px-5 py-4">
-    {#if openedRevision != null}
-      <div class="flex items-center gap-2 rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-[12.5px] text-sky-900 dark:border-sky-500/20 dark:bg-sky-500/10 dark:text-sky-200">
-        <GitCommitVertical size={14} />
-        As mudanças de status estão na Rev. {openedRevision}, que será fechada como "{revisionSummary}" ao fechar esta janela.
-      </div>
-    {/if}
-
     <section>
       <h3 class="mb-1.5 text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">Resumo</h3>
       <Markdown source={c.summary} empty="O Claude não escreveu um resumo." projectId={c.project_id} onitem={(code) => openStatus(null, code)} />

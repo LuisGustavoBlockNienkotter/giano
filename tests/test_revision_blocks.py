@@ -11,7 +11,7 @@ from giano.cli import app
 from giano.db import Database
 from giano.db.migrations import script
 from giano.domain import ItemStatus, Priority, ValidationError
-from tests.conftest import make
+from tests.conftest import cut, make
 
 
 def cli(g, *args):
@@ -24,8 +24,10 @@ def _versions(g, item_id):
 
 @pytest.fixture
 def two(g, project):
-    a = g.items.create(project.id, make("A"))  # rev 1
-    b = g.items.create(project.id, make("B"))  # rev 2
+    a = g.items.create(project.id, make("A"))
+    cut(g, project.id)  # rev 1
+    b = g.items.create(project.id, make("B"))
+    cut(g, project.id)  # rev 2
     return a, b
 
 
@@ -123,8 +125,9 @@ def test_open_revision_rules(g, project, two):
     with pytest.raises(ValidationError, match="Não há revisão aberta"):
         g.items.close_revision(project.id)
     g.items.open_revision(project.id)
-    with pytest.raises(ValidationError, match="Rev. 3 já está aberta"):
-        g.items.open_revision(project.id)
+    # GIANO-23: opening again shows the open revision (there is always one).
+    assert g.items.open_revision(project.id, "Resumo").number == 3
+    assert g.items.get_open_revision(project.id).summary == "Resumo"
     other = g.projects.create("RH", "RH")
     assert g.items.open_revision(other.id).number == 1  # one open revision per project
     g.items.close_revision(other.id)
@@ -159,11 +162,12 @@ def test_batch_is_all_or_nothing(g, project, two):
         g.items.update(b.item_id, make("B2"))
         g.items.update(a.item_id, make("A"))  # back: leaves the batch
     rev = g.items.revision(project.id, 3)
-    assert rev.summary == "MERC-2: título \"B\" → \"B2\"" and len(rev.changes) == 1
+    assert rev.is_open and [c.summary for c in rev.changes] == ['MERC-2: título "B" → "B2"']
     with g.items.batch("nada"):
         g.items.update(a.item_id, make("A3"))
         g.items.update(a.item_id, make("A"))
-    assert g.items.latest_revision(project.id) == 3  # empty batch: no revision
+    assert g.items.latest_revision(project.id) == 3
+    assert len(g.items.revision(project.id, 3).changes) == 1
 
 
 # ---------------------------------------------------------------- exports

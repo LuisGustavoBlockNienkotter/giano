@@ -1,13 +1,17 @@
 <script lang="ts">
   // Item editor: new item, edit, addendum, or read-only view. Ctrl+S saves, Esc closes
   // (asking before dropping unsaved changes). If the item changed elsewhere since the editor
-  // opened (TUI, another computer), saving asks before overwriting.
+  // opened (TUI, another computer), saving asks before overwriting. An existing item opens
+  // with its text rendered (Visualizar); "Escrever" or a double-click on the text edits it.
+  // It also shows the item's group and PRs, read-only (GIANO-25).
   import { onMount, untrack } from "svelte";
-  import { Eye, PenLine, Columns2, CornerDownRight, ChevronRight } from "@lucide/svelte";
+  import { Eye, PenLine, CornerDownRight, ChevronRight, GitPullRequest } from "@lucide/svelte";
   import Modal from "../lib/components/Modal.svelte";
   import Markdown from "../lib/components/Markdown.svelte";
   import TagInput from "../lib/components/TagInput.svelte";
   import Badges from "../lib/components/Badges.svelte";
+  import PrLink from "../lib/components/PrLink.svelte";
+  import { GROUP_BAR, openGroup } from "../lib/groups";
   import { api, errorMessage, isConflict } from "../lib/api";
   import { store, emptyItem, type EditorRequest } from "../lib/state.svelte";
   import type { ItemData, ItemView } from "../lib/types";
@@ -33,16 +37,17 @@
 
   const MODES = [
     ["write", PenLine, "Escrever"],
-    ["split", Columns2, "Lado a lado"],
     ["preview", Eye, "Visualizar"],
   ] as const;
 
   const start = initial();
   let data = $state<ItemData>(structuredClone(start));
-  let mode = $state<"write" | "split" | "preview">("write");
+  // An existing item opens rendered; a new item or addendum opens in the editor.
+  let mode = $state<"write" | "preview">(req.mode === "edit" || req.mode === "view" ? "preview" : "write");
   let saving = $state(false);
   let showOriginal = $state(false);
   let titleInput: HTMLInputElement | undefined = $state();
+  let bodyInput: HTMLTextAreaElement | undefined = $state();
 
   let readOnly = $derived(req.mode === "view");
   let original: ItemView | null = $derived(
@@ -55,6 +60,10 @@
         : null,
   );
   let dirty = $derived(JSON.stringify(data) !== JSON.stringify(start));
+  // Group and PRs of an existing item (not of a new item or addendum), read-only.
+  let existing = $derived(req.mode === "edit" || req.mode === "view" ? req.item : null);
+  let group = $derived(existing ? (store.groupOf.get(existing.item_id) ?? null) : null);
+  let prs = $derived(existing ? (store.pv?.prs[existing.item_id] ?? []) : []);
 
   let title = $derived.by(() => {
     switch (req.mode) {
@@ -81,8 +90,19 @@
 
   onMount(() => {
     if (!readOnly) titleInput?.focus();
-    else mode = "preview";
   });
+
+  function edit() {
+    if (readOnly || mode === "write") return;
+    mode = "write";
+    requestAnimationFrame(() => bodyInput?.focus());
+  }
+
+  /** Leave the editor for another screen (the group), asking like closing does. */
+  async function leave(go: () => void) {
+    await close();
+    if (store.editor === null) go();
+  }
 
   async function close() {
     if (dirty && !readOnly) {
@@ -159,7 +179,8 @@
       save();
     } else if (mod && e.key.toLowerCase() === "t") {
       e.preventDefault();
-      mode = mode === "preview" ? "write" : "preview";
+      if (mode === "preview") edit();
+      else mode = "preview";
     } else if (mod && e.key.toLowerCase() === "o" && original) {
       e.preventDefault();
       showOriginal = !showOriginal;
@@ -182,15 +203,17 @@
 <div onkeydown={keydown}>
   <Modal {title} {subtitle} width="max-w-5xl" onclose={close}>
     {#snippet header()}
-      <div class="flex rounded-lg bg-zinc-100 p-0.5 dark:bg-zinc-800">
-        {#each MODES as [m, Icon, label] (m)}
-          <button
-            class="flex h-6 items-center gap-1 rounded-md px-2 text-xs {mode === m ? 'bg-white shadow-xs dark:bg-zinc-700' : 'text-zinc-500'}"
-            onclick={() => (mode = m)}
-            title="{label} (Ctrl+T alterna)"><Icon size={12} /> {label}</button
-          >
-        {/each}
-      </div>
+      {#if !readOnly}
+        <div class="flex rounded-lg bg-zinc-100 p-0.5 dark:bg-zinc-800">
+          {#each MODES as [m, Icon, label] (m)}
+            <button
+              class="flex h-6 items-center gap-1 rounded-md px-2 text-xs {mode === m ? 'bg-white shadow-xs dark:bg-zinc-700' : 'text-zinc-500'}"
+              onclick={() => (m === "write" ? edit() : (mode = m))}
+              title="{label} (Ctrl+T alterna)"><Icon size={12} /> {label}</button
+            >
+          {/each}
+        </div>
+      {/if}
     {/snippet}
 
     <div class="space-y-4 px-5 py-4">
@@ -210,6 +233,29 @@
               <Markdown source={original.data.body} />
             </div>
           {/if}
+        </div>
+      {/if}
+
+      {#if group || prs.length}
+        <div class="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[12.5px]">
+          {#if group}
+            <button
+              class="flex min-w-0 items-center gap-2 rounded-md px-1 py-0.5 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              title="Abrir o grupo"
+              onclick={() => leave(() => openGroup(group!.id))}
+            >
+              <span class="h-3.5 w-1 shrink-0 rounded-full {GROUP_BAR[group.color]}"></span>
+              <span class="code">{group.code}</span>
+              <span class="truncate text-zinc-700 dark:text-zinc-300">{group.name}{group.archived ? " (arquivado)" : ""}</span>
+            </button>
+          {/if}
+          {#each prs as p (`${p.group_id ?? "item"}-${p.id}`)}
+            <span class="flex min-w-0 items-center gap-1.5">
+              <GitPullRequest size={13} class="shrink-0 text-zinc-400" />
+              <PrLink pr={p} />
+              {#if p.group_id != null}<span class="text-[11px] text-zinc-400">do grupo {p.group_code}</span>{/if}
+            </span>
+          {/each}
         </div>
       {/if}
 
@@ -267,9 +313,10 @@
 
       <div>
         <span class="field-label">Descrição (Markdown)</span>
-        <div class="grid gap-3 {mode === 'split' ? 'grid-cols-2' : 'grid-cols-1'}">
-          {#if mode !== "preview"}
+        <div>
+          {#if mode === "write"}
             <textarea
+              bind:this={bodyInput}
               class="input min-h-[340px] resize-y font-mono text-[13px]"
               bind:value={data.body}
               disabled={readOnly}
@@ -277,10 +324,18 @@
               spellcheck="true"
               placeholder="Contexto, critérios de aceite, exemplos… Markdown com tabelas e blocos de código."
             ></textarea>
-          {/if}
-          {#if mode !== "write"}
-            <div class="min-h-[340px] overflow-y-auto rounded-md border border-zinc-200 px-4 py-3 dark:border-zinc-800 {mode === 'split' ? 'max-h-[52vh]' : ''}">
-              <Markdown source={data.body} />
+          {:else}
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div
+              class="min-h-[340px] overflow-y-auto rounded-md border border-zinc-200 px-4 py-3 dark:border-zinc-800"
+              ondblclick={edit}
+              title={readOnly ? undefined : "Clique duas vezes para editar"}
+            >
+              {#if data.body.trim()}
+                <Markdown source={data.body} />
+              {:else}
+                <p class="text-[13px] text-zinc-400">{readOnly ? "Sem descrição." : "Sem descrição. Clique duas vezes para escrever."}</p>
+              {/if}
             </div>
           {/if}
         </div>

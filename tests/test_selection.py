@@ -11,7 +11,7 @@ from giano.domain import ItemStatus, Priority, ValidationError, format_ranges, p
 from giano.tui.app import GianoApp
 from giano.tui.dialogs import Filters, FilterDialog, HtmlExportDialog
 from giano.tui.main_screen import MainScreen
-from tests.conftest import make
+from tests.conftest import cut, make
 
 SIZE = (160, 48)
 
@@ -63,9 +63,14 @@ def test_filters_difficulty(g, project):
 
 @pytest.fixture
 def five(g, project):
-    vs = [g.items.create(project.id, make(f"Item {n}", difficulty=n)) for n in range(1, 6)]  # rev 1-5
+    vs = []
+    for n in range(1, 6):  # rev 1-5
+        vs.append(g.items.create(project.id, make(f"Item {n}", difficulty=n)))
+        cut(g, project.id)
     g.items.set_priority(vs[1].item_id, Priority.HIGH)   # rev 6: MERC-2
+    cut(g, project.id)
     g.items.set_priority(vs[3].item_id, Priority.LOW)    # rev 7: MERC-4
+    cut(g, project.id)
     return vs
 
 
@@ -212,20 +217,25 @@ def _statuses(g, project):
 
 def test_html_mark_in_progress(g, project, five):
     g.items.set_status(five[3].item_id, ItemStatus.DONE)          # rev 8: MERC-4
+    cut(g, project.id)
     g.items.set_status(five[4].item_id, ItemStatus.IN_PROGRESS)   # rev 9: MERC-5
+    cut(g, project.id)
     g.items.set_status(five[1].item_id, ItemStatus.APPROVED)      # rev 10: MERC-2
+    cut(g, project.id)
     r = g.exports.export_html("MERC", numbers={1, 2, 4, 5}, mark_in_progress=True)
     assert r.marked == ("MERC-1", "MERC-2")
     assert "2 itens marcados como Em desenvolvimento (MERC-1, MERC-2)" in r.summary
-    assert r.path.name.startswith("giano_MERC_rev10_")
-    assert "Em desenvolvimento" not in r.content.split("MERC-2")[1].split("MERC-4")[0]
+    # GIANO-23: the marks go into the open revision, which closes as the export's milestone
+    # and is the revision in the file (with the items already "Em desenvolvimento").
+    assert r.path.name.startswith("giano_MERC_rev11_")
     assert _statuses(g, project) == {
         1: ItemStatus.IN_PROGRESS, 2: ItemStatus.IN_PROGRESS, 3: ItemStatus.OPEN,
         4: ItemStatus.DONE, 5: ItemStatus.IN_PROGRESS,
     }
     assert g.items.latest_revision(project.id) == 11  # one revision for all the marked items
     rev = g.items.revision(project.id, 11)
-    assert rev.summary == "Exportação: itens → Em desenvolvimento"
+    assert (rev.summary, rev.is_open) == ("Exportação HTML", False)
+    assert [(e["kind"], e["source"]) for e in g.items.events(five[0].item_id)][-1] == ("status", "export")
     assert [c.summary for c in rev.changes] == [
         "MERC-1: status Aberto → Em desenvolvimento",
         "MERC-2: status Aprovado → Em desenvolvimento",
@@ -305,7 +315,7 @@ def test_tui_html_export_mark_in_progress(g, project, five, tmp_path, monkeypatc
 
     asyncio.run(scenario())
     assert seen == [(0, 4), (4, 4)]  # one write for all (GIANO-15.1)
-    assert len(list((tmp_path / "exports").glob("giano_MERC_rev7_*.html"))) == 1
+    assert len(list((tmp_path / "exports").glob("giano_MERC_rev8_*.html"))) == 1
     s = _statuses(g, project)
     assert s[3] == ItemStatus.OPEN
     assert all(s[n] == ItemStatus.IN_PROGRESS for n in (1, 2, 4, 5))

@@ -7,13 +7,20 @@
 //! * the new content is inserted with `rev_start = N`;
 //! * deleting only closes the current version.
 //!
-//! A revision may hold several changes (a block of changes = one revision):
+//! A revision is a MILESTONE, not a change (GIANO-23). Every change goes into the project's
+//! OPEN revision (opened by the first change after the previous one closed, shared by every
+//! screen and computer), and it only closes:
 //!
-//! * an OPEN revision (`open_revision` ... `close_revision`) collects every change made to
-//!   the project, from any screen or computer, until it is closed;
-//! * a batch (`items.batch(summary, || ...)`) puts the changes of one operation that touches
-//!   several items (status of several items, export marking items) into one revision;
-//! * any other change creates a revision of its own.
+//! * at the turn of the day: the first change (or `roll_day`, on loading the project) on a
+//!   later day than its opening closes it, dated at its last change, as "Alterações de
+//!   DD/MM/AAAA"; an empty one just restarts its timer (no revision);
+//! * on an export (`close_for`: "Exportação HTML"/"Exportação Claude"), so what was sent is
+//!   always a closed revision;
+//! * by hand (`close_revision`) or on a new version ("Versão X.Y.Z").
+//!
+//! `item_events` is the light log of what happened (created, status, archived, restored,
+//! edited, with the time and the source), written on every change even when the version of
+//! the open revision is rewritten or dropped.
 //!
 //! A revision that collects changes keeps only the NET change of each item: changing an item
 //! again rewrites the version created by that revision (the only case where a version is
@@ -36,7 +43,7 @@ use std::sync::MutexGuard;
 
 use serde::Serialize;
 
-use crate::db::items as repo;
+use crate::db::items::{self as repo, ItemEvent};
 use crate::db::projects as projects_repo;
 use crate::db::prs as prs_repo;
 use crate::domain::{
@@ -80,15 +87,11 @@ pub(crate) struct Target {
     /// `false`: the row is written together with the first change. Rows are referred to by
     /// `(project_id, number)`, so a new one never needs its id read back.
     exists: bool,
-    /// An open revision or a batch: several changes, net per item.
-    collecting: bool,
-    is_open: bool,
 }
 
 /// State of an `ItemService::batch` in progress (kept in `Giano::batch`).
 #[derive(Debug, Default)]
 pub(crate) struct BatchState {
-    summary: String,
     targets: Vec<Target>,
 }
 
@@ -113,6 +116,11 @@ fn created_line(view: &ItemView, title: &str) -> String {
 fn change_line(view: &ItemView, changes: &[FieldChange]) -> String {
     let described: Vec<String> = changes.iter().map(|c| c.describe()).collect();
     format!("{}: {}", view.code(), described.join("; "))
+}
+
+/// The date part of an ISO date-time (`2026-03-10T09:00:00` → `2026-03-10`).
+fn day_of(iso: &str) -> &str {
+    iso.get(..10).unwrap_or(iso)
 }
 
 fn not_found() -> Error {
@@ -192,23 +200,25 @@ impl<'g> ItemService<'g> {
         repo::get_open_revision(self.db(), project_id)
     }
 
-    /// Open a revision: every change to the project goes into it (one revision for a whole
-    /// block of changes) until `close_revision`.
+    /// The open revision of the project: every change goes into it (GIANO-23: there is always
+    /// one, opened by the first change). If none is open, an empty one is opened. `summary` is
+    /// set when the open revision has none yet.
     pub fn open_revision(&self, project_id: i64, summary: &str) -> Result<Revision> {
         self.db().transaction(|| {
             if !self.project(project_id)?.active {
                 return Err(Error::validation("Projeto arquivado: somente leitura."));
             }
-            let last = repo::last_revision(self.db(), project_id)?;
-            if let Some(last) = last.filter(|l| l.is_open) {
-                return Err(Error::validation(format!(
-                    "A Rev. {} já está aberta: feche-a antes de abrir outra.",
-                    last.number
-                )));
+            let target = self.target(project_id, None)?;
+            if !target.exists {
+                repo::insert_revision(self.db(), project_id, target.number, &self.g.now_iso(), summary.trim(), true)?;
             }
-            let number = last.map_or(0, |l| l.number) + 1;
-            repo::insert_revision(self.db(), project_id, number, &self.g.now_iso(), summary.trim(), true)?;
-            repo::get_revision(self.db(), project_id, number)?.ok_or_else(not_found)
+            let rev = repo::get_revision(self.db(), project_id, target.number)?.ok_or_else(not_found)?;
+            if !summary.trim().is_empty() && rev.summary.is_empty() {
+                let last = repo::last_revision(self.db(), project_id)?.ok_or_else(not_found)?;
+                repo::update_revision(self.db(), last.id, summary.trim(), true, None)?;
+                return repo::get_revision(self.db(), project_id, target.number)?.ok_or_else(not_found);
+            }
+            Ok(rev)
         })
     }
 
@@ -233,40 +243,74 @@ impl<'g> ItemService<'g> {
         })
     }
 
-    /// Put every change made inside `f` into ONE revision per project, in one transaction (all
-    /// or nothing). With an open revision the changes go into it. `summary` (also settable
-    /// with `set_batch_summary`) is used when more than one item changes; a single change
-    /// keeps its own description. Nested calls join the outer batch.
-    pub fn batch<T>(&self, summary: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    /// A milestone (GIANO-23: an export, a new version): close the open revision with
+    /// `summary` if it has changes (an empty one is dropped). Returns the number of the latest
+    /// closed revision (0: none), the one the milestone refers to.
+    pub fn close_for(&self, project_id: i64, summary: &str) -> Result<i64> {
+        self.db().transaction(|| {
+            let Some(last) = repo::last_revision(self.db(), project_id)? else { return Ok(0) };
+            if last.is_open {
+                let rev = repo::get_revision(self.db(), project_id, last.number)?.ok_or_else(not_found)?;
+                if rev.changes.is_empty() {
+                    repo::delete_revision(self.db(), last.id)?;
+                    return Ok(last.number - 1);
+                }
+                repo::update_revision(self.db(), last.id, summary, false, Some(&self.g.now_iso()))?;
+            }
+            Ok(last.number)
+        })
+    }
+
+    /// The turn of the day on loading a project (GIANO-23): an open revision opened on an
+    /// earlier day closes (with changes) or restarts its timer (empty). Returns `true` when a
+    /// revision closed. One query when there is nothing to do.
+    pub fn roll_day(&self, project_id: i64) -> Result<bool> {
+        self.db().transaction(|| {
+            let Some(last) = repo::last_revision(self.db(), project_id)?.filter(|l| l.is_open) else {
+                return Ok(false);
+            };
+            let now = self.g.now_iso();
+            if day_of(&last.created_at) >= day_of(&now) {
+                return Ok(false);
+            }
+            repo::roll_open_revision(self.db(), last.id, &now)
+        })
+    }
+
+    /// Whether `roll_day` has anything to do (`last` = the project's latest revision), so a
+    /// reader can tell whether the writer is needed at all.
+    pub fn day_turned(&self, project_id: i64) -> Result<bool> {
+        let Some(last) = repo::last_revision(self.db(), project_id)?.filter(|l| l.is_open) else { return Ok(false) };
+        Ok(day_of(&last.created_at) < day_of(&self.g.now_iso()))
+    }
+
+    /// Make every change inside `f` in ONE transaction (all or nothing), knowing the open
+    /// revision once. Nested calls join the outer batch. (`summary` is kept for compatibility:
+    /// the changes go into the open revision, which keeps its own summary.)
+    pub fn batch<T>(&self, _summary: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
         if self.batch_state().is_some() {
             return f();
         }
         self.db().transaction(|| {
-            *self.batch_state() = Some(BatchState { summary: summary.to_string(), targets: Vec::new() });
+            *self.batch_state() = Some(BatchState { targets: Vec::new() });
             let result = f();
-            let state = self.batch_state().take().unwrap_or_default();
-            let value = result?;
-            // Summaries (or removal, if empty) written without reading the lines back.
-            for t in state.targets.iter().filter(|t| !t.is_open && t.exists) {
-                repo::finish_batch_revision(self.db(), t.project_id, t.number, &state.summary)?;
-            }
-            Ok(value)
+            self.batch_state().take();
+            result
         })
     }
 
-    /// Change the summary of the batch in progress (no-op outside a batch).
-    pub fn set_batch_summary(&self, summary: &str) {
-        if let Some(state) = self.batch_state().as_mut() {
-            state.summary = summary.to_string();
-        }
-    }
+    /// Kept for compatibility (GIANO-23: the open revision keeps its own summary).
+    pub fn set_batch_summary(&self, _summary: &str) {}
 
     fn batch_state(&self) -> MutexGuard<'_, Option<BatchState>> {
         self.g.batch.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The revision a change of `project_id` goes into (one query, unless the batch already
-    /// knows it or `last` brings the project's latest revision, read with the item).
+    /// The open revision a change of `project_id` goes into (one query, unless the batch
+    /// already knows it or `last` brings the project's latest revision, read with the item).
+    /// An open revision of an earlier day is closed first (`roll_open_revision`: one more
+    /// statement, once a day); without an open revision the next number is opened with the
+    /// first change.
     fn target(&self, project_id: i64, last: Option<Option<repo::LastRevision>>) -> Result<Target> {
         let known = self
             .batch_state()
@@ -279,20 +323,22 @@ impl<'g> ItemService<'g> {
             Some(last) => last,
             None => repo::last_revision(self.db(), project_id)?,
         };
-        let mut batch = self.batch_state();
         let target = match last {
             Some(l) if l.is_open => {
-                Target { project_id, number: l.number, exists: true, collecting: true, is_open: true }
+                let now = self.g.now_iso();
+                if day_of(&l.created_at) < day_of(&now) && repo::roll_open_revision(self.db(), l.id, &now)? {
+                    Target { project_id, number: l.number + 1, exists: false }
+                } else {
+                    Target { project_id, number: l.number, exists: true }
+                }
             }
             _ => Target {
                 project_id,
                 number: last.map_or(0, |l| l.number) + 1,
                 exists: false,
-                collecting: batch.is_some(),
-                is_open: false,
             },
         };
-        if let Some(b) = batch.as_mut() {
+        if let Some(b) = self.batch_state().as_mut() {
             b.targets.push(target);
         }
         Ok(target)
@@ -302,16 +348,8 @@ impl<'g> ItemService<'g> {
     /// round trip (the revision row, when new, goes first in the same queue).
     fn record(&self, target: &mut Target, item_id: i64, line: Option<&str>) -> Result<()> {
         if !target.exists {
-            let Some(line) = line else { return Ok(()) };
-            let summary = if target.collecting { "" } else { line };
-            repo::insert_revision_deferred(
-                self.db(),
-                target.project_id,
-                target.number,
-                &self.g.now_iso(),
-                summary,
-                false,
-            )?;
+            let Some(_) = line else { return Ok(()) };
+            repo::insert_revision_deferred(self.db(), target.project_id, target.number, &self.g.now_iso(), "", true)?;
             target.exists = true;
             if let Some(b) = self.batch_state().as_mut() {
                 if let Some(t) = b.targets.iter_mut().find(|t| t.project_id == target.project_id) {
@@ -323,6 +361,48 @@ impl<'g> ItemService<'g> {
             None => repo::delete_change(self.db(), target.project_id, target.number, item_id),
             Some(line) => repo::set_change(self.db(), target.project_id, target.number, item_id, line),
         }
+    }
+
+    /// The events of a change from `before` to `after` (`kind`, `from`, `to`).
+    fn events_of(&self, item_id: i64, at: &str, before: &ItemData, after: &ItemData, revision: i64) -> Vec<ItemEvent> {
+        let event = |kind: &str, from: Option<String>, to: Option<String>| ItemEvent {
+            item_id,
+            at: at.to_string(),
+            kind: kind.to_string(),
+            from_status: from,
+            to_status: to,
+            source: self.g.event_source().to_string(),
+            revision,
+        };
+        let mut out = Vec::new();
+        if before.archived != after.archived {
+            out.push(event(if after.archived { "archived" } else { "restored" }, None, None));
+        }
+        if before.status != after.status {
+            out.push(event("status", Some(before.status.value().to_string()), Some(after.status.value().to_string())));
+        }
+        let same_flags = ItemData { status: after.status, archived: after.archived, ..before.clone() };
+        if !compare_items(&same_flags, after).is_empty() {
+            out.push(event("edited", None, None));
+        }
+        out
+    }
+
+    fn created_event(&self, item_id: i64, at: &str, data: &ItemData, revision: i64) -> ItemEvent {
+        ItemEvent {
+            item_id,
+            at: at.to_string(),
+            kind: "created".into(),
+            from_status: None,
+            to_status: Some(data.status.value().to_string()),
+            source: self.g.event_source().to_string(),
+            revision,
+        }
+    }
+
+    /// The light log of an item (GIANO-23), oldest first.
+    pub fn events(&self, item_id: i64) -> Result<Vec<ItemEvent>> {
+        repo::item_events(self.db(), item_id)
     }
 
     // -- queries ------------------------------------------------------------
@@ -387,18 +467,19 @@ impl<'g> ItemService<'g> {
         repo::item_history(self.db(), item_id)
     }
 
-    /// The timeline of an item (GIANO-12): when it changed, revision by revision, and the PRs
-    /// linked to it and when it joined its group, oldest first. Four queries, whatever the
-    /// size of the history.
+    /// The timeline of an item (GIANO-12): when it changed, revision by revision (by its events
+    /// where it has them, GIANO-23), and the PRs linked to it and when it joined its group,
+    /// oldest first. Five queries, whatever the size of the history.
     pub fn timeline(&self, item_id: i64) -> Result<Vec<TimelineEntry>> {
         let history = repo::item_history(self.db(), item_id)?;
         let Some(first) = history.first() else {
             return Err(not_found());
         };
         let revisions = repo::item_revisions(self.db(), first.project_id, item_id)?;
+        let events = repo::item_events(self.db(), item_id)?;
         let prs = prs_repo::for_item(self.db(), item_id)?;
         let group = crate::db::groups::membership_of(self.db(), item_id)?;
-        Ok(item_timeline(&history, &revisions, &prs, group.as_ref().map(|(g, at)| (g, at.as_str()))))
+        Ok(item_timeline(&history, &revisions, &events, &prs, group.as_ref().map(|(g, at)| (g, at.as_str()))))
     }
 
     pub fn all_tags(&self) -> Result<Vec<String>> {
@@ -420,6 +501,7 @@ impl<'g> ItemService<'g> {
             let version_id = repo::insert_version(self.db(), item_id, target.number, &data)?;
             let line = format!("{}-{number} criado: {}", project.code, data.title);
             self.record(&mut target, item_id, Some(&line))?;
+            repo::insert_events(self.db(), &[self.created_event(item_id, &now, &data, target.number)])?;
             Ok(ItemView {
                 item_id,
                 project_id,
@@ -470,11 +552,12 @@ impl<'g> ItemService<'g> {
                 rev_end: None,
                 source_note_id,
                 addendum,
-                created_at: now,
+                created_at: now.clone(),
                 control_date: None,
                 data: data.clone(),
             };
             self.record(&mut target, new_id, Some(&created_line(&new, &data.title)))?;
+            repo::insert_events(self.db(), &[self.created_event(new_id, &now, &data, target.number)])?;
             Ok(new)
         })
     }
@@ -522,6 +605,8 @@ impl<'g> ItemService<'g> {
         // (index, line); line None = the line is computed against the version before.
         let mut inserts: Vec<(usize, Option<String>)> = Vec::new();
         let mut rewrites: Vec<usize> = Vec::new();
+        let mut events: Vec<ItemEvent> = Vec::new();
+        let mut at: Option<String> = None;
         for (i, (current, data)) in todo.iter().enumerate() {
             let changes = compare_items(&current.data, data);
             if changes.is_empty() {
@@ -530,11 +615,13 @@ impl<'g> ItemService<'g> {
             let target = match targets.get(&current.project_id) {
                 Some(t) => *t,
                 None => {
-                    let t = self.target(current.project_id, last)?;
+                    let t = self.target(current.project_id, last.clone())?;
                     targets.insert(current.project_id, t);
                     t
                 }
             };
+            let now = at.get_or_insert_with(|| self.g.now_iso()).clone();
+            events.extend(self.events_of(current.item_id, &now, &current.data, data, target.number));
             if current.rev_start == target.number {
                 rewrites.push(i);
             } else {
@@ -600,6 +687,10 @@ impl<'g> ItemService<'g> {
                 data: data.clone(),
                 ..current.clone()
             });
+        }
+        // The record of what happened, also when the item went back to what it was.
+        if !events.is_empty() {
+            repo::insert_events(self.db(), &events)?;
         }
         Ok(out)
     }
@@ -703,7 +794,7 @@ impl<'g> ItemService<'g> {
         if due.is_empty() {
             return Ok(AutoArchived::default());
         }
-        self.batch("", || {
+        self.g.acting("auto_archive", || self.batch("", || {
             let pairs = due
                 .into_iter()
                 .map(|v| {
@@ -721,7 +812,7 @@ impl<'g> ItemService<'g> {
                 crate::db::groups::for_project(self.db(), project.id)?.into_iter().filter(|g| group_ids.contains(&g.id)).collect()
             };
             Ok(AutoArchived { items, groups })
-        })
+        }))
     }
 
     /// The items `auto_archive` would archive now (one query; nothing when it is off), so a
@@ -798,7 +889,7 @@ impl<'g> ItemService<'g> {
             return Err(Error::validation("Informe ao menos um item."));
         }
         let label = pr_label(&url);
-        self.batch(&format!("PR {label}"), || {
+        self.g.acting("pr", || self.batch(&format!("PR {label}"), || {
             let mut result = PrLinkResult { url: url.clone(), label: label.clone(), ..Default::default() };
             let views = self.require_many(&ids)?;
             self.require_active(views.iter().map(|v| v.project_id))?;
@@ -828,7 +919,7 @@ impl<'g> ItemService<'g> {
             prs_repo::insert_many(self.db(), &to_link, &url, &now)?;
             result.changed = self.save_many(todo, None)?.into_iter().flatten().collect();
             Ok(result)
-        })
+        }))
     }
 
     /// The GitHub pull requests of a project still worth reading (never read, or open), each
@@ -888,7 +979,7 @@ impl<'g> ItemService<'g> {
     pub fn link_group_pr(&self, group_id: i64, url: &str, set_developed: bool) -> Result<GroupPrLinkResult> {
         let url = normalize_pr_url(url, true)?;
         let label = pr_label(&url);
-        self.batch(&format!("PR {label}"), || {
+        self.g.acting("pr", || self.batch(&format!("PR {label}"), || {
             let group = crate::db::groups::get(self.db(), group_id)?
                 .ok_or_else(|| Error::validation("Grupo não encontrado."))?;
             self.require_active([group.project_id].into_iter())?;
@@ -910,7 +1001,7 @@ impl<'g> ItemService<'g> {
             }
             result.changed = self.save_many(todo, None)?.into_iter().flatten().collect();
             Ok(result)
-        })
+        }))
     }
 
     /// Remove a pull request from a group (the items' status does not change).

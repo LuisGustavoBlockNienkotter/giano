@@ -118,7 +118,8 @@ desktop/
   per computer (`config.json` key `repo.<SIGLA>`), `projects.repo_remote` is shared; each check
   is a `repo_checks` row (V6). A check NEVER changes items: `run_repo_check` reads the plan,
   runs pull + Claude WITHOUT holding the database, then stores the result; status changes
-  from the check dialog go into one revision ("Pull abc..def") opened/closed by the dialog.
+  from the check dialog go into the project's open revision (`set_status_many` with
+  `repo_check`: event source `repo_check`).
 - Chat of a project (desktop only, SPEC "Chat do Claude por projeto"): `project_chats` (V7)
   stores only the link (session id, computer, cwd); the conversation is Claude Code's own
   session file, read by `claude_session::load_transcript`. The Tauri side keeps one
@@ -134,17 +135,29 @@ desktop/
   chat" (GIANO-3): `actions.developInChat` checks the repo and sets `store.chatDevelop`;
   `ChatView` sends the prompt of `lib/develop.ts` (new branch first) with the item cited and
   `chat_send`'s optional `title` (the new chat's name). The stream-json protocol lives only in
-  `claude_session.rs`. Claude changes items through the Giano MCP server (`mcp.rs`: the
+  `claude_session.rs`. Claude's questions (GIANO-28): `AskUserQuestion` comes as a
+  `can_use_tool` request (`PermissionRequest.questions`), answered with
+  `Decision::Answers` (`updatedInput` = input + `answers` map, Claude Code's format) or
+  dismissed (`Decision::Deny`, `DISMISSED`); the call is a `ChatEntry::Question` (answers
+  from `toolUseResult`/`tool_use_result`, else the result text: `answers_of`);
+  `lib/components/QuestionCard.svelte` asks. Model of a chat (GIANO-29, V15
+  `project_chats.model`): `ChatService::set_model` / `valid_model`, `StartOptions.model`
+  (`--model`), `Session::set_model` (control `set_model`, refused while answering), command
+  `chat_set_model`; the `initialize` answer gives `ChatEvent::Models`, a `set_model` answer
+  `ChatEvent::Model`; `model_change` adds a "Modelo: X" `Note` when the answers' model
+  changes (live and in transcripts). Claude changes items through the Giano MCP server (`mcp.rs`: the
   desktop exe with `--mcp --project <id> --chat <id>`, `src-tauri/src/lib.rs::run_mcp`;
   scoped to the chat's project; passed with `--mcp-config` plus the app's DB in the env,
-  `commands.rs::giano_tools`). Its first change of an answer opens "Chat: <title>" (or uses
-  the user's open revision); results carry `revisao`/`revisao_do_chat`, the `Parser` turns
-  them into `ChatEvent::Result.chat_revision` / `Exit.chat_revision`, and the app closes it
-  with `ChatService::close_chat_revision`. The `giano` CLI stays allowed too.
+  `commands.rs::giano_tools`). Its changes go into the project's open revision like any
+  other (`Giano::set_source("chat")`: event source `chat`); results carry `revisao` (the
+  `revisao_do_chat`/`chat_revision` path is legacy, always false/None). The `giano` CLI
+  stays allowed too.
 - Updating the Giano from its own code (desktop only, SPEC "Atualizar o Giano", GIANO-6):
   `self_update.rs` (build with `npm run tauri build -- --no-bundle`, rename-then-copy swap of
   the running exe, detached relaunch with `--aguardar-pid/--projeto/--chat/--modo/--mensagem
-  --atualizado`, `Startup`); `src-tauri/build.rs` sets `GIANO_COMMIT`/`GIANO_BUILT_AT`
+  --atualizado`, `Startup`; `install_cli` reinstalls the `giano` CLI with `uv tool install
+  <repo> --python 3.12 --reinstall` when uv tool installed it, never blocking: the result
+  goes as `--cli-atualizada` / `--erro-cli <msg>` to the new process, GIANO-27); `src-tauri/build.rs` sets `GIANO_COMMIT`/`GIANO_BUILT_AT`
   (`build_info()`, `giano-desktop --versao`). In the Giano's own repository the MCP server adds
   `preparar_build_giano`/`reiniciar_giano`; the latter's `reinicio_giano` result becomes
   `ChatEvent::Result.restart` and the chat offers the restart when the answer ends.
@@ -177,18 +190,30 @@ desktop/
 - `item_versions` = content with `rev_start`/`rev_end` (NULL = current). Append-only:
   the only UPDATE allowed is closing a version (`rev_end = N+1`).
 - List at revision N: `rev_start <= N AND (rev_end IS NULL OR rev_end > N)`.
-- Every change goes into a row of `revisions` (number sequential per project, summary text),
-  inside one `db.transaction()`. Delete only closes the current version.
-- A revision may hold N changes (`revision_changes`: one line per item, its net change;
-  `revisions.item_id` is legacy, no longer written). Changes go to `ItemService._target`:
-  the project's OPEN revision (`is_open = 1`, always the latest; `open_revision` /
-  `close_revision`, CLI `giano revisao abrir|fechar|ver`), else the current
-  `ItemService.batch()` (bulk ops: `set_status_many`, export marking), else a new revision
-  of its own. In a collecting revision an item changed again has its version from THAT
+- Revisions are milestones (GIANO-23): every change goes into the project's OPEN revision
+  (`is_open = 1`, always the latest; created empty by `_target` when there is none), inside
+  one `db.transaction()`. Delete only closes the current version. It closes only on:
+  the turn of the day (`_target` / `roll_day` / desktop `load_project` via `day_turned`:
+  `db/items.roll_open_revision` = ONE `UPDATE ... RETURNING`; with changes it closes as
+  "Alterações de DD/MM/AAAA" dated at the last change, empty it only resets `created_at`),
+  an export (`close_for(project, "Exportação HTML"|"Exportação Claude")`: closes if it has
+  changes, drops it if empty, returns the latest closed number), `close_revision` (manual,
+  CLI `giano revisao fechar`) and a new version ("Versão X.Y.Z" in the released repo's
+  project). `giano revisao abrir` = `open_revision`: returns the open one.
+- A revision holds N changes (`revision_changes`: one line per item, its net change;
+  `revisions.item_id` is legacy, no longer written). `ItemService.batch()` only shares one
+  transaction + target cache for bulk ops. In a collecting revision an item changed again has its version from THAT
   revision deleted and rewritten (the only DELETE on `item_versions`, since that revision is
   not finished); going back to the previous content reopens the old version and drops the
   change line. Closing an empty revision deletes it.
-- Saving with no real change (after `ItemData.normalized()`) must NOT create a revision.
+- Saving with no real change (after `ItemData.normalized()`) must NOT change anything.
+- Item events (`item_events`, V14): every change writes events (created/status/archived/
+  restored/edited, `from_status`/`to_status`, `source` manual/chat/pr/export/auto_archive/
+  repo_check/cli, `revision`), kept even when the version is rewritten or dropped; "edited"
+  once per item and revision (`db/items.insert_events`, one statement). The source is
+  `ItemService.source` + `acting(source)` (Python) / `Giano::set_source` + `acting` (Rust);
+  the CLI sets `cli`. The timeline uses them (`domain::item_timeline`), versions only for
+  revisions without events (old history).
 - Tags link to versions (`item_version_tags`), not to items.
 - Archiving = a new version with `archived = 1` (`ItemData.archived`), via
   `ItemService.archive/unarchive`; `update()` refuses archived items and never changes the

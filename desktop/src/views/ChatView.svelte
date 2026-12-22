@@ -25,21 +25,24 @@
     RotateCw,
     Archive,
     ArchiveRestore,
+    CornerDownRight,
+    MessageCircleQuestionMark,
   } from "@lucide/svelte";
   import LinkChatsDialog from "./LinkChatsDialog.svelte";
   import ChatCommands from "./ChatCommands.svelte";
   import { api, errorMessage, isConflict } from "../lib/api";
   import { store } from "../lib/state.svelte";
-  import { buildLabel, CLOSED, formatDate, relativeTime } from "../lib/format";
+  import { buildLabel, CLOSED, formatDate, modelLabel, relativeTime } from "../lib/format";
   import Markdown from "../lib/components/Markdown.svelte";
   import Menu from "../lib/components/Menu.svelte";
   import ResizeHandle, { savedWidth } from "../lib/components/ResizeHandle.svelte";
+  import QuestionCard from "../lib/components/QuestionCard.svelte";
   import { editItem } from "../lib/actions";
   import { developGroupPrompt, developGroupTitle, developPrompt, developTitle, groupItemsToDevelop } from "../lib/develop";
   import { listBreak } from "../lib/lists";
   import Badges from "../lib/components/Badges.svelte";
   import { GROUP_BAR, GROUP_CHIP } from "../lib/groups";
-  import type { BackgroundTask, ChatEntry, ChatEvent, ChatMode, CitedGroup, ItemGroup, ItemView, PermissionRequest, ProjectChat, RepoInfo } from "../lib/types";
+  import type { BackgroundTask, ChatEntry, ChatEvent, ChatMode, CitedGroup, ItemGroup, ItemView, ModelChoice, PermissionRequest, ProjectChat, RepoInfo } from "../lib/types";
 
   /** Shown entries: the conversation plus what this screen adds (turn info, errors). */
   type Shown = ChatEntry | { kind: "turn"; text: string } | { kind: "error"; text: string };
@@ -105,6 +108,30 @@
   let busy = $derived(currentId != null && !!store.chatBusy[currentId]);
   let modeKey = $derived(currentId == null ? "new" : String(currentId));
   let mode = $derived<ChatMode>(store.chatModes[modeKey] ?? "auto");
+
+  // Model (GIANO-29): chosen per chat (kept with it, `--model`), changed at any time out of
+  // an answer; the one in use comes from Claude Code (`init`, `set_model`).
+  /** The model chosen for a new chat (before its first message); null = the default. */
+  let newModel = $state<string | null>(null);
+  /** The model in use by the chat's process (resolved id), when known. */
+  let liveModel = $state<string | null>(null);
+  let chosenModel = $derived(currentId == null ? newModel : (current?.model ?? null));
+  /** Claude Code's list (from a running process), else its aliases; "default" = Padrão. */
+  let modelChoices = $derived.by(() => {
+    const list: ModelChoice[] = store.chatModels.length
+      ? store.chatModels.map((m) => (m.value === "default" ? { ...m, label: "Padrão" } : m))
+      : [
+          { value: "default", label: "Padrão", description: "O modelo padrão do Claude Code" },
+          { value: "opus", label: "Opus", description: "" },
+          { value: "sonnet", label: "Sonnet", description: "" },
+          { value: "haiku", label: "Haiku", description: "" },
+        ];
+    if (chosenModel && !list.some((m) => m.value === chosenModel)) list.push({ value: chosenModel, label: modelLabel(chosenModel), description: "" });
+    return list;
+  });
+  let modelTrigger = $derived(
+    liveModel ? modelLabel(liveModel) : (modelChoices.find((m) => m.value === (chosenModel ?? "default"))?.label ?? "Padrão"),
+  );
   let canWrite = $derived(current ? current.local : !!repo?.path && repo.path_exists && !!repo.claude);
   /** Claude built the Giano in this chat and asked to restart into the new build. */
   let restart = $derived(store.restartOffer && store.restartOffer.chatId === currentId ? store.restartOffer.request : null);
@@ -184,6 +211,7 @@
     if (projectId != null) store.lastChat = { ...store.lastChat, [projectId]: id };
     if (currentId != null) api.chatRelease(currentId);
     currentId = id;
+    liveModel = null;
     entries = [];
     pending = [];
     streaming = "";
@@ -221,6 +249,15 @@
 
   function apply(ev: ChatEvent) {
     switch (ev.type) {
+      case "init":
+        if (ev.model) liveModel = ev.model;
+        break;
+      case "model":
+        liveModel = ev.model;
+        break;
+      case "models":
+        store.chatModels = ev.models;
+        break;
       case "delta":
         streaming += ev.text;
         break;
@@ -230,6 +267,12 @@
         entries.push(ev.entry);
         break;
       case "tool_result": {
+        const q = entries.find((x) => x.kind === "question" && x.id === ev.id);
+        if (q?.kind === "question") {
+          q.answers = ev.answers;
+          q.dismissed = !ev.answers;
+          break;
+        }
         const t = toolEntry(ev.id);
         if (t) {
           t.result = ev.result;
@@ -349,11 +392,13 @@
         id == null ? title : null,
         id == null ? groupId : null,
         groups.map((g) => g.id),
+        id == null ? newModel : null,
       );
       if (id == null) {
         store.chatModes = { ...store.chatModes, [String(chat.id)]: mode };
         store.chatBusy = { ...store.chatBusy, [chat.id]: true };
         currentId = chat.id;
+        newModel = null; // kept with the chat now (chat.model)
         store.lastChat = { ...store.lastChat, [pid]: chat.id };
         for (const e of early.filter((x) => x.chat_id === chat.id)) apply(e.event);
       }
@@ -382,10 +427,10 @@
     }
   }
 
-  async function answer(p: PermissionRequest, decision: "allow" | "always" | "deny") {
+  async function answer(p: PermissionRequest, decision: "allow" | "always" | "deny" | "answers", answers: string[] | null = null) {
     if (currentId == null) return;
     try {
-      const newMode = await api.chatPermission(currentId, p.request_id, decision);
+      const newMode = await api.chatPermission(currentId, p.request_id, decision, answers);
       pending = pending.filter((x) => x.request_id !== p.request_id);
       if (newMode) setModeLocal(newMode);
     } catch (e) {
@@ -396,6 +441,21 @@
 
   function setModeLocal(m: ChatMode) {
     store.chatModes = { ...store.chatModes, [modeKey]: m };
+  }
+
+  async function chooseModel(value: string) {
+    const model = value === "default" ? null : value;
+    if (currentId == null) {
+      newModel = model;
+      return;
+    }
+    const id = currentId;
+    try {
+      const chat = await api.chatSetModel(id, model);
+      chats = chats.map((c) => (c.id === chat.id ? chat : c));
+    } catch (e) {
+      store.toast(errorMessage(e), "error");
+    }
   }
 
   async function chooseMode(value: string) {
@@ -940,6 +1000,16 @@
       >
         {#snippet trigger()}{MODES.find((m) => m.value === mode)?.label}{/snippet}
       </Menu>
+      <Menu
+        items={modelChoices.map((m) => ({ value: m.value, label: m.label, description: m.description, current: m.value === (chosenModel ?? "default") }))}
+        onselect={chooseModel}
+        align="right"
+        class="btn-ghost h-7 px-2 text-[12px]"
+        title={busy ? "Modelo (troque quando a resposta terminar)" : liveModel ? `Modelo em uso: ${liveModel}` : "Modelo"}
+        disabled={busy || (current != null && !current.local)}
+      >
+        {#snippet trigger()}{modelTrigger}{/snippet}
+      </Menu>
     </header>
 
     <!-- svelte-ignore a11y_no_static_element_interactions (only notes that the reader scrolled) -->
@@ -1086,6 +1156,30 @@
                 </div>
               {/if}
             </div>
+          {:else if e.kind === "question"}
+            <!-- Claude's questions and the answers (GIANO-28). -->
+            <div data-entry={i} class="rounded-lg border border-zinc-200/80 px-3 py-2 text-[12.5px] dark:border-zinc-800">
+              <p class="mb-1 flex items-center gap-1.5 font-medium text-zinc-600 dark:text-zinc-300">
+                <MessageCircleQuestionMark size={13} class="text-accent-600" /> Pergunta
+              </p>
+              <div class="space-y-1.5">
+                {#each e.questions as q, k (k)}
+                  {@const a = e.answers?.[k]}
+                  <div>
+                    <p class="text-zinc-700 dark:text-zinc-300">
+                      {#if q.header}<span class="chip mr-1 bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">{q.header}</span>{/if}{q.question}
+                    </p>
+                    {#if a}
+                      <p class="mt-0.5 flex items-start gap-1 text-zinc-900 select-text dark:text-zinc-100"><CornerDownRight size={12} class="mt-0.5 shrink-0 text-zinc-400" /> {a}</p>
+                    {:else if e.dismissed || e.answers || !busy}
+                      <p class="mt-0.5 text-zinc-400 italic">sem resposta</p>
+                    {:else}
+                      <p class="mt-0.5 text-zinc-400 italic">aguardando a resposta…</p>
+                    {/if}
+                  </div>
+                {/each}
+              </div>
+            </div>
           {:else if e.kind === "note"}
             <p class="text-center text-[12px] text-zinc-400 italic">{e.text}</p>
           {:else if e.kind === "turn"}
@@ -1107,6 +1201,9 @@
         {/if}
 
         {#each pending as p (p.request_id)}
+          {#if p.questions?.length}
+            <QuestionCard request={p} onanswer={(a) => answer(p, "answers", a)} ondismiss={() => answer(p, "deny")} />
+          {:else}
           <div class="card border-amber-300 p-3.5 dark:border-amber-500/40">
             {#if p.plan != null}
               <p class="mb-2 text-[13px] font-semibold">O Claude terminou o plano. Aprovar e começar?</p>
@@ -1135,6 +1232,7 @@
               </div>
             {/if}
           </div>
+          {/if}
         {/each}
       </div>
     </div>

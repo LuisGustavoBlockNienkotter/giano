@@ -129,8 +129,9 @@ export const api = {
   setGroupArchived: (groupId: number, archived: boolean) => patched<ItemGroup>("set_group_archived", { groupId, archived }),
   /** Read from GitHub (`gh`) the PRs still open or never read; not versioned. */
   checkPrs: (projectId: number) => invoke<PrCheckOutcome>("check_prs", { projectId }),
-  setStatusMany: (itemIds: number[], status: StatusValue) =>
-    patched<ItemView[]>("set_status_many", { itemIds, status }),
+  /** `repoCheck`: changed from the result of "Atualizar e verificar" (GIANO-23 event source). */
+  setStatusMany: (itemIds: number[], status: StatusValue, repoCheck = false) =>
+    patched<ItemView[]>("set_status_many", { itemIds, status, repoCheck }),
 
   listRevisions: (projectId: number) => invoke<Revision[]>("list_revisions", { projectId }),
   openRevision: (projectId: number, summary: string) => patched<Revision>("open_revision", { projectId, summary }),
@@ -172,7 +173,7 @@ export const api = {
     noteIds: number[] | null;
     /** Only the items of this group, in its order (GIANO-18.3). */
     groupId?: number | null;
-  }) => invoke<ExportOutcome>("export_claude", { groupId: null, ...args }),
+  }) => patched<ExportOutcome>("export_claude", { groupId: null, ...args }),
 
   getSettings: () => invoke<SettingsView>("get_settings"),
   setExportDir: (value: string | null) => invoke<void>("set_export_dir", { value }),
@@ -214,10 +215,15 @@ export const api = {
     title: string | null = null,
     groupId: number | null = null,
     citedGroups: number[] = [],
-  ) => invoke<ProjectChat>("chat_send", { projectId, chatId, text, cited, mode, title, groupId, citedGroups }),
+    model: string | null = null,
+  ) => invoke<ProjectChat>("chat_send", { projectId, chatId, text, cited, mode, title, groupId, citedGroups, model }),
+  /** The model of a chat (GIANO-29): kept with it and, if its process runs, changed at once. */
+  chatSetModel: (chatId: number, model: string | null) => invoke<ProjectChat>("chat_set_model", { chatId, model }),
   /** Returns the new permission mode when the answer changed it. */
-  chatPermission: (chatId: number, requestId: string, decision: "allow" | "always" | "deny") =>
-    invoke<ChatMode | null>("chat_permission", { chatId, requestId, decision }),
+  /** Answer a permission request; Claude's questions (GIANO-28): `"answers"` with one answer
+   * per question, or `"deny"` to dismiss them. */
+  chatPermission: (chatId: number, requestId: string, decision: "allow" | "always" | "deny" | "answers", answers: string[] | null = null) =>
+    invoke<ChatMode | null>("chat_permission", { chatId, requestId, decision, answers }),
   chatInterrupt: (chatId: number) => invoke<void>("chat_interrupt", { chatId }),
   chatSetMode: (chatId: number, mode: ChatMode) => invoke<void>("chat_set_mode", { chatId, mode }),
   /** The chat left the screen: its Claude Code process ends (after the answer, if busy). */

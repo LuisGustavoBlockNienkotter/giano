@@ -9,7 +9,7 @@ import pytest
 from giano.db import Database
 from giano.db.migrations import MIGRATIONS
 from giano.domain import ItemStatus, ItemType, Priority, ValidationError
-from tests.conftest import make
+from tests.conftest import cut, make
 
 
 def titles(views):
@@ -24,6 +24,7 @@ def test_new_project_starts_at_revision_zero(g, project):
 
 def test_create_assigns_sequential_ids_and_revisions(g, project):
     a = g.items.create(project.id, make("Primeiro"))
+    cut(g, project.id)
     b = g.items.create(project.id, make("Segundo"))
     assert (a.code, b.code) == ("MERC-1", "MERC-2")
     assert (a.rev_start, b.rev_start) == (1, 2)
@@ -31,11 +32,13 @@ def test_create_assigns_sequential_ids_and_revisions(g, project):
     revs = g.items.revisions(project.id)
     assert [r.number for r in revs] == [2, 1]
     assert revs[1].summary == "MERC-1 criado: Primeiro"
+    assert revs[0].is_open and [c.summary for c in revs[0].changes] == ["MERC-2 criado: Segundo"]
 
 
 def test_numbering_is_per_project(g, project):
     other = g.projects.create("P2K", "P2000")
     g.items.create(project.id, make("A"))
+    cut(g, project.id)
     g.items.create(project.id, make("B"))
     x = g.items.create(other.id, make("X"))
     assert x.code == "P2K-1"
@@ -45,11 +48,12 @@ def test_numbering_is_per_project(g, project):
 
 def test_update_closes_version_and_inserts_new(g, project):
     a = g.items.create(project.id, make("Item", priority=Priority.HIGH))
+    cut(g, project.id)
     new = g.items.update(a.item_id, replace(a.data, priority=Priority.MEDIUM))
     assert new.rev_start == 2 and new.rev_end is None
     history = g.items.history(a.item_id)
     assert [(h.rev_start, h.rev_end) for h in history] == [(1, 2), (2, None)]
-    assert g.items.revisions(project.id)[0].summary == "MERC-1: prioridade Alta → Média"
+    assert cut(g, project.id).summary == "MERC-1: prioridade Alta → Média"
 
 
 def test_save_without_change_creates_no_revision(g, project):
@@ -63,10 +67,15 @@ def test_save_without_change_creates_no_revision(g, project):
 
 def test_list_reconstruction_at_any_revision(g, project):
     a = g.items.create(project.id, make("A"))                      # rev 1
+    cut(g, project.id)
     b = g.items.create(project.id, make("B"))                      # rev 2
+    cut(g, project.id)
     g.items.update(a.item_id, replace(a.data, title="A2"))         # rev 3
+    cut(g, project.id)
     g.items.delete(b.item_id)                                      # rev 4
+    cut(g, project.id)
     c = g.items.create(project.id, make("C"))                      # rev 5
+    cut(g, project.id)
     g.items.set_status(c.item_id, ItemStatus.DONE)                 # rev 6
 
     expected = {
@@ -87,13 +96,14 @@ def test_list_reconstruction_at_any_revision(g, project):
 
 def test_delete_only_closes_current_version(g, project):
     a = g.items.create(project.id, make("A"))
+    cut(g, project.id)
     rev = g.items.delete(a.item_id)
     assert rev == 2
     history = g.items.history(a.item_id)
     assert [(h.rev_start, h.rev_end) for h in history] == [(1, 2)]
     assert g.items.get(a.item_id) is None
     assert g.items.get(a.item_id, rev=1).data.title == "A"
-    assert g.items.revisions(project.id)[0].summary == "MERC-1 excluído: A"
+    assert g.items.revisions(project.id)[0].changes[0].summary == "MERC-1 excluído: A"
     with pytest.raises(ValidationError):
         g.items.delete(a.item_id)
     with pytest.raises(ValidationError):
@@ -109,8 +119,11 @@ def test_deleted_number_is_never_reused(g, project):
 
 def test_tags_belong_to_versions(g, project):
     a = g.items.create(project.id, make("A", tags=("ux",)))
+    cut(g, project.id)
     g.items.set_tags(a.item_id, ("ux", "api"))
+    cut(g, project.id)
     g.items.set_tags(a.item_id, "api")
+    cut(g, project.id)
     assert g.items.list_items(project.id, 1)[0].data.tags == ("ux",)
     assert g.items.list_items(project.id, 2)[0].data.tags == ("api", "ux")
     assert g.items.list_items(project.id, 3)[0].data.tags == ("api",)
@@ -122,11 +135,12 @@ def test_tags_belong_to_versions(g, project):
 
 def test_multi_field_summary(g, project):
     a = g.items.create(project.id, make("A"))
+    cut(g, project.id)
     g.items.update(
         a.item_id,
         replace(a.data, status=ItemStatus.APPROVED, difficulty=5, body="novo", type=ItemType.ADJUSTMENT),
     )
-    s = g.items.revisions(project.id)[0].summary
+    s = cut(g, project.id).summary
     assert s == "MERC-1: tipo Melhoria → Ajuste; dificuldade 3/5 → 5/5; status Aberto → Aprovado; corpo alterado"
 
 
@@ -191,16 +205,22 @@ def test_set_status_many_one_revision_for_the_block(g, project):
     a = g.items.create(project.id, make("A"))
     b = g.items.create(project.id, make("B", status=ItemStatus.IN_PROGRESS))
     c = g.items.create(project.id, make("C"))
+    cut(g, project.id)  # rev 1
+    g.items.open_revision(project.id)
+    cut(g, project.id)  # empty: dropped
+    for v in (a, b, c):
+        g.items.set_tags(v.item_id, ("x",))
+        cut(g, project.id)  # revs 2, 3, 4
     seen = []
     changed = g.items.set_status_many(
         [a.item_id, b.item_id, c.item_id, a.item_id], ItemStatus.IN_PROGRESS,
         progress=lambda d, t: seen.append((d, t)),
     )
     assert [v.code for v in changed] == ["MERC-1", "MERC-3"]  # B already was; A once
-    assert [v.rev_start for v in changed] == [4, 4]
+    assert [v.rev_start for v in changed] == [5, 5]
     assert seen == [(0, 2), (2, 2)]  # one write for all (GIANO-15.1)
     rev = g.items.revisions(project.id)[0]
-    assert (rev.number, rev.summary) == (4, "2 itens → Em desenvolvimento")
+    assert (rev.number, rev.is_open) == (5, True)  # into the open revision (GIANO-23)
     assert [c.summary for c in rev.changes] == [
         "MERC-1: status Aberto → Em desenvolvimento",
         "MERC-3: status Aberto → Em desenvolvimento",
@@ -208,21 +228,17 @@ def test_set_status_many_one_revision_for_the_block(g, project):
     assert {v.data.status for v in g.items.list_items(project.id)} == {ItemStatus.IN_PROGRESS}
     # Nothing to change: no revision.
     assert g.items.set_status_many([a.item_id, b.item_id], ItemStatus.IN_PROGRESS) == []
-    assert g.items.latest_revision(project.id) == 4
-    # A single item changing keeps its own description.
-    g.items.set_status_many([a.item_id, b.item_id], ItemStatus.DONE)
-    assert g.items.revisions(project.id)[0].summary == "2 itens → Concluído"
-    g.items.set_status_many([a.item_id, c.item_id], ItemStatus.DONE)
-    assert g.items.revisions(project.id)[0].summary == "MERC-3: status Em desenvolvimento → Concluído"
+    assert g.items.latest_revision(project.id) == 5
 
 
 def test_set_status_many_is_all_or_nothing(g, project):
     a = g.items.create(project.id, make("A"))
     b = g.items.create(project.id, make("B"))
-    g.items.archive(b.item_id)  # rev 3
+    g.items.archive(b.item_id)
+    cut(g, project.id)  # rev 1
     with pytest.raises(ValidationError, match="MERC-2 está arquivado"):
         g.items.set_status_many([a.item_id, b.item_id], ItemStatus.DONE)
     with pytest.raises(ValidationError):
         g.items.set_status_many([a.item_id, 999], ItemStatus.DONE)
     assert g.items.get(a.item_id).data.status == ItemStatus.OPEN
-    assert g.items.latest_revision(project.id) == 3
+    assert g.items.latest_revision(project.id) == 1

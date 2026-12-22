@@ -42,7 +42,7 @@ pub use item_group::{
 pub use item_pr::{is_github_pr, normalize_pr_url, pr_label, pr_summary, ItemPr, PrState, PrSummary, PrSummaryKind};
 pub use item_key::{format_item_key, item_code, parse_item_keys, ItemKey};
 pub use item_status::ItemStatus;
-pub use item_timeline::{item_timeline, TimelineEntry, TimelineKind};
+pub use item_timeline::{item_timeline, source_label, ItemEvent, TimelineEntry, TimelineKind};
 pub use item_type::ItemType;
 pub use item_view::ItemView;
 pub use note::Note;

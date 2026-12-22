@@ -64,3 +64,10 @@ def test_diff_markdown(g, project, history):
     assert "~~**MERC-2** B~~" in md
     assert "prioridade: Alta → **Baixa**" in md
     assert "tags: — → **x**" in md
+
+
+@pytest.fixture(autouse=True)
+def _legacy_revisions(request):
+    """One revision per change, as these tests were written (see conftest.per_change)."""
+    if "g" in request.fixturenames:
+        request.getfixturevalue("per_change")

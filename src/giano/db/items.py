@@ -36,14 +36,73 @@ def latest_revision_number(db: Database, project_id: int) -> int:
     return int(r[0] or 0)
 
 
-def last_revision(db: Database, project_id: int) -> tuple[int, int, bool] | None:
-    """``(id, number, is_open)`` of the latest revision (an open revision is always the
-    latest), or ``None`` for a project without revisions. One query."""
+def last_revision(db: Database, project_id: int) -> tuple[int, int, bool, str] | None:
+    """``(id, number, is_open, created_at)`` of the latest revision (an open revision is
+    always the latest; its ``created_at`` is when it was opened), or ``None`` for a project
+    without revisions. One query."""
     r = db.query_one(
-        "SELECT id, number, is_open FROM revisions WHERE project_id = ? ORDER BY number DESC LIMIT 1",
+        "SELECT id, number, is_open, created_at FROM revisions WHERE project_id = ? "
+        "ORDER BY number DESC LIMIT 1",
         (project_id,),
     )
-    return (int(r["id"]), int(r["number"]), bool(r["is_open"])) if r else None
+    return (int(r["id"]), int(r["number"]), bool(r["is_open"]), r["created_at"]) if r else None
+
+
+# Inside an UPDATE of ``revisions``: the revision has changes / its last change (the latest
+# item event of the revision, or its opening for one without events).
+_HAS_CHANGES = "EXISTS (SELECT 1 FROM revision_changes c WHERE c.revision_id = revisions.id)"
+_LAST_CHANGE = """COALESCE((SELECT MAX(e.at) FROM item_events e JOIN items i ON i.id = e.item_id
+                   WHERE i.project_id = revisions.project_id AND e.revision = revisions.number),
+                  revisions.created_at)"""
+
+
+def roll_open_revision(db: Database, revision_id: int, now: str) -> bool:
+    """The day turned with the project's revision still open (GIANO-23): with changes it
+    closes, dated at its last change, with the summary "Alterações de DD/MM/AAAA" (unless it
+    already has one); empty, it stays open and its opening moves to ``now`` (the timer
+    restarts). ONE statement. Returns ``True`` when it closed."""
+    day = lambda col: f"substr({col}, 9, 2) || '/' || substr({col}, 6, 2) || '/' || substr({col}, 1, 4)"  # noqa: E731
+    r = db.query_one(
+        f"""UPDATE revisions SET
+               is_open = CASE WHEN {_HAS_CHANGES} THEN 0 ELSE 1 END,
+               summary = CASE WHEN {_HAS_CHANGES} AND summary = ''
+                              THEN 'Alterações de ' || {day(_LAST_CHANGE)} ELSE summary END,
+               created_at = CASE WHEN {_HAS_CHANGES} THEN {_LAST_CHANGE} ELSE ? END
+           WHERE id = ? RETURNING is_open""",
+        (now, revision_id),
+    )
+    return r is not None and not r["is_open"]
+
+
+def insert_events(db: Database, events: list[tuple]) -> None:
+    """Record item events (GIANO-23): ``(item_id, at, kind, from_status, to_status, source,
+    revision)``. ONE statement for all; an ``edited`` event is kept once per item and
+    revision (the timeline shows "Editado" once per revision, without a diff)."""
+    for chunk in _chunks(events):
+        marks = ", ".join(["(?, ?, ?, ?, ?, ?, ?)"] * len(chunk))
+        params = [v for e in chunk for v in e]
+        db.execute(
+            f"""INSERT INTO item_events (item_id, at, kind, from_status, to_status, source, revision)
+                SELECT x.column1, x.column2, x.column3, x.column4, x.column5, x.column6, x.column7
+                FROM (VALUES {marks}) x
+                WHERE x.column3 <> 'edited' OR NOT EXISTS (
+                    SELECT 1 FROM item_events e
+                    WHERE e.item_id = x.column1 AND e.revision = x.column7 AND e.kind = 'edited')""",
+            params,
+        )
+
+
+def item_events(db: Database, item_id: int) -> list[dict]:
+    """The events of an item, oldest first."""
+    rows = db.query(
+        """SELECT at, kind, from_status, to_status, source, revision FROM item_events
+           WHERE item_id = ? ORDER BY id""",
+        (item_id,),
+    )
+    return [dict(
+        at=r["at"], kind=r["kind"], from_status=r["from_status"], to_status=r["to_status"],
+        source=r["source"], revision=r["revision"],
+    ) for r in rows]
 
 
 def insert_revision(
@@ -86,32 +145,17 @@ def set_changes(db: Database, project_id: int, number: int, lines: list[tuple[in
 
 def delete_change_in(db: Database, project_id: int, number: int, item_id: int) -> None:
     """The item leaves revision ``number``."""
-    db.execute(
-        f"DELETE FROM revision_changes WHERE revision_id = {_REVISION_ID} AND item_id = ?",
-        (project_id, number, item_id),
-    )
+    delete_changes_in(db, project_id, number, [item_id])
 
 
-def finish_batch_revision(db: Database, project_id: int, number: int, text: str) -> None:
-    """End a batch's own revision without reading it back: removed if it ended up with no
-    change; otherwise its summary is its only change, or ``text`` (more than one change),
-    or a count (``services.items._summary`` in SQL)."""
-    db.execute(
-        """DELETE FROM revisions WHERE project_id = ? AND number = ?
-             AND NOT EXISTS (SELECT 1 FROM revision_changes c WHERE c.revision_id = revisions.id)""",
-        (project_id, number),
-    )
-    db.execute(
-        """UPDATE revisions SET is_open = 0, summary = CASE
-               WHEN (SELECT COUNT(*) FROM revision_changes c WHERE c.revision_id = revisions.id) = 1
-                   THEN (SELECT c.summary FROM revision_changes c WHERE c.revision_id = revisions.id)
-               WHEN ? <> '' THEN ?
-               ELSE (SELECT COUNT(*) FROM revision_changes c WHERE c.revision_id = revisions.id)
-                    || ' itens alterados'
-           END
-           WHERE project_id = ? AND number = ?""",
-        (text, text, project_id, number),
-    )
+def delete_changes_in(db: Database, project_id: int, number: int, item_ids: list[int]) -> None:
+    """These items leave revision ``number``: one statement."""
+    for chunk in _chunks(item_ids, 500):
+        marks = ", ".join("?" * len(chunk))
+        db.execute(
+            f"DELETE FROM revision_changes WHERE revision_id = {_REVISION_ID} AND item_id IN ({marks})",
+            (project_id, number, *chunk),
+        )
 
 
 def update_revision(
@@ -344,16 +388,28 @@ def close_versions(db: Database, version_ids: list[int], rev_end: int) -> None:
 def reopen_version(db: Database, version_id: int) -> None:
     """Make a closed version current again (its successor, created in a revision that is
     still collecting changes, was undone)."""
-    db.execute("UPDATE item_versions SET rev_end = NULL WHERE id = ?", (version_id,))
+    reopen_versions(db, [version_id])
+
+
+def reopen_versions(db: Database, version_ids: list[int]) -> None:
+    for chunk in _chunks(version_ids, 500):
+        marks = ", ".join("?" * len(chunk))
+        db.execute(f"UPDATE item_versions SET rev_end = NULL WHERE id IN ({marks})", chunk)
 
 
 def delete_version(db: Database, version_id: int) -> None:
-    """Remove a version created by a revision that is still collecting changes (an open
-    revision or a batch), when the same item changes again in that revision. Versions of
-    finished revisions are never deleted."""
-    db.execute("DELETE FROM item_version_tags WHERE version_id = ?", (version_id,))
-    db.execute("DELETE FROM item_fts WHERE rowid = ?", (version_id,))
-    db.execute("DELETE FROM item_versions WHERE id = ?", (version_id,))
+    """Remove a version created by the open revision, when the same item changes again in
+    that revision. Versions of finished revisions are never deleted."""
+    delete_versions(db, [version_id])
+
+
+def delete_versions(db: Database, version_ids: list[int]) -> None:
+    """``delete_version`` for several versions: three statements for all of them."""
+    for chunk in _chunks(version_ids, 500):
+        marks = ", ".join("?" * len(chunk))
+        db.execute(f"DELETE FROM item_version_tags WHERE version_id IN ({marks})", chunk)
+        db.execute(f"DELETE FROM item_fts WHERE rowid IN ({marks})", chunk)
+        db.execute(f"DELETE FROM item_versions WHERE id IN ({marks})", chunk)
 
 
 _SELECT = """
@@ -412,7 +468,9 @@ def done_before(db: Database, project_id: int, cutoff: str) -> list[ItemView]:
     revision created before ``cutoff`` (ISO date-time), in ONE query. The start is the
     revision where the current run of versions with status ``done`` and not archived began:
     the ``rev_end`` of the latest version that was not done or was archived (restoring a
-    done item restarts the count), or the item's first version."""
+    done item restarts the count), or the item's first version; or, if later, the latest
+    event (GIANO-23) that made it done or restored it: inside the open revision the version
+    is rewritten, so a bounce (done → in progress → done) only shows in the events."""
     rows = db.query(
         _SELECT
         + """
@@ -422,7 +480,11 @@ def done_before(db: Database, project_id: int, cutoff: str) -> list[ItemView]:
                AND (p.status <> 'done' OR p.archived = 1)),
             (SELECT MIN(f.rev_start) FROM item_versions f WHERE f.item_id = i.id))
         WHERE i.project_id = :project AND v.rev_end IS NULL AND v.status = 'done'
-          AND v.archived = 0 AND r.created_at < :cutoff
+          AND v.archived = 0
+          AND MAX(r.created_at, COALESCE((SELECT MAX(e.at) FROM item_events e
+                WHERE e.item_id = i.id
+                  AND ((e.kind = 'status' AND e.to_status = 'done') OR e.kind = 'restored')),
+              '')) < :cutoff
         ORDER BY i.number, i.addendum""",
         {"project": project_id, "cutoff": cutoff},
     )
@@ -436,14 +498,15 @@ def get_current(db: Database, item_id: int) -> ItemView | None:
 
 def get_current_for_change(
     db: Database, item_id: int
-) -> tuple[ItemView, bool, tuple[int, int, bool] | None] | None:
+) -> tuple[ItemView, bool, tuple[int, int, bool, str] | None] | None:
     """An item about to change, read in ONE query with what the change needs:
     ``(view, project active, latest revision of the project as in last_revision)``."""
     r = db.query_one(
         _SELECT.replace(
             "\nFROM items i",
             """, p.active AS project_active,
-                lr.id AS last_id, lr.number AS last_number, lr.is_open AS last_open
+                lr.id AS last_id, lr.number AS last_number, lr.is_open AS last_open,
+                lr.created_at AS last_at
 FROM items i""",
             1,
         )
@@ -456,7 +519,7 @@ FROM items i""",
         return None
     last = (
         None if r["last_id"] is None
-        else (int(r["last_id"]), int(r["last_number"]), bool(r["last_open"]))
+        else (int(r["last_id"]), int(r["last_number"]), bool(r["last_open"]), r["last_at"])
     )
     return _view(r), bool(r["project_active"]), last
 

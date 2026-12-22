@@ -15,7 +15,7 @@ from giano.tui.dialogs import ConfirmDialog, FilterDialog
 from giano.tui.item_editor import ItemEditorScreen
 from giano.tui.main_screen import MainScreen
 from giano.tui.notes import NoteEditor, NotesScreen
-from tests.conftest import make
+from tests.conftest import cut, make
 
 SIZE = (160, 48)
 
@@ -34,6 +34,7 @@ def run(coro):
 
 def test_f5_reloads_main_list(g, project, other):
     a = g.items.create(project.id, make("A"))
+    cut(g, project.id)
 
     async def scenario():
         app = GianoApp(g)
@@ -50,7 +51,7 @@ def test_f5_reloads_main_list(g, project, other):
             await pilot.press("f5")
             await pilot.pause()
             assert table.row_count == 2
-            assert main.latest_rev == 3 and "Rev. 3 (última)" in str(main.query_one("#topbar").render())
+            assert main.latest_rev == 2 and "Rev. 2 (última)" in str(main.query_one("#topbar").render())
             assert main.selected_item().data.priority == Priority.CRITICAL  # selection kept
             assert main.query_one("#project-list").option_count == 2
 
@@ -59,7 +60,9 @@ def test_f5_reloads_main_list(g, project, other):
 
 def test_f5_keeps_old_revision_and_filters(g, project, other):
     g.items.create(project.id, make("A"))
+    cut(g, project.id)
     g.items.create(project.id, make("B", difficulty=5))
+    cut(g, project.id)
 
     async def scenario():
         app = GianoApp(g)
@@ -182,6 +185,7 @@ def test_f5_item_editor_reloads_when_untouched(g, project, other):
 
 def test_item_editor_asks_before_overwriting_external_change(g, project, other):
     a = g.items.create(project.id, make("Original"))
+    cut(g, project.id)
 
     async def scenario():
         app = GianoApp(g)
@@ -192,6 +196,7 @@ def test_item_editor_asks_before_overwriting_external_change(g, project, other):
             editor = app.screen
             editor.query_one("#title", Input).value = "Editado aqui"
             other.items.update(a.item_id, replace(a.data, title="Editado fora"))
+            other.items.close_revision(project.id)
             await pilot.press("f5")  # warns, keeps the edit
             await pilot.pause()
             assert editor.query_one("#title", Input).value == "Editado aqui"

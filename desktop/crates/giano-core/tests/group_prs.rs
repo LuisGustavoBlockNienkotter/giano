@@ -27,6 +27,7 @@ fn link_moves_the_items_in_one_revision() {
     let out = e.items().create(p.id, &make("Fora"), None).unwrap();
     let grp = group(&e, p.id, &[a.item_id, b.item_id, c.item_id]);
     e.items().archive(c.item_id).unwrap();
+    cut(&e, p.id);
     let rev = e.items().latest_revision(p.id).unwrap();
     let r = e.items().link_group_pr(grp.id, &format!("{PR}/files"), true).unwrap();
     assert_eq!((r.url.as_str(), r.label.as_str(), r.already), (PR, "acme/loja#40", false));

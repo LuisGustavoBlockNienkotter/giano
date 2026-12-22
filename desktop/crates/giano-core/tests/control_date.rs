@@ -13,12 +13,16 @@ fn keys(numbers: &[i64]) -> Option<BTreeSet<(i64, i64)>> {
     Some(numbers.iter().map(|n| (*n, 0)).collect())
 }
 
+/// Three items, one revision each (closed by hand: GIANO-23 collects a day's changes).
 fn three(g: &Giano, pid: i64) -> Vec<ItemView> {
-    vec![
-        g.items().create(pid, &make("A"), None).unwrap(),
-        g.items().create(pid, &make("B"), None).unwrap(),
-        g.items().create(pid, &make("C").status(ItemStatus::Done), None).unwrap(),
-    ]
+    [make("A"), make("B"), make("C").status(ItemStatus::Done)]
+        .iter()
+        .map(|d| {
+            let v = g.items().create(pid, d, None).unwrap();
+            cut(g, pid);
+            v
+        })
+        .collect()
 }
 
 fn control(g: &Giano, item_id: i64, rev: Option<i64>) -> Option<String> {

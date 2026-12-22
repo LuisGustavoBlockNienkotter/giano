@@ -309,6 +309,11 @@ pub async fn load_project(app: AppHandle, project_id: i64, rev: Option<i64>) -> 
     // Automatic archiving (GIANO-4) runs when the current list is shown (open, F5): a reader
     // finds the due items (one query when the project has a deadline, none otherwise) and the
     // writer is only taken when there are some.
+    // The turn of the day (GIANO-23): an open revision of an earlier day closes (or restarts,
+    // empty). A reader checks it (one query); the writer only when it is due.
+    if rev.is_none() && read(&app, move |g| Ok(g.items().day_turned(project_id)?)).await? {
+        run(&app, move |g| Ok(g.items().roll_day(project_id)?)).await?;
+    }
     let (auto_archived, auto_archived_groups) = if rev.is_none() {
         let p = project.clone();
         let due = read(&app, move |g| Ok(!g.items().auto_archive_due(&p)?.is_empty())).await?;
@@ -804,11 +809,18 @@ pub async fn check_prs(app: AppHandle, project_id: i64) -> CmdResult<PrCheckOutc
 
 /// One revision for all the items that really change, all or nothing. Emits `progress` events.
 #[tauri::command]
-pub async fn set_status_many(app: AppHandle, item_ids: Vec<i64>, status: ItemStatus) -> CmdResult<Patched<Vec<ItemView>>> {
+pub async fn set_status_many(
+    app: AppHandle,
+    item_ids: Vec<i64>,
+    status: ItemStatus,
+    repo_check: Option<bool>,
+) -> CmdResult<Patched<Vec<ItemView>>> {
     let events = app.clone();
     run(&app, move |g| {
         let mut progress = |done: usize, total: usize| emit_progress(&events, "status", done, total);
-        let changed = g.items().set_status_many(&item_ids, status, Some(&mut progress))?;
+        // `repo_check`: changed from the result of "Atualizar e verificar" (item_events.source).
+        let source = if repo_check == Some(true) { "repo_check" } else { "manual" };
+        let changed = g.acting(source, || g.items().set_status_many(&item_ids, status, Some(&mut progress)))?;
         Ok(Patched { patch: items_patch(g, &changed)?, value: changed })
     })
     .await
@@ -990,9 +1002,11 @@ pub async fn export_html(
         };
         let mut progress = |done: usize, total: usize| emit_progress(&events, "export", done, total);
         let r = g.exports().export_html(&project_code, &opts, Some(&mut progress))?;
-        // Items marked "Em desenvolvimento": the list is patched (the control date of the
-        // others is patched by the interface, not versioned).
-        let patch = items_patch(g, &r.marked_views)?;
+        // Items marked "Em desenvolvimento" and the revision the export closed (GIANO-23): the
+        // list is patched (the control date of the others is patched by the interface, not
+        // versioned).
+        let project_id = g.projects().require(&project_code)?.id;
+        let patch = Some(project_patch(g, project_id, r.marked_views.clone(), Vec::new())?);
         let value = ExportOutcome {
             path: r.path,
             summary: r.summary,
@@ -1014,17 +1028,20 @@ pub async fn export_claude(
     include_unassigned: bool,
     note_ids: Option<Vec<i64>>,
     group_id: Option<i64>,
-) -> CmdResult<ExportOutcome> {
-    read(&app, move |g| {
+) -> CmdResult<Patched<ExportOutcome>> {
+    // A writer: the export closes the open revision (a milestone, GIANO-23).
+    run(&app, move |g| {
         let opts = ClaudeOptions { since, all_notes, include_unassigned, note_ids, output: None, group_id };
         let r = g.exports().export_claude(&project_code, &opts)?;
-        Ok(ExportOutcome {
+        let project_id = g.projects().require(&project_code)?.id;
+        let value = ExportOutcome {
             path: r.path,
             summary: r.summary,
             marked: vec![],
             control_dated: 0,
             content: Some(r.content),
-        })
+        };
+        Ok(Patched { value, patch: Some(project_patch(g, project_id, Vec::new(), Vec::new())?) })
     })
     .await
 }
@@ -1409,25 +1426,17 @@ async fn giano_tools(app: &AppHandle, project_id: i64, chat_id: i64) -> CmdResul
     Ok((path, env))
 }
 
-fn start_session(app: &AppHandle, project_id: i64, chat_id: i64, opts: StartOptions<'_>) -> CmdResult<Arc<Session>> {
+fn start_session(app: &AppHandle, _project_id: i64, chat_id: i64, opts: StartOptions<'_>) -> CmdResult<Arc<Session>> {
     let (session, streams) = Session::start(opts)?;
     app.state::<AppState>().chats.lock().unwrap_or_else(|e| e.into_inner()).insert(chat_id, session.clone());
     let events = app.clone();
     let reader = session.clone();
-    // The revision the Giano tools opened in an answer is closed when the answer ends.
-    let close_revision = move |app: &AppHandle, number: i64| {
-        let _ = tauri::async_runtime::block_on(run(app, move |g| Ok(g.chats().close_chat_revision(project_id, number)?)));
-    };
+    // GIANO-23: the changes of the Giano tools go into the project's open revision of the day
+    // (no revision of the chat to close when the answer ends).
     std::thread::spawn(move || {
         let exit = reader.read(streams, &mut |event| {
-            if let ChatEvent::Result { chat_revision: Some(number), .. } = &event {
-                close_revision(&events, *number);
-            }
             let _ = events.emit("chat", ChatEventPayload { chat_id, event });
         });
-        if let Some(number) = exit.chat_revision {
-            close_revision(&events, number);
-        }
         let state = events.state::<AppState>();
         {
             let mut chats = state.chats.lock().unwrap_or_else(|e| e.into_inner());
@@ -1463,6 +1472,7 @@ pub async fn chat_send(
     title: Option<String>,
     group_id: Option<i64>,
     cited_groups: Option<Vec<i64>>,
+    model: Option<String>,
 ) -> CmdResult<ProjectChat> {
     let typed = text.trim().to_string();
     let cited_groups = cited_groups.unwrap_or_default();
@@ -1491,7 +1501,17 @@ pub async fn chat_send(
         let cwd = plan.cwd.to_string_lossy().into_owned();
         // Linked first: the chat must exist when the first events arrive.
         let (sid, first, dir) = (session_id.clone(), title_source, cwd.clone());
-        let chat = run(&app, move |g| Ok(g.chats().create(project_id, &sid, &first, &dir, group_id)?)).await?;
+        // The model chosen before the first message (GIANO-29) is kept with the chat.
+        let model = giano_core::services::chats::valid_model(model.as_deref())?;
+        let chosen = model.clone();
+        let chat = run(&app, move |g| {
+            let chat = g.chats().create(project_id, &sid, &first, &dir, group_id)?;
+            Ok(match chosen {
+                Some(m) => g.chats().set_model(chat.id, Some(&m))?,
+                None => chat,
+            })
+        })
+        .await?;
         let tools = giano_tools(&app, project_id, chat.id).await;
         let started = (|| -> CmdResult<()> {
             let (config, env) = tools?;
@@ -1506,6 +1526,7 @@ pub async fn chat_send(
                     session_id: &session_id,
                     resume: false,
                     mode: &mode,
+                    model: model.as_deref(),
                     system_prompt: &prompt,
                     mcp_config: Some(&config),
                     env,
@@ -1548,6 +1569,7 @@ pub async fn chat_send(
                     session_id: &chat.session_id,
                     resume: true,
                     mode: &mode,
+                    model: chat.model.as_deref(),
                     system_prompt: &prompt,
                     mcp_config: Some(&config),
                     env,
@@ -1569,12 +1591,20 @@ pub async fn chat_send(
 /// Answer a permission request: `allow`, `always` (this chat) or `deny`. Returns the new
 /// permission mode when the answer changed it.
 #[tauri::command]
-pub fn chat_permission(app: AppHandle, chat_id: i64, request_id: String, decision: String) -> CmdResult<Option<String>> {
+pub fn chat_permission(
+    app: AppHandle,
+    chat_id: i64,
+    request_id: String,
+    decision: String,
+    answers: Option<Vec<String>>,
+) -> CmdResult<Option<String>> {
     let session = live_session(&app, chat_id)
         .ok_or_else(|| CmdError::new("validation", "O Claude Code deste chat já foi encerrado."))?;
-    let decision = match decision.as_str() {
-        "always" => Decision::Always,
-        "deny" => Decision::Deny,
+    let decision = match (decision.as_str(), answers) {
+        // Claude's questions (GIANO-28): "Responder" sends the answers, "Dispensar" denies.
+        ("answers", Some(answers)) => Decision::Answers(answers),
+        ("always", _) => Decision::Always,
+        ("deny", _) => Decision::Deny,
         _ => Decision::Allow,
     };
     Ok(session.answer(&request_id, decision)?)
@@ -1586,6 +1616,22 @@ pub fn chat_interrupt(app: AppHandle, chat_id: i64) -> CmdResult<()> {
         s.interrupt()?;
     }
     Ok(())
+}
+
+/// The model of a chat (GIANO-29): kept with the chat (`--model` when its process starts)
+/// and, when the process is running and not answering, changed at once (`set_model`).
+#[tauri::command]
+pub async fn chat_set_model(app: AppHandle, chat_id: i64, model: Option<String>) -> CmdResult<ProjectChat> {
+    if let Some(s) = live_session(&app, chat_id) {
+        if s.is_busy() {
+            return Err(CmdError::new("validation", "Espere a resposta terminar para trocar o modelo."));
+        }
+    }
+    let chat = run(&app, move |g| Ok(g.chats().set_model(chat_id, model.as_deref())?)).await?;
+    if let Some(s) = live_session(&app, chat_id) {
+        s.set_model(chat.model.as_deref())?;
+    }
+    Ok(chat)
 }
 
 /// Permission mode of an open chat (a chat without a process gets it when it starts).
@@ -1833,7 +1879,7 @@ pub async fn restart_giano(
     }
     let current = current_exe()?;
     let running = crate::build_info();
-    let (dest, old) = blocking(move || {
+    let (dest, old, cli) = blocking(move || {
         let new_exe = self_update::built_exe(&repo);
         let built = self_update::read_build(&new_exe)?;
         if built == running {
@@ -1841,7 +1887,10 @@ pub async fn restart_giano(
         }
         let dest = self_update::install_path(&current);
         let old = self_update::install(&new_exe, &dest)?;
-        Ok((dest, old))
+        // The `giano` CLI from the same code (GIANO-27), never blocking the update. A debug
+        // build (`npm run tauri dev`) reinstalls nothing.
+        let cli = if cfg!(debug_assertions) { self_update::CliUpdate::NotInstalled } else { self_update::install_cli(&repo) };
+        Ok((dest, old, cli))
     })
     .await?;
     let startup = Startup {
@@ -1851,6 +1900,11 @@ pub async fn restart_giano(
         mode,
         message,
         updated: true,
+        cli_updated: cli == self_update::CliUpdate::Updated,
+        cli_error: match cli {
+            self_update::CliUpdate::Failed(why) => Some(why),
+            _ => None,
+        },
     };
     if let Err(e) = self_update::launch_detached(&dest, &startup.to_args()) {
         self_update::undo_install(&dest, old.as_deref());
@@ -1930,14 +1984,32 @@ pub async fn release_pull(app: AppHandle) -> CmdResult<release::ReleasePlan> {
 /// release workflow publishes it. Undone locally when the push fails.
 #[tauri::command]
 pub async fn release_create(app: AppHandle, version: String) -> CmdResult<release::ReleaseResult> {
-    let repo = require_release_repo(&app).await?;
+    let (code, repo) = giano_release_repo(&app).await?.ok_or_else(|| {
+        CmdError::new(
+            "validation",
+            "Nenhum projeto tem o repositório do Giano configurado neste computador (Repositório do projeto).",
+        )
+    })?;
     let events = app.clone();
-    blocking(move || {
+    let done = blocking(move || {
         let mut step = 0;
         Ok(release::release(&repo, &version, &mut |msg| {
             step += 1;
             emit_progress(&events, msg, step, 3);
         })?)
     })
-    .await
+    .await?;
+    // A new version is a milestone (GIANO-23): the open revision of the released project
+    // closes as "Versão X.Y.Z". The version is out already: a failure here is not an error.
+    let summary = format!("Versão {}", done.version);
+    let _ = run(&app, move |g| {
+        if let Some(p) = g.projects().get_by_code(&code)? {
+            if p.active {
+                g.items().close_for(p.id, &summary)?;
+            }
+        }
+        Ok(())
+    })
+    .await;
+    Ok(done)
 }

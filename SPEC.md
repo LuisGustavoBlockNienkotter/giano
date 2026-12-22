@@ -56,8 +56,8 @@ Cada projeto tem a sua lista. Cada item tem:
   vários itens). O endereço é guardado sem o resto do caminho (`.../pull/12/files` →
   `.../pull/12`) e aparece como `dono/repo#12`.
 - Ao vincular, os itens que ainda não estavam feitos (Aberto, Em análise, Aprovado, Em
-  desenvolvimento) passam **automaticamente para Desenvolvido**, numa revisão só ("PR
-  dono/repo#12…", ou dentro da revisão aberta). Concluídos e descartados ficam como estão.
+  desenvolvimento) passam **automaticamente para Desenvolvido**, na revisão aberta do
+  projeto (o evento do item diz "pelo PR"). Concluídos e descartados ficam como estão.
   Dá para só vincular sem mudar o status (CLI `--manter-status`).
 - O vínculo em si **não é versionado** (como a data de controle): não gera revisão e vale
   para todas as revisões. Desvincular não muda o status. Item arquivado não recebe PR.
@@ -204,8 +204,8 @@ Cada projeto tem a sua lista. Cada item tem:
 - **Arquivamento automático** (GIANO-4), configurado por projeto (no banco, compartilhado):
   Desativado (padrão), 7 dias, 15 dias, 30 dias, 3 meses (90) ou 6 meses (180). Itens em
   **Concluído** (não Descartado nem Desenvolvido; adendos contam como itens próprios) há
-  mais tempo que o prazo são arquivados juntos numa revisão só ("Arquivamento automático: N
-  itens", ou na revisão aberta). O prazo conta da revisão em que o item passou para Concluído
+  mais tempo que o prazo são arquivados juntos na revisão aberta (evento "arquivamento
+  automático"). O prazo conta de quando o item passou para Concluído
   (editar o texto não reinicia; restaurar um item concluído reinicia a contagem). Roda no app
   desktop ao carregar a lista atual do projeto (abrir o projeto, F5, reconectar, depois da
   checagem do repositório ou do Claude mexer nos itens pelo chat), com uma query só; depois
@@ -231,14 +231,51 @@ Cada projeto tem a sua lista. Cada item tem:
 - Na TUI, `d` cria um adendo do item selecionado (começa como Ajuste, com prioridade,
   dificuldade e tags do original); no editor, `ctrl+o` mostra o original.
 
+### Lista de itens no app desktop (GIANO-24, GIANO-25, GIANO-26)
+- **Botões flutuantes**, da esquerda para a direita: "Atualizar repositório" (o mesmo
+  "Atualizar e verificar" da tela Repositório: pull, resumo do Claude e o painel da
+  verificação no fim; mostra que está rodando e não dispara duas vezes; sem pasta do
+  repositório neste computador, abre a tela Repositório para vinculá-la), "Novo chat" (a
+  tela de chat com uma conversa nova) e "Novo item". Exportar para o Claude/HTML ficam no
+  menu e nos atalhos `C` e `X`.
+- **Filtros**: só o campo de texto e um ícone de filtro que abre um painel com Tipo,
+  Status, Prioridade, Dificuldade, Tag, Grupo, PR mergeado, Ocultar
+  concluídos/descartados e Agrupar por grupo (seções); o ícone mostra quantos estão
+  ativos, e o painel tem "Limpar filtros".
+- **Detalhe do item** (na lista e na tela do grupo): o grupo do item em destaque abaixo do
+  título (cor, código, nome; clicar abre o grupo); os dados numa linha e as tags na linha
+  de baixo; Arquivar/Restaurar só com ícone, ao lado da lixeira (`Z`). A largura do painel
+  é ajustável arrastando a borda esquerda (mínimo e máximo; guardada neste computador, a
+  mesma na lista e no grupo).
+- **Editor do item**: mostra o grupo e os PRs (próprios e do grupo, com o status do
+  GitHub), só leitura; clicar abre o grupo ou o PR. Um item existente abre com o texto
+  renderizado; "Escrever" ou um duplo clique no texto passa a editar. Item novo e adendo
+  abrem editando. Modos: Escrever e Visualizar.
+
 ### Revisões da lista (requisito central)
-- **Toda alteração na lista de um projeto gera uma nova revisão**: criar, editar,
-  excluir ou mudar status, prioridade ou tags de qualquer item.
-- Uma edição gera uma revisão apenas ao ser salva, nunca a cada tecla. Salvar sem
-  mudança real não gera revisão.
+- **Revisões são marcos** (GIANO-23): o projeto tem sempre uma revisão aberta, e toda
+  alteração (criar, editar, excluir, mudar status, prioridade ou tags, arquivar, restaurar,
+  adendos, PRs, chat, verificação do repositório, arquivamento automático) entra nela.
+- Uma edição entra na revisão apenas ao ser salva, nunca a cada tecla. Salvar sem
+  mudança real não muda nada.
+- A revisão aberta só fecha em quatro casos:
+  1. **Virada do dia**: na primeira alteração (ou ao carregar o projeto) num dia local
+     posterior ao da abertura da revisão aberta: com alterações, ela fecha datada da última
+     alteração com o resumo "Alterações de DD/MM/AAAA" e outra abre; vazia, só recomeça a
+     contagem do dia. A checagem vai na mesma transação, sem consulta a mais.
+  2. **Exportação** HTML ou Claude: as marcações entram na revisão aberta e ela fecha como
+     "Exportação HTML" / "Exportação Claude"; o arquivo mostra o número dela. Sem nenhuma
+     alteração, vale a última revisão fechada e nada é criado.
+  3. **Fechamento manual** (desktop ou `giano revisao fechar`), com resumo opcional.
+  4. **Versão nova** (`giano versao nova` / Configurações → Versão): fecha como
+     "Versão X.Y.Z" no projeto do repositório lançado.
 - A numeração das revisões é sequencial por projeto (Rev. 1, 2, 3…). Cada revisão
-  guarda data/hora e um resumo automático da mudança
+  guarda data/hora, um resumo e uma linha por item alterado
   (ex.: "MERC-12: prioridade Alta → Média").
+- **Eventos do item** (`item_events`): cada alteração grava um evento (criado, status de →
+  para, arquivado, restaurado, editado), com data/hora, origem (manual, chat, PR,
+  exportação, arquivamento automático, verificação do repositório, CLI) e a revisão, mesmo
+  quando a versão da revisão aberta é reescrita ou desfeita. É o que a linha do tempo mostra.
 - Implemente com **versionamento temporal, só por inserção** (append-only):
   - `items` guarda a identidade estável (id, project_id, numero)
   - `item_versions` guarda o conteúdo, com `rev_inicio` e `rev_fim`
@@ -249,23 +286,21 @@ Cada projeto tem a sua lista. Cada item tem:
     `rev_inicio <= N AND (rev_fim IS NULL OR rev_fim > N)`
   - As tags ficam ligadas à versão do item, não ao item.
   - Cada alteração roda numa única transação.
-- **Uma revisão pode ter N alterações** (um bloco de mudanças vira uma revisão só):
-  - **Revisão aberta**: abro uma revisão no projeto (desktop ou `giano revisao abrir`);
-    toda alteração seguinte, de qualquer tela ou computador, entra nela até eu fechá-la
-    (`giano revisao fechar`) com um resumo opcional. Ao fechar, ela recebe a data do
-    fechamento; uma revisão aberta sem alterações é descartada. Só uma aberta por projeto,
-    e ela é sempre a última.
-  - Operações em lote (status de vários itens selecionados, exportação HTML com
-    "Em desenvolvimento") geram uma revisão só, mesmo sem revisão aberta.
+- **Uma revisão tem N alterações**:
+  - **Revisão aberta**: toda alteração, de qualquer tela ou computador, entra nela. Só uma
+    aberta por projeto, e ela é sempre a última; `giano revisao abrir` continua aceito (mostra
+    a aberta ou abre uma). Ao fechar, ela recebe a data do fechamento; uma revisão sem
+    alterações é descartada.
   - A revisão guarda só o **estado final** de cada item: alterar o mesmo item de novo
     reescreve a versão daquela revisão, e um item que volta ao que era sai da revisão.
   - Cada revisão tem uma linha por item alterado (`revision_changes`, ex.:
     "MERC-12: prioridade Alta → Média"), mostrada no histórico e no HTML.
 - **Linha do tempo do item** (app desktop, GIANO-12): no detalhe do item, a seção
-  "Linha do tempo" (recolhida por padrão; só consulta o banco quando aberta) lista cada
-  revisão em que o item tem uma versão nova, sem diff: número, data/hora, o resumo do bloco
-  (quando não é a própria linha do item) e o que mudou em poucas palavras ("Criado",
-  "Status Aberto → Em desenvolvimento", "Arquivado", "Restaurado", "Excluído"...). Os PRs
+  "Linha do tempo" (recolhida por padrão; só consulta o banco quando aberta) lista os
+  eventos do item, sem diff: número da revisão, data/hora, a origem ("pelo chat", "pelo
+  PR"...) e o que mudou em poucas palavras ("Criado", cada passo "Status Aberto → Em
+  desenvolvimento", "Arquivado", "Restaurado", "Editado" uma vez por revisão). Revisões
+  antigas, sem eventos, continuam vindo das versões ("Excluído" também). Os PRs
   vinculados entram pela data da vinculação, sem revisão; a data de controle (sem data de
   alteração) fica de fora. Clicar no número abre a lista naquela revisão.
 - **Por padrão a TUI mostra sempre a última revisão.** Posso escolher uma revisão
@@ -395,11 +430,8 @@ Só no app desktop (a TUI está congelada). Tela "Repositório" de cada projeto,
   mesmo menu de status da tecla `S` ("Mudar status de MERC-33.1"). Quando o Claude diz
   "resolve", "Concluído" aparece destacado como sugestão ("avanca": Em desenvolvimento),
   nunca aplicado sozinho.
-- As mudanças de status feitas a partir de uma verificação ficam agrupadas numa revisão
-  só: na primeira, se o projeto não tem revisão aberta, o app abre uma; ao fechar o painel
-  da verificação, ele a fecha com o resumo "Pull abc1234..def5678". Se eu já tinha uma
-  revisão aberta, as mudanças entram nela e ela continua aberta (só pode haver uma por
-  projeto).
+- As mudanças de status feitas a partir de uma verificação entram na revisão aberta do
+  projeto, com a origem "pela verificação do repositório" nos eventos.
 - GitHub: não é necessário (o `git` local faz o pull com as minhas credenciais). A URL do
   remote (GitHub, GitLab ou Bitbucket) só serve para abrir os commits no site, sem API.
 - CLI: sem comando novo por enquanto; a migração V6 vai para os dois lados para o CLI não
@@ -477,9 +509,29 @@ Claude trabalha no repositório vinculado ao projeto.
 - Detalhes da etapa 1: o processo de um chat fica aberto enquanto ele está na tela; abrir
   outro chat ou sair da tela o encerra (no fim da resposta, se estiver respondendo), e a
   próxima mensagem o retoma com `--resume`. Um chat novo nasce com `--session-id` (o
-  vínculo é gravado antes da resposta). `AskUserQuestion` fica desligada (o Claude pergunta
-  no texto). "Sempre neste chat" segue a sugestão do Claude Code (uma regra para o comando
+  vínculo é gravado antes da resposta). "Sempre neste chat" segue a sugestão do Claude Code (uma regra para o comando
   ou o modo Aceitar edições). Aprovar um plano volta o modo para Auto (o padrão).
+- **Modelo do chat** (GIANO-29): ao lado do modo de permissão, um seletor mostra o modelo
+  em uso (o que o Claude Code informa no início e a cada troca) e deixa trocá-lo a qualquer
+  momento fora de uma resposta (durante a resposta fica desativado): com o processo aberto,
+  vai como `set_model`, sem reiniciar; a escolha fica guardada no chat
+  (`project_chats.model`, migração 0015) e o processo seguinte começa com `--model` (também
+  com `--resume`). Um chat novo começa com o padrão ou com o modelo escolhido antes da
+  primeira mensagem. A lista vem do Claude Code (resposta ao `initialize`), com "Padrão";
+  sem processo aberto ainda, os apelidos Padrão, Opus, Sonnet e Haiku. Quando o modelo das
+  respostas muda no meio da conversa, ela mostra uma linha discreta "Modelo: X" (ao vivo e
+  no histórico). Fora: esforço de raciocínio e o modelo do `claude -p`.
+- **Perguntas do Claude** (GIANO-28): o `AskUserQuestion` é liberado e chega como um
+  pedido de permissão (`can_use_tool`, em qualquer modo). No lugar do cartão de permissão,
+  o chat mostra as perguntas (cabeçalho, texto, opções com descrição), de escolha única
+  (rádio) ou múltipla (caixas), sempre com "Outro" (texto livre, que se soma às escolhas
+  da múltipla). "Responder" (Enter) fica ativo com todas respondidas; os números escolhem a
+  opção da pergunta atual. A resposta vai como `allow` com o input original mais
+  `answers` (pergunta → resposta; várias escolhas unidas por ", "). "Dispensar" nega com
+  "O usuário preferiu não responder: continue sem essas respostas ou pergunte no texto."
+  A pergunta continua pendente ao trocar de chat. Na conversa (ao vivo e no histórico)
+  fica um bloco "Pergunta" com as perguntas e as respostas (ou "sem resposta"), fora do
+  painel de comandos. O `claude -p` da verificação continua sem perguntas.
 - **A mesma sessão em dois lugares** (no Giano e no app do Claude ao mesmo tempo) pode
   embaralhar a conversa. Se o `.jsonl` mudou por fora desde a última leitura, o Giano
   recarrega e avisa antes de enviar.
@@ -494,8 +546,8 @@ Claude trabalha no repositório vinculado ao projeto.
   arquivados sinalizados, só até fechar aquele `@`; sem nenhum em aberto ela aparece como
   "Nenhum item em aberto — Mostrar todos". O item citado vira um chip. Ao
   enviar, o Giano coloca o conteúdo atual do item (código, tipo, status, prioridade, tags
-  e texto) junto da mensagem, para o Claude não precisar buscar. No detalhe do item, o
-  botão "Citar no chat" leva o item para o chat aberto do projeto. `@` também cita um grupo
+  e texto) junto da mensagem, para o Claude não precisar buscar. Na barra de itens
+  selecionados, "Citar no chat" leva os itens para o chat aberto do projeto. `@` também cita um grupo
   inteiro (veja "Grupos de itens").
 - **Campo da mensagem**: Enter envia, Shift+Enter quebra a linha. Ctrl+Enter quebra a
   linha continuando listas (GIANO-11): numa linha `1. ` / `1) ` a nova começa com o próximo
@@ -520,11 +572,8 @@ Claude trabalha no repositório vinculado ao projeto.
   (passa para Desenvolvido). Não há excluir. Valores em português (`em-analise`, `alta`,
   `ajuste`) ou os guardados; códigos `MERC-12`, `MERC-12.1` ou só `12`. Item de outro
   projeto é recusado.
-- **Uma revisão por resposta**: a primeira alteração de uma resposta abre a revisão
-  "Chat: <título do chat>"; as seguintes entram nela, e o app a fecha quando a resposta
-  termina (ou quando o processo acaba no meio). Se eu já tinha uma revisão aberta no
-  projeto, as alterações entram nela e ela continua aberta. Uma resposta que não mudou
-  nada não deixa revisão.
+- As alterações do chat entram na revisão aberta do projeto (como qualquer outra), com a
+  origem "pelo chat" nos eventos dos itens.
 - Na conversa, as chamadas aparecem como "Giano · criar item" com o resultado em uma
   linha ("MERC-12 criado.", "MERC-3 → Aprovado."); o rodapé da resposta diz em que
   revisão entraram, e a lista de itens recarrega só quando algo mudou.
@@ -550,7 +599,7 @@ Claude trabalha no repositório vinculado ao projeto.
 3. **Feita.** Itens no chat. `@` no campo da mensagem abre a lista dos itens do projeto
    (por número `@33` / `@33.1`, código ou parte do título, sem acentos; setas e Enter/Tab
    escolhem, Esc fecha). O `@...` vira o código no texto e o item vira um chip acima do
-   campo (o ✕ tira). "Citar no chat" no detalhe do item e na barra de itens selecionados
+   campo (o ✕ tira). "Citar no chat" na barra de itens selecionados
    leva os itens como chips para o chat do projeto (o último aberto nele). Ao enviar, o
    conteúdo atual de cada item (o mesmo do "Copiar") vai no fim da mensagem, num bloco
    `<giano-itens>`; na conversa o bloco não aparece, só chips com os códigos (clicar abre o
@@ -614,6 +663,13 @@ código do Giano (`desktop/src-tauri/tauri.conf.json` com `app.giano.desktop`).
   novo espera o antigo sair, apaga as sobras, abre o projeto e o chat (com o mesmo modo de
   permissão), envia a mensagem, se houver, e avisa "Giano atualizado: <build>". Recusado
   com um chat respondendo, uma verificação do repositório ou um build em andamento.
+- **A CLI junto (GIANO-27):** depois de instalar o exe e antes de reabrir, se a CLI `giano`
+  deste computador foi instalada com `uv tool` (`uv tool list` tem `giano`), ela é
+  reinstalada do mesmo código: `uv tool install <repositório> --python 3.12 --reinstall`
+  (sem janela de console, com limite de tempo). Nunca bloqueia: sem uv ou com erro, o app
+  atualiza assim mesmo e, ao reabrir, avisa o motivo e o comando para rodar à mão (com
+  "Copiar comando"); deu certo, o aviso diz "Giano atualizado: <build>. CLI atualizada."
+  O `npm run tauri dev` não reinstala nada.
 - **Pelo chat (fluxo A):** o servidor MCP oferece `preparar_build_giano` (libera o exe em
   uso e diz o comando e a pasta) e `reiniciar_giano` (`mensagem_ao_voltar` opcional). O
   Claude roda o build; se falhar, o erro fica na conversa e nada fecha. `reiniciar_giano`

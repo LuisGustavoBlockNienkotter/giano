@@ -74,21 +74,28 @@ def create_demo(g: Giano) -> list[str]:
     loja = g.projects.create("LOJA", "Loja Virtual", LOJA_DESC)
     rh = g.projects.create("RH", "Portal de RH", RH_DESC)
 
-    loja_items = [g.items.create(loja.id, d) for d in LOJA_ITEMS]
-    rh_items = [g.items.create(rh.id, d) for d in RH_ITEMS]
+    # GIANO-23: a revision is a milestone; the demo closes one after each change so the
+    # sample projects have a history to browse.
+    def step(view=None, project=None):
+        g.items.close_revision((project or loja).id)
+        return view
+
+    loja_items = [step(g.items.create(loja.id, d)) for d in LOJA_ITEMS]
+    rh_items = [step(g.items.create(rh.id, d), rh) for d in RH_ITEMS]
 
     # Some history on LOJA: priority change, status changes, tags, an edit and a deletion.
-    g.items.set_priority(loja_items[2].item_id, HIGH)
-    g.items.set_status(loja_items[0].item_id, ItemStatus.IN_PROGRESS)
-    g.items.set_tags(loja_items[4].item_id, ("integração", "erp", "noturno"))
+    step(g.items.set_priority(loja_items[2].item_id, HIGH))
+    step(g.items.set_status(loja_items[0].item_id, ItemStatus.IN_PROGRESS))
+    step(g.items.set_tags(loja_items[4].item_id, ("integração", "erp", "noturno")))
     v = g.items.get(loja_items[5].item_id)
     g.items.update(
         v.item_id,
         replace(v.data, title="Busca tolerante a erros de digitação e sinônimos",
                 body=v.data.body + "\n\nIncluir sinônimos: \"argamassa\" ≈ \"massa\"."),
     )
-    g.items.delete(loja_items[6].item_id)
-    g.items.set_status(loja_items[1].item_id, ItemStatus.DONE)
+    step()
+    step(g.items.delete(loja_items[6].item_id))
+    step(g.items.set_status(loja_items[1].item_id, ItemStatus.DONE))
     # The freight item came back from testing with an adjustment: an addendum (LOJA-2.1)
     # keeps the original text intact and is managed on its own.
     g.items.create_addendum(
@@ -100,10 +107,11 @@ def create_demo(g: Giano) -> list[str]:
                  "- Converter as medidas antes de `peso_cubado`\n"
                  "- Testar com tubo de 6 m e telha colonial"),
     )
+    step()
     # An old decision, discarded and archived: out of the list, still kept.
-    g.items.set_status(loja_items[3].item_id, ItemStatus.DISCARDED)
-    g.items.archive(loja_items[3].item_id)
-    g.items.set_status(rh_items[2].item_id, ItemStatus.IN_PROGRESS)
+    step(g.items.set_status(loja_items[3].item_id, ItemStatus.DISCARDED))
+    step(g.items.archive(loja_items[3].item_id))
+    step(g.items.set_status(rh_items[2].item_id, ItemStatus.IN_PROGRESS), rh)
 
     today = date.today()
     n1 = g.notes.create(

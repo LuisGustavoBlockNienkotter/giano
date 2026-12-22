@@ -34,6 +34,7 @@ fn three(g: &giano_core::Giano, pid: i64) -> (ItemView, ItemView, ItemView) {
         )
         .unwrap();
     let c = g.items().create(pid, &make("Outro"), None).unwrap();
+    cut(g, pid); // rev 1
     (a, b, c)
 }
 
@@ -48,7 +49,7 @@ fn archive_creates_revision_and_keeps_content() {
     let archived = g.items().archive(b.item_id).unwrap();
     assert_eq!(archived.rev_start, before + 1);
     assert_eq!(archived.data, ItemData { archived: true, ..b.data.clone() });
-    assert_eq!(g.items().revisions(p.id).unwrap()[0].summary, "MERC-2: arquivado");
+    assert_eq!(cut(&g, p.id).unwrap().summary, "MERC-2: arquivado");
     assert_eq!(codes(&g.items().list_items(p.id, None, Archived::No).unwrap()), ["MERC-1", "MERC-3"]);
     assert_eq!(codes(&g.items().list_items(p.id, None, Archived::Only).unwrap()), ["MERC-2"]);
     assert_eq!(g.items().list_items(p.id, None, Archived::Any).unwrap().len(), 3);
@@ -61,13 +62,14 @@ fn unarchive_restores_and_double_operations_are_refused() {
     let p = project(&g);
     let (a, b, _) = three(&g, p.id);
     g.items().archive(b.item_id).unwrap();
+    cut(&g, p.id);
     let rev = g.items().latest_revision(p.id).unwrap();
     assert!(err_msg(g.items().archive(b.item_id)).contains("já está arquivado"));
     assert!(err_msg(g.items().unarchive(a.item_id)).contains("não está arquivado"));
     assert_eq!(g.items().latest_revision(p.id).unwrap(), rev);
     let restored = g.items().unarchive(b.item_id).unwrap();
     assert_eq!(restored.data, b.data);
-    assert_eq!(g.items().revisions(p.id).unwrap()[0].summary, "MERC-2: restaurado do arquivo");
+    assert_eq!(cut(&g, p.id).unwrap().summary, "MERC-2: restaurado do arquivo");
 }
 
 #[test]
@@ -86,7 +88,9 @@ fn archive_many_one_revision_and_restore_many() {
     assert_eq!(changed.iter().map(|v| v.rev_start).collect::<Vec<_>>(), [before + 1, before + 1]);
     // All of them in one write (GIANO-15.1): the progress goes from 0 to the total.
     assert_eq!(seen, [(0, 2), (2, 2)]);
-    assert_eq!(g.items().revisions(p.id).unwrap()[0].summary, "2 itens arquivados");
+    // Into the open revision (GIANO-23); closed by hand, more than one change is counted.
+    assert!(g.items().revisions(p.id).unwrap()[0].is_open);
+    assert_eq!(cut(&g, p.id).unwrap().summary, "2 itens alterados");
     assert_eq!(codes(&g.items().list_items(p.id, None, Archived::No).unwrap()), ["MERC-2"]);
     assert_eq!(codes(&g.items().list_items(p.id, None, Archived::Only).unwrap()), ["MERC-1", "MERC-3"]);
     // Already archived items are skipped; nothing to change: no revision.
@@ -95,10 +99,10 @@ fn archive_many_one_revision_and_restore_many() {
     // Mixed: only the one that changes; a single change keeps its own description.
     let changed = g.items().set_archived_many(&[a.item_id, b.item_id], true, None).unwrap();
     assert_eq!(codes(&changed), ["MERC-2"]);
-    assert_eq!(g.items().revisions(p.id).unwrap()[0].summary, "MERC-2: arquivado");
+    assert_eq!(cut(&g, p.id).unwrap().summary, "MERC-2: arquivado");
     let restored = g.items().set_archived_many(&[a.item_id, b.item_id, c.item_id], false, None).unwrap();
     assert_eq!(codes(&restored), ["MERC-1", "MERC-2", "MERC-3"]);
-    assert_eq!(g.items().revisions(p.id).unwrap()[0].summary, "3 itens restaurados do arquivo");
+    assert_eq!(cut(&g, p.id).unwrap().summary, "3 itens alterados");
     assert_eq!(restored[1].data, b.data);
     assert!(g.items().list_items(p.id, None, Archived::Only).unwrap().is_empty());
 }
@@ -157,6 +161,7 @@ fn diff_shows_archiving() {
     let (_, b, _) = three(&g, p.id);
     let base = g.items().latest_revision(p.id).unwrap();
     g.items().archive(b.item_id).unwrap();
+    cut(&g, p.id);
     let rev = base + 1;
     let d = g.items().diff(p.id, base, rev, true).unwrap();
     assert_eq!(d.changed.iter().map(|c| c.code()).collect::<Vec<_>>(), ["MERC-2"]);
@@ -187,6 +192,7 @@ fn exports_leave_archived_items_out() {
     let p = project(&g);
     let (_, b, _) = three(&g, p.id);
     g.items().archive(b.item_id).unwrap();
+    cut(&g, p.id);
     let html = g.exports().html(&p, &HtmlOptions::default()).unwrap().html;
     assert!(!html.contains("Feito há tempos") && !html.contains("MERC-2"));
     assert!(html.contains("Ativo") && html.contains("Outro"));
@@ -260,13 +266,16 @@ fn existing_v1_database_gets_archived_column_and_addenda() {
 // ---------------------------------------------------------------- addenda
 
 fn original(g: &giano_core::Giano, pid: i64) -> ItemView {
-    g.items()
+    let v = g
+        .items()
         .create(
             pid,
             &make("Cálculo de frete").priority(Priority::High).difficulty(4).tags(&["frete"]).body("Texto **original** completo."),
             None,
         )
-        .unwrap()
+        .unwrap();
+    cut(g, pid); // rev 1
+    v
 }
 
 fn adj(title: &str) -> ItemData {
@@ -285,10 +294,7 @@ fn create_addendum_keeps_number_and_original() {
     assert_eq!(a.parent_code().as_deref(), Some("MERC-1"));
     assert_ne!(a.item_id, o.item_id);
     assert_eq!(a.rev_start, rev_before + 1);
-    assert_eq!(
-        g.items().revision(p.id, a.rev_start).unwrap().unwrap().summary,
-        "MERC-1.1 criado (adendo de MERC-1): Ajuste do frete"
-    );
+    assert_eq!(cut(&g, p.id).unwrap().summary, "MERC-1.1 criado (adendo de MERC-1): Ajuste do frete");
     assert_eq!(g.items().get(o.item_id, None).unwrap().unwrap().version_id, o.version_id);
     assert_eq!(g.items().parent(&a, None).unwrap().unwrap().item_id, o.item_id);
     assert_eq!(codes(&g.items().addenda(&o, None).unwrap()), ["MERC-1.1"]);
@@ -308,6 +314,7 @@ fn addendum_is_managed_independently() {
     let p = project(&g);
     let o = original(&g, p.id);
     let a = g.items().create_addendum(o.item_id, &adj("Ajuste do frete"), None).unwrap();
+    cut(&g, p.id);
     g.items().set_status(o.item_id, ItemStatus::Done).unwrap();
     g.items().archive(o.item_id).unwrap();
     let current = g.items().list_items(p.id, None, Archived::No).unwrap();
@@ -317,10 +324,9 @@ fn addendum_is_managed_independently() {
     assert!(g.items().update(a.item_id, &a.data).unwrap().is_none());
     assert_eq!(g.items().latest_revision(p.id).unwrap(), rev);
     let new = g.items().set_status(a.item_id, ItemStatus::InProgress).unwrap().unwrap();
-    assert_eq!(
-        g.items().revision(p.id, new.rev_start).unwrap().unwrap().summary,
-        "MERC-1.1: status Aberto → Em desenvolvimento"
-    );
+    let rev = g.items().revision(p.id, new.rev_start).unwrap().unwrap();
+    let line = rev.changes.iter().find(|c| c.item_id == a.item_id).unwrap();
+    assert_eq!(line.summary, "MERC-1.1: status Aberto → Em desenvolvimento");
     assert_eq!(g.items().create_addendum(o.item_id, &adj("mais um"), None).unwrap().code(), "MERC-1.2");
 }
 

@@ -396,6 +396,72 @@ pub fn wait_for_exit(pid: u32, timeout: Duration) {
 }
 
 // ---------------------------------------------------------------------------
+// The `giano` CLI (GIANO-27): reinstalled from the same code when the app updates
+// ---------------------------------------------------------------------------
+
+const CLI_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// What happened to the `giano` CLI when the app updated.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CliUpdate {
+    /// Not installed with `uv tool` on this computer: nothing to do.
+    NotInstalled,
+    Updated,
+    /// The app updated anyway; the message says why and gives the manual command.
+    Failed(String),
+}
+
+/// The command that reinstalls the CLI from `repo` (shown when it fails).
+pub fn cli_install_command(repo: &Path) -> String {
+    format!("uv tool install \"{}\" --python 3.12 --reinstall", repo.display())
+}
+
+/// `uv tool list` has the `giano` tool (a line "giano v0.3.0").
+pub fn lists_giano(uv_tool_list: &str) -> bool {
+    uv_tool_list.lines().any(|l| l.split_whitespace().next() == Some("giano"))
+}
+
+/// Reinstall the `giano` CLI from `repo` with `uv tool install <repo> --python 3.12
+/// --reinstall`, only when it was installed that way (`uv tool list` has it). No console
+/// window, with a timeout; never an error: a failure is `CliUpdate::Failed` with the reason.
+pub fn install_cli(repo: &Path) -> CliUpdate {
+    let manual = || cli_install_command(repo);
+    let Some(uv) = process::find_on_path("uv") else {
+        // Without uv there is no `uv tool` install to update, unless a `giano` is on the PATH.
+        return match process::find_on_path("giano") {
+            Some(_) => CliUpdate::Failed(format!("O uv não foi encontrado no PATH. Para atualizar a CLI: {}", manual())),
+            None => CliUpdate::NotInstalled,
+        };
+    };
+    let mut list = process::command(&uv);
+    list.args(["tool", "list"]);
+    match process::run(list, None, None, Duration::from_secs(30)) {
+        Ok(out) if out.success && lists_giano(&out.stdout) => {}
+        Ok(out) if out.success => return CliUpdate::NotInstalled,
+        Ok(out) => return CliUpdate::Failed(format!("uv tool list falhou: {}. Para atualizar a CLI: {}", first_line(&out.stderr), manual())),
+        Err(e) => return CliUpdate::Failed(format!("{e} Para atualizar a CLI: {}", manual())),
+    }
+    let mut install = process::command(&uv);
+    install.arg("tool").arg("install").arg(repo).args(["--python", "3.12", "--reinstall"]);
+    match process::run(install, None, None, CLI_TIMEOUT) {
+        Ok(out) if out.success => CliUpdate::Updated,
+        Ok(out) => {
+            let why = last_line(&out.stderr).or_else(|| last_line(&out.stdout)).unwrap_or_else(|| format!("código {:?}", out.code));
+            CliUpdate::Failed(format!("A reinstalação da CLI falhou ({why}). Para atualizar à mão: {}", manual()))
+        }
+        Err(e) => CliUpdate::Failed(format!("{e} Para atualizar a CLI à mão: {}", manual())),
+    }
+}
+
+fn first_line(text: &str) -> String {
+    text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("sem mensagem").to_string()
+}
+
+fn last_line(text: &str) -> Option<String> {
+    text.lines().map(|l| strip_ansi(l).trim().to_string()).filter(|l| !l.is_empty()).last()
+}
+
+// ---------------------------------------------------------------------------
 // How the app was opened after an update
 // ---------------------------------------------------------------------------
 
@@ -410,6 +476,10 @@ pub struct Startup {
     pub message: Option<String>,
     /// Opened by an update (`--atualizado`).
     pub updated: bool,
+    /// The `giano` CLI was reinstalled with the update (`--cli-atualizada`, GIANO-27).
+    pub cli_updated: bool,
+    /// The CLI reinstall failed (`--erro-cli <mensagem>`): the warning shown on reopening.
+    pub cli_error: Option<String>,
 }
 
 impl Startup {
@@ -422,6 +492,8 @@ impl Startup {
             mode: value("--modo").filter(|m| !m.is_empty()),
             message: value("--mensagem").filter(|m| !m.trim().is_empty()),
             updated: args.iter().any(|a| a == "--atualizado"),
+            cli_updated: args.iter().any(|a| a == "--cli-atualizada"),
+            cli_error: value("--erro-cli").filter(|m| !m.trim().is_empty()),
         }
     }
 
@@ -438,8 +510,12 @@ impl Startup {
         push("--chat", self.chat_id.map(|c| c.to_string()));
         push("--modo", self.mode.clone());
         push("--mensagem", self.message.clone());
+        push("--erro-cli", self.cli_error.clone());
         if self.updated {
             args.push("--atualizado".into());
+        }
+        if self.cli_updated {
+            args.push("--cli-atualizada".into());
         }
         args
     }

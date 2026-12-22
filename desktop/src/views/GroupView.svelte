@@ -43,6 +43,7 @@
   import Markdown from "../lib/components/Markdown.svelte";
   import ItemCells from "../lib/components/ItemCells.svelte";
   import ItemDetail from "./ItemDetail.svelte";
+  import ResizeHandle, { savedWidth, DETAIL_WIDTH } from "../lib/components/ResizeHandle.svelte";
   import type { GroupColor, GroupData, ItemView, PriorityValue, ProjectChat } from "../lib/types";
 
   let { groupId }: { groupId: number } = $props();
@@ -275,6 +276,10 @@
     { label: "Controle", class: "w-[76px]" },
     { label: "Status", class: "w-[144px]" },
   ];
+
+  // Width of the detail panel (GIANO-26): resizable, saved per computer, shared with the
+  // list / the group screen.
+  let detailWidth = $state(savedWidth(DETAIL_WIDTH.key, DETAIL_WIDTH.initial));
 </script>
 
 <svelte:window
@@ -645,7 +650,17 @@
         </div>
       </div>
 
-      <section class="w-[40%] max-w-[620px] min-w-[340px] border-l border-zinc-200/80 bg-white dark:border-zinc-800 dark:bg-zinc-900/40">
+      <section class="relative shrink-0 border-l border-zinc-200/80 bg-white dark:border-zinc-800 dark:bg-zinc-900/40" style="width: {detailWidth}px">
+        <ResizeHandle
+          bind:width={detailWidth}
+          edge="left"
+          storageKey={DETAIL_WIDTH.key}
+          initial={DETAIL_WIDTH.initial}
+          min={DETAIL_WIDTH.min}
+          max={DETAIL_WIDTH.max}
+          maxFraction={DETAIL_WIDTH.maxFraction}
+          label="Largura do detalhe do item"
+        />
         {#if selected}
           {#key selected.item_id}
             <ItemDetail item={selected} />

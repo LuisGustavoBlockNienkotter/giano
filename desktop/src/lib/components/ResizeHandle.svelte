@@ -4,13 +4,17 @@
     const v = Number(localStorage.getItem(key));
     return Number.isFinite(v) && v > 0 ? v : fallback;
   }
+
+  /** Width of the item detail panel (GIANO-26), the same in the list and in a group. */
+  export const DETAIL_WIDTH = { key: "giano.detailWidth", initial: 460, min: 340, max: 900, maxFraction: 0.6 } as const;
 </script>
 
 <script lang="ts">
   // Drag handle on the right edge of a sidebar (GIANO-20): the width follows the pointer,
   // double click goes back to the default, ←/→ adjust it from the keyboard. The width is kept
   // between `min` and `maxFraction` of the window (also when the window is resized) and saved
-  // in `localStorage` under `storageKey`.
+  // in `localStorage` under `storageKey`. `edge="left"` puts it on the left edge of a panel
+  // docked on the right (the item detail, GIANO-26): dragging left widens it.
   import { onMount } from "svelte";
 
   let {
@@ -21,6 +25,7 @@
     initial = 256,
     storageKey,
     label = "Redimensionar a barra lateral",
+    edge = "right",
   }: {
     width: number;
     min?: number;
@@ -29,7 +34,11 @@
     initial?: number;
     storageKey: string;
     label?: string;
+    edge?: "left" | "right";
   } = $props();
+
+  // +1: the width grows to the right; -1: to the left.
+  let dir = $derived(edge === "left" ? -1 : 1);
 
   let dragging = $state(false);
   let startX = 0;
@@ -72,7 +81,7 @@
   }
 
   function move(e: PointerEvent) {
-    if (dragging) set(startWidth + e.clientX - startX, false);
+    if (dragging) set(startWidth + dir * (e.clientX - startX), false);
   }
 
   function up(e: PointerEvent) {
@@ -84,8 +93,8 @@
 
   function keydown(e: KeyboardEvent) {
     const step = e.shiftKey ? 48 : 16;
-    if (e.key === "ArrowLeft") set(width - step);
-    else if (e.key === "ArrowRight") set(width + step);
+    if (e.key === "ArrowLeft") set(width - dir * step);
+    else if (e.key === "ArrowRight") set(width + dir * step);
     else if (e.key === "Home") set(min);
     else if (e.key === "End") set(limit);
     else if (e.key === "Enter") set(initial);
@@ -96,7 +105,7 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (a focusable separator is the ARIA pattern for a resizable splitter) -->
 <div
-  class="group absolute top-0 -right-[3px] bottom-0 z-10 w-1.5 cursor-col-resize outline-none"
+  class="group absolute top-0 {edge === 'left' ? '-left-[3px]' : '-right-[3px]'} bottom-0 z-10 w-1.5 cursor-col-resize outline-none"
   role="separator"
   aria-orientation="vertical"
   aria-label={label}

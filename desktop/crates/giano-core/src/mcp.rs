@@ -5,11 +5,10 @@
 //! starts it (stdio, `--mcp-config`) and speaks MCP: JSON-RPC 2.0, one message per line
 //! (`initialize`, `tools/list`, `tools/call`, `ping`).
 //!
-//! Changes follow the revision rules: the first change of an answer opens a revision
-//! "Chat: <title>" (unless the project already has an open revision, which is then used and
-//! left open); every result says which revision the change went into and whether this chat
-//! opened it (`revisao`, `revisao_do_chat`). The app closes that revision when the answer
-//! ends (`claude_session` reads those fields from the tool results).
+//! Changes follow the revision rules (GIANO-23): they go into the project's open revision of
+//! the day, like any other change, recorded in `item_events` with the source `chat`; every
+//! result says which revision the change went into (`revisao`; `revisao_do_chat` is always
+//! `false`: the chat no longer opens a revision of its own).
 //!
 //! Groups (GIANO-18, GIANO-22) and PR unlinking are not versioned: those tools open no
 //! revision; their results carry `"recarregar": true` instead, so the app reloads the
@@ -59,9 +58,8 @@ const RELOADS: [&str; 10] = [
 pub struct Server<'g> {
     g: &'g Giano,
     project_id: i64,
+    #[allow(dead_code)] // the chat the server works for (kept for the tools that may need it)
     chat_id: Option<i64>,
-    /// The revision this chat opened (closed by the app at the end of the answer).
-    opened: Option<i64>,
     /// The build of the running app (the server is the same executable): with it, a project
     /// whose repository is the Giano itself gets the tools to build and restart the app.
     running: Option<BuildInfo>,
@@ -71,6 +69,7 @@ pub struct Server<'g> {
 pub fn serve(
     g: &Giano,
     project_id: i64,
+    #[allow(dead_code)] // the chat the server works for (kept for the tools that may need it)
     chat_id: Option<i64>,
     running: Option<BuildInfo>,
     input: impl BufRead,
@@ -97,7 +96,7 @@ pub fn serve(
 
 impl<'g> Server<'g> {
     pub fn new(g: &'g Giano, project_id: i64, chat_id: Option<i64>) -> Self {
-        Server { g, project_id, chat_id, opened: None, running: None }
+        Server { g, project_id, chat_id, running: None }
     }
 
     /// The build of the running app (enables the update tools in the Giano's own repository).
@@ -167,20 +166,17 @@ impl<'g> Server<'g> {
         let empty = json!({});
         let args = if args.is_object() { args } else { &empty };
         let changes = CHANGES.contains(&name);
-        let mut revision = None;
-        let outcome = (|| -> Result<Json> {
-            if changes {
-                revision = Some(self.revision()?);
-            }
-            self.run(name, args)
-        })();
-        let (mut body, is_error) = match outcome {
+        self.g.set_source("chat");
+        let (mut body, is_error) = match self.run(name, args) {
             Ok(body) => (body, false),
             Err(e) => (json!({"erro": e.to_string()}), true),
         };
-        if let (Some((number, ours)), Some(obj)) = (revision, body.as_object_mut()) {
-            obj.insert("revisao".into(), json!(number));
-            obj.insert("revisao_do_chat".into(), json!(ours));
+        if changes && !is_error {
+            let number = self.g.items().latest_revision(self.project_id).unwrap_or(0);
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("revisao".into(), json!(number));
+                obj.insert("revisao_do_chat".into(), json!(false));
+            }
         }
         if !is_error && RELOADS.contains(&name) {
             if let Some(obj) = body.as_object_mut() {
@@ -196,23 +192,6 @@ impl<'g> Server<'g> {
 
     fn project(&self) -> Result<Project> {
         self.g.projects().get(self.project_id)?.ok_or_else(|| Error::validation("Projeto não encontrado."))
-    }
-
-    /// The revision a change goes into: the project's open one (this chat's, or the user's),
-    /// else a new "Chat: <title>". Returns (number, opened by this chat).
-    fn revision(&mut self) -> Result<(i64, bool)> {
-        let items = self.g.items();
-        if let Some(open) = items.get_open_revision(self.project_id)? {
-            return Ok((open.number, self.opened == Some(open.number)));
-        }
-        let title = self
-            .chat_id
-            .and_then(|id| self.g.chats().get(id).ok())
-            .map(|c| format!("Chat: {}", c.title))
-            .unwrap_or_else(|| "Chat".to_string());
-        let rev = items.open_revision(self.project_id, &title)?;
-        self.opened = Some(rev.number);
-        Ok((rev.number, true))
     }
 
     /// An item of this project by code (`MERC-12`, `MERC-12.1`) or number (`12`, `12.1`).

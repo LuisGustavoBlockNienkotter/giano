@@ -446,6 +446,8 @@ export interface ProjectChat {
   group_id: number | null;
   /** When it was archived (GIANO-21: out of the sidebar's list); null = active. */
   archived_at: string | null;
+  /** The model chosen for the chat (GIANO-29); null = Claude Code's default. */
+  model: string | null;
 }
 
 /** A Claude Code session of this computer offered to be linked to the project. */
@@ -511,7 +513,25 @@ export type ChatEntry =
       started_at: number | null;
       ended_at: number | null;
     }
-  | { kind: "note"; text: string };
+  | { kind: "note"; text: string }
+  /** Claude asked the user (AskUserQuestion, GIANO-28): one answer per question once answered;
+   *  `dismissed`: the user preferred not to answer. */
+  | { kind: "question"; id: string; questions: Question[]; answers: string[] | null; dismissed: boolean };
+
+/** A model Claude Code offers: `value` goes to `--model` ("default" = its default). */
+export interface ModelChoice {
+  value: string;
+  label: string;
+  description: string;
+}
+
+/** One of Claude's questions (AskUserQuestion). `multi`: several options may be chosen. */
+export interface Question {
+  question: string;
+  header: string;
+  options: { label: string; description: string }[];
+  multi: boolean;
+}
 
 /** A task Claude Code runs in the background (a shell command, an agent). */
 export interface BackgroundTask {
@@ -535,6 +555,8 @@ export interface PermissionRequest {
   input: string;
   /** ExitPlanMode: the plan to approve (Markdown). */
   plan: string | null;
+  /** AskUserQuestion: the questions to answer (instead of allowing / denying). */
+  questions: Question[] | null;
   can_always: boolean;
 }
 
@@ -542,10 +564,14 @@ export type ChatEvent =
   | { type: "init"; session_id: string; model: string; permission_mode: string }
   | { type: "delta"; text: string }
   | { type: "entry"; entry: ChatEntry }
-  | { type: "tool_result"; id: string; result: string; is_error: boolean; task: BackgroundTask | null }
+  | { type: "tool_result"; id: string; result: string; is_error: boolean; task: BackgroundTask | null; answers: string[] | null }
   /** A background task started or ended (may come after the end of the answer). */
   | { type: "task"; tool_id: string; task: BackgroundTask }
   | { type: "permission"; request: PermissionRequest }
+  /** The models Claude Code offers (GIANO-29). */
+  | { type: "models"; models: ModelChoice[] }
+  /** The model in use changed (resolved id, e.g. "claude-sonnet-5-5"). */
+  | { type: "model"; model: string }
   | { type: "mode"; mode: ChatMode }
   | {
       type: "result";
@@ -592,6 +618,10 @@ export interface Startup {
   mode: ChatMode | null;
   message: string | null;
   updated: boolean;
+  /** The `giano` CLI was reinstalled with the update (GIANO-27). */
+  cli_updated: boolean;
+  /** Why the CLI reinstall failed, with the manual command. */
+  cli_error: string | null;
 }
 
 export interface GianoUpdateInfo {
@@ -619,6 +649,8 @@ export interface TimelineEntry {
   archived: boolean;
   events: string[];
   url: string | null;
+  /** Who made the change (an item event, GIANO-23): "pelo chat", "pelo PR"... null = by hand. */
+  source: string | null;
 }
 
 /** Configurações → Versão (GIANO-19): the Giano's repository on this computer. */

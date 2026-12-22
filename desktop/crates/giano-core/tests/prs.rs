@@ -29,6 +29,7 @@ fn link_pr_moves_to_developed_in_one_revision() {
     let a = e.items().create(p.id, &make("A").status(ItemStatus::InProgress), None).unwrap();
     let b = e.items().create(p.id, &make("B"), None).unwrap();
     let c = e.items().create(p.id, &make("C").status(ItemStatus::Done), None).unwrap();
+    cut(&e, p.id);
     let before = e.items().latest_revision(p.id).unwrap();
 
     let r = e.items().link_pr(&[a.item_id, b.item_id, c.item_id, a.item_id], &format!("{PR}/files"), true).unwrap();
@@ -39,7 +40,10 @@ fn link_pr_moves_to_developed_in_one_revision() {
     assert_eq!(r.label, "acme/loja#12");
     assert_eq!(e.items().get(c.item_id, None).unwrap().unwrap().data.status, ItemStatus::Done);
     assert_eq!(e.items().latest_revision(p.id).unwrap(), before + 1);
-    assert!(e.items().revisions(p.id).unwrap()[0].summary.starts_with("PR acme/loja#12"));
+    let rev = &e.items().revisions(p.id).unwrap()[0];
+    assert!(rev.is_open && rev.changes.len() == 2); // into the open revision (GIANO-23)
+    let events: Vec<_> = e.items().events(b.item_id).unwrap().into_iter().map(|x| (x.kind, x.source)).collect();
+    assert_eq!(events, [("created".to_string(), "manual".to_string()), ("status".to_string(), "pr".to_string())]);
     assert_eq!(e.items().prs(a.item_id).unwrap().iter().map(|x| x.url.as_str()).collect::<Vec<_>>(), [PR]);
     assert_eq!(e.items().prs_by_item(p.id).unwrap().len(), 3);
 

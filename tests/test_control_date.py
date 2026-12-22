@@ -151,3 +151,10 @@ def test_v4_database_gets_empty_control_dates(tmp_path):
         assert (v.created_at, v.control_date) == ("2026-01-02T10:00:00", None)
     finally:
         db.close()
+
+
+@pytest.fixture(autouse=True)
+def _legacy_revisions(request):
+    """One revision per change, as these tests were written (see conftest.per_change)."""
+    if "g" in request.fixturenames:
+        request.getfixturevalue("per_change")

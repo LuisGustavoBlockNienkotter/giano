@@ -51,7 +51,9 @@ def test_archives_items_done_longer_than_the_deadline_in_one_revision(g, clock, 
     assert codes(archived) == ["MERC-1.1", "MERC-2"]
     assert all(v.data.archived for v in archived)
     assert items.latest_revision(p.id) == before + 1
-    assert items.revision(p.id, before + 1).summary == "Arquivamento automático: 2 itens"
+    # GIANO-23: into the open revision of the day; the events say it was automatic.
+    assert items.revision(p.id, before + 1).is_open
+    assert items.events(old2.item_id)[-1]["source"] == "auto_archive"
 
     advance(clock, 2)
     assert codes(items.auto_archive(p)) == ["MERC-1"]

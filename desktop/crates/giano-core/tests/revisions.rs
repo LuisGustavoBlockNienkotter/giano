@@ -33,6 +33,7 @@ fn create_assigns_sequential_ids_and_revisions() {
     let g = env();
     let p = project(&g);
     let a = g.items().create(p.id, &make("Primeiro"), None).unwrap();
+    let first = cut(&g, p.id).unwrap();
     let b = g.items().create(p.id, &make("Segundo"), None).unwrap();
     assert_eq!((a.code(), b.code()), ("MERC-1".into(), "MERC-2".into()));
     assert_eq!((a.rev_start, b.rev_start), (1, 2));
@@ -40,7 +41,9 @@ fn create_assigns_sequential_ids_and_revisions() {
     let revs = g.items().revisions(p.id).unwrap();
     assert_eq!(revs.iter().map(|r| r.number).collect::<Vec<_>>(), vec![2, 1]);
     assert_eq!(revs[1].summary, "MERC-1 criado: Primeiro");
-    assert_eq!(revs[1].created_at, "2026-03-10T09:02:00");
+    assert_eq!(revs[1].created_at, first.created_at); // dated when closed
+    assert!(revs[0].is_open);
+    assert_eq!(revs[0].changes.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), ["MERC-2 criado: Segundo"]);
 }
 
 #[test]
@@ -49,6 +52,7 @@ fn numbering_is_per_project() {
     let p = project(&g);
     let other = g.projects().create("P2K", "P2000", "").unwrap();
     g.items().create(p.id, &make("A"), None).unwrap();
+    cut(&g, p.id);
     g.items().create(p.id, &make("B"), None).unwrap();
     let x = g.items().create(other.id, &make("X"), None).unwrap();
     assert_eq!(x.code(), "P2K-1");
@@ -61,11 +65,12 @@ fn update_closes_version_and_inserts_new() {
     let g = env();
     let p = project(&g);
     let a = g.items().create(p.id, &make("Item").priority(Priority::High), None).unwrap();
+    cut(&g, p.id);
     let new = g.items().update(a.item_id, &a.data.clone().priority(Priority::Medium)).unwrap().unwrap();
     assert_eq!((new.rev_start, new.rev_end), (2, None));
     let history = g.items().history(a.item_id).unwrap();
     assert_eq!(history.iter().map(|h| (h.rev_start, h.rev_end)).collect::<Vec<_>>(), vec![(1, Some(2)), (2, None)]);
-    assert_eq!(g.items().revisions(p.id).unwrap()[0].summary, "MERC-1: prioridade Alta → Média");
+    assert_eq!(cut(&g, p.id).unwrap().summary, "MERC-1: prioridade Alta → Média");
 }
 
 #[test]
@@ -86,10 +91,15 @@ fn list_reconstruction_at_any_revision() {
     let p = project(&g);
     let items = g.items();
     let a = items.create(p.id, &make("A"), None).unwrap(); // 1
+    cut(&g, p.id);
     let b = items.create(p.id, &make("B"), None).unwrap(); // 2
+    cut(&g, p.id);
     items.update(a.item_id, &ItemData { title: "A2".into(), ..a.data.clone() }).unwrap(); // 3
+    cut(&g, p.id);
     items.delete(b.item_id).unwrap(); // 4
+    cut(&g, p.id);
     let c = items.create(p.id, &make("C"), None).unwrap(); // 5
+    cut(&g, p.id);
     items.set_status(c.item_id, ItemStatus::Done).unwrap(); // 6
 
     let expected: [(i64, &[&str]); 7] =
@@ -107,12 +117,13 @@ fn delete_only_closes_current_version() {
     let g = env();
     let p = project(&g);
     let a = g.items().create(p.id, &make("A"), None).unwrap();
+    cut(&g, p.id);
     assert_eq!(g.items().delete(a.item_id).unwrap(), 2);
     let history = g.items().history(a.item_id).unwrap();
     assert_eq!(history.iter().map(|h| (h.rev_start, h.rev_end)).collect::<Vec<_>>(), vec![(1, Some(2))]);
     assert!(g.items().get(a.item_id, None).unwrap().is_none());
     assert_eq!(g.items().get(a.item_id, Some(1)).unwrap().unwrap().data.title, "A");
-    assert_eq!(g.items().revisions(p.id).unwrap()[0].summary, "MERC-1 excluído: A");
+    assert_eq!(g.items().revisions(p.id).unwrap()[0].changes[0].summary, "MERC-1 excluído: A");
     assert!(matches!(g.items().delete(a.item_id), Err(Error::Validation(_))));
     assert!(matches!(g.items().update(a.item_id, &make("ressuscitar")), Err(Error::Validation(_))));
 }
@@ -131,8 +142,11 @@ fn tags_belong_to_versions() {
     let g = env();
     let p = project(&g);
     let a = g.items().create(p.id, &make("A").tags(&["ux"]), None).unwrap();
+    cut(&g, p.id);
     g.items().set_tags(a.item_id, &["ux", "api"]).unwrap();
+    cut(&g, p.id);
     g.items().set_tags(a.item_id, &["api"]).unwrap();
+    cut(&g, p.id);
     let at = |rev| g.items().list_items(p.id, Some(rev), Archived::Any).unwrap()[0].data.tags.clone();
     assert_eq!(at(1), ["ux"]);
     assert_eq!(at(2), ["api", "ux"]);
@@ -148,10 +162,11 @@ fn multi_field_summary() {
     let g = env();
     let p = project(&g);
     let a = g.items().create(p.id, &make("A"), None).unwrap();
+    cut(&g, p.id);
     let data = a.data.clone().status(ItemStatus::Approved).difficulty(5).body("novo").kind(ItemType::Adjustment);
     g.items().update(a.item_id, &data).unwrap();
     assert_eq!(
-        g.items().revisions(p.id).unwrap()[0].summary,
+        cut(&g, p.id).unwrap().summary,
         "MERC-1: tipo Melhoria → Ajuste; dificuldade 3/5 → 5/5; status Aberto → Aprovado; corpo alterado"
     );
 }
@@ -225,6 +240,11 @@ fn set_status_many_one_revision_for_the_block() {
     let a = g.items().create(p.id, &make("A"), None).unwrap();
     let b = g.items().create(p.id, &make("B").status(ItemStatus::InProgress), None).unwrap();
     let c = g.items().create(p.id, &make("C"), None).unwrap();
+    cut(&g, p.id); // rev 1
+    for v in [&a, &b, &c] {
+        g.items().set_tags(v.item_id, &["x"]).unwrap();
+        cut(&g, p.id); // revs 2, 3, 4
+    }
     let mut seen = Vec::new();
     let mut progress = |d: usize, t: usize| seen.push((d, t));
     let changed = g
@@ -232,20 +252,22 @@ fn set_status_many_one_revision_for_the_block() {
         .set_status_many(&[a.item_id, b.item_id, c.item_id, a.item_id], ItemStatus::InProgress, Some(&mut progress))
         .unwrap();
     assert_eq!(codes(&changed), ["MERC-1", "MERC-3"]); // B already was; A once
-    assert_eq!(changed.iter().map(|v| v.rev_start).collect::<Vec<_>>(), [4, 4]);
+    assert_eq!(changed.iter().map(|v| v.rev_start).collect::<Vec<_>>(), [5, 5]);
     assert_eq!(seen, [(0, 2), (2, 2)]);
     let rev = g.items().revisions(p.id).unwrap().remove(0);
-    assert_eq!((rev.number, rev.summary.as_str()), (4, "2 itens → Em desenvolvimento"));
+    // Into the open revision (GIANO-23).
+    assert_eq!((rev.number, rev.summary.as_str(), rev.is_open), (5, "", true));
     let lines: Vec<&str> = rev.changes.iter().map(|c| c.summary.as_str()).collect();
     assert_eq!(lines, ["MERC-1: status Aberto → Em desenvolvimento", "MERC-3: status Aberto → Em desenvolvimento"]);
     // Nothing to change: no revision.
     assert!(g.items().set_status_many(&[a.item_id, b.item_id], ItemStatus::InProgress, None).unwrap().is_empty());
-    assert_eq!(g.items().latest_revision(p.id).unwrap(), 4);
-    // A single item changing keeps its own description.
+    assert_eq!(g.items().latest_revision(p.id).unwrap(), 5);
+    // Closed by hand: a single change keeps its own description, more are counted.
+    cut(&g, p.id);
     g.items().set_status_many(&[a.item_id, c.item_id], ItemStatus::Done, None).unwrap();
-    assert_eq!(g.items().revisions(p.id).unwrap()[0].summary, "2 itens → Concluído");
+    assert_eq!(cut(&g, p.id).unwrap().summary, "2 itens alterados");
     g.items().set_status_many(&[a.item_id, b.item_id], ItemStatus::Done, None).unwrap();
-    assert_eq!(g.items().revisions(p.id).unwrap()[0].summary, "MERC-2: status Em desenvolvimento → Concluído");
+    assert_eq!(cut(&g, p.id).unwrap().summary, "MERC-2: status Em desenvolvimento → Concluído");
 }
 
 #[test]
@@ -254,12 +276,13 @@ fn set_status_many_is_all_or_nothing() {
     let p = project(&g);
     let a = g.items().create(p.id, &make("A"), None).unwrap();
     let b = g.items().create(p.id, &make("B"), None).unwrap();
-    g.items().archive(b.item_id).unwrap(); // rev 3
+    g.items().archive(b.item_id).unwrap();
+    cut(&g, p.id); // rev 1
     assert!(err_msg(g.items().set_status_many(&[a.item_id, b.item_id], ItemStatus::Done, None))
         .contains("MERC-2 está arquivado"));
     assert!(g.items().set_status_many(&[a.item_id, 999], ItemStatus::Done, None).is_err());
     assert_eq!(g.items().get(a.item_id, None).unwrap().unwrap().data.status, ItemStatus::Open);
-    assert_eq!(g.items().latest_revision(p.id).unwrap(), 3);
+    assert_eq!(g.items().latest_revision(p.id).unwrap(), 1);
 }
 
 // ---------------------------------------------------------------- diff
@@ -267,11 +290,17 @@ fn set_status_many_is_all_or_nothing() {
 fn history(g: &giano_core::Giano, pid: i64) {
     let items = g.items();
     let a = items.create(pid, &make("A").priority(Priority::High), None).unwrap(); // 1
+    cut(g, pid);
     let b = items.create(pid, &make("B"), None).unwrap(); // 2
+    cut(g, pid);
     let c = items.create(pid, &make("C"), None).unwrap(); // 3
+    cut(g, pid);
     items.set_priority(a.item_id, Priority::Low).unwrap(); // 4
+    cut(g, pid);
     items.delete(b.item_id).unwrap(); // 5
+    cut(g, pid);
     items.create(pid, &make("D"), None).unwrap(); // 6
+    cut(g, pid);
     items.update(c.item_id, &ItemData { title: "C2".into(), ..c.data.clone() }.tags(&["x"])).unwrap(); // 7
 }
 
@@ -311,7 +340,9 @@ fn change_and_revert_is_not_a_difference() {
     let g = env();
     let p = project(&g);
     let a = g.items().create(p.id, &make("A"), None).unwrap();
+    cut(&g, p.id);
     g.items().set_status(a.item_id, ItemStatus::Approved).unwrap();
+    cut(&g, p.id);
     g.items().set_status(a.item_id, ItemStatus::Open).unwrap();
     assert!(g.items().diff(p.id, 1, 3, true).unwrap().is_empty());
     assert!(!g.items().diff(p.id, 1, 2, true).unwrap().is_empty());

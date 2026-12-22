@@ -99,7 +99,7 @@
     <header class="px-5 pt-4 pb-3">
       <h1 class="font-display text-[17px] font-semibold">Revisões</h1>
       <p class="mt-0.5 text-xs text-zinc-500">
-        Cada alteração gera uma revisão; com uma revisão aberta, o bloco todo vira uma só.
+        Uma revisão é um marco: as alterações do dia entram na revisão aberta, que fecha na virada do dia, numa exportação, numa versão nova ou à mão.
         <span class="kbd">Enter</span> abre a lista nela,
         <span class="kbd">M</span> marca a base da comparação.
       </p>

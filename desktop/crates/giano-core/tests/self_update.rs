@@ -79,11 +79,32 @@ fn startup_arguments_round_trip() {
         mode: Some("acceptEdits".into()),
         message: Some("Olá, \"mundo\" com espaços".into()),
         updated: true,
+        cli_updated: false,
+        cli_error: Some("O uv não foi encontrado no PATH.".into()),
     };
     let mut args = vec!["giano-desktop.exe".to_string()];
     args.extend(s.to_args());
     assert_eq!(Startup::parse(&args), s);
     assert_eq!(Startup::parse(&["x".to_string()]), Startup::default());
+    let ok = Startup { updated: true, cli_updated: true, ..Startup::default() };
+    assert_eq!(Startup::parse(&ok.to_args()), ok);
+}
+
+#[test]
+fn the_cli_is_updated_only_when_uv_tool_installed_it() {
+    let list = "giano v0.3.0
+- giano.exe
+ruff v0.6.0
+- ruff.exe
+";
+    assert!(su::lists_giano(list));
+    assert!(!su::lists_giano("ruff v0.6.0
+- ruff.exe
+- giano.exe
+"));
+    assert!(!su::lists_giano("No tools installed"));
+    let cmd = su::cli_install_command(std::path::Path::new("C:/dev/giano"));
+    assert_eq!(cmd, "uv tool install \"C:/dev/giano\" --python 3.12 --reinstall");
 }
 
 #[test]
