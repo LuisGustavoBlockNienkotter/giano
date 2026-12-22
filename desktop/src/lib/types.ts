@@ -592,6 +592,10 @@ export interface Startup {
   mode: ChatMode | null;
   message: string | null;
   updated: boolean;
+  /** The `giano` CLI was reinstalled with the update (GIANO-27). */
+  cli_updated: boolean;
+  /** Why the CLI reinstall failed, with the manual command. */
+  cli_error: string | null;
 }
 
 export interface GianoUpdateInfo {

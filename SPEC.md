@@ -622,6 +622,13 @@ código do Giano (`desktop/src-tauri/tauri.conf.json` com `app.giano.desktop`).
   novo espera o antigo sair, apaga as sobras, abre o projeto e o chat (com o mesmo modo de
   permissão), envia a mensagem, se houver, e avisa "Giano atualizado: <build>". Recusado
   com um chat respondendo, uma verificação do repositório ou um build em andamento.
+- **A CLI junto (GIANO-27):** depois de instalar o exe e antes de reabrir, se a CLI `giano`
+  deste computador foi instalada com `uv tool` (`uv tool list` tem `giano`), ela é
+  reinstalada do mesmo código: `uv tool install <repositório> --python 3.12 --reinstall`
+  (sem janela de console, com limite de tempo). Nunca bloqueia: sem uv ou com erro, o app
+  atualiza assim mesmo e, ao reabrir, avisa o motivo e o comando para rodar à mão (com
+  "Copiar comando"); deu certo, o aviso diz "Giano atualizado: <build>. CLI atualizada."
+  O `npm run tauri dev` não reinstala nada.
 - **Pelo chat (fluxo A):** o servidor MCP oferece `preparar_build_giano` (libera o exe em
   uso e diz o comando e a pasta) e `reiniciar_giano` (`mensagem_ao_voltar` opcional). O
   Claude roda o build; se falhar, o erro fica na conversa e nada fecha. `reiniciar_giano`

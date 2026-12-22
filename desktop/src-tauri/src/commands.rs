@@ -1842,7 +1842,7 @@ pub async fn restart_giano(
     }
     let current = current_exe()?;
     let running = crate::build_info();
-    let (dest, old) = blocking(move || {
+    let (dest, old, cli) = blocking(move || {
         let new_exe = self_update::built_exe(&repo);
         let built = self_update::read_build(&new_exe)?;
         if built == running {
@@ -1850,7 +1850,10 @@ pub async fn restart_giano(
         }
         let dest = self_update::install_path(&current);
         let old = self_update::install(&new_exe, &dest)?;
-        Ok((dest, old))
+        // The `giano` CLI from the same code (GIANO-27), never blocking the update. A debug
+        // build (`npm run tauri dev`) reinstalls nothing.
+        let cli = if cfg!(debug_assertions) { self_update::CliUpdate::NotInstalled } else { self_update::install_cli(&repo) };
+        Ok((dest, old, cli))
     })
     .await?;
     let startup = Startup {
@@ -1860,6 +1863,11 @@ pub async fn restart_giano(
         mode,
         message,
         updated: true,
+        cli_updated: cli == self_update::CliUpdate::Updated,
+        cli_error: match cli {
+            self_update::CliUpdate::Failed(why) => Some(why),
+            _ => None,
+        },
     };
     if let Err(e) = self_update::launch_detached(&dest, &startup.to_args()) {
         self_update::undo_install(&dest, old.as_deref());

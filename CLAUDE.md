@@ -145,7 +145,9 @@ desktop/
 - Updating the Giano from its own code (desktop only, SPEC "Atualizar o Giano", GIANO-6):
   `self_update.rs` (build with `npm run tauri build -- --no-bundle`, rename-then-copy swap of
   the running exe, detached relaunch with `--aguardar-pid/--projeto/--chat/--modo/--mensagem
-  --atualizado`, `Startup`); `src-tauri/build.rs` sets `GIANO_COMMIT`/`GIANO_BUILT_AT`
+  --atualizado`, `Startup`; `install_cli` reinstalls the `giano` CLI with `uv tool install
+  <repo> --python 3.12 --reinstall` when uv tool installed it, never blocking: the result
+  goes as `--cli-atualizada` / `--erro-cli <msg>` to the new process, GIANO-27); `src-tauri/build.rs` sets `GIANO_COMMIT`/`GIANO_BUILT_AT`
   (`build_info()`, `giano-desktop --versao`). In the Giano's own repository the MCP server adds
   `preparar_build_giano`/`reiniciar_giano`; the latter's `reinicio_giano` result becomes
   `ChatEvent::Result.restart` and the chat offers the restart when the answer ends.
