@@ -13,21 +13,18 @@
     CalendarCheck,
     GitPullRequest,
     GitMerge,
-    GitPullRequestClosed,
     CircleCheck,
     X,
-    MessageSquareQuote,
     Bot,
-    Layers,
   } from "@lucide/svelte";
   import Markdown from "../lib/components/Markdown.svelte";
   import Badges from "../lib/components/Badges.svelte";
+  import PrLink from "../lib/components/PrLink.svelte";
   import ItemTimeline from "./ItemTimeline.svelte";
   import { store } from "../lib/state.svelte";
-  import { editItem, newAddendum, toggleArchive, deleteItem, copyItemMarkdown, readOnlyReason, setControlDate, linkPr, unlinkPr, prContextMenu, citeInChat, developInChat, setStatus } from "../lib/actions";
-  import { api, errorMessage } from "../lib/api";
+  import { editItem, newAddendum, toggleArchive, deleteItem, copyItemMarkdown, readOnlyReason, setControlDate, linkPr, unlinkPr, developInChat, setStatus } from "../lib/actions";
   import { formatDate, todayIso } from "../lib/format";
-  import { GROUP_BAR, GROUP_CHIP, groupBarMenu, openGroup } from "../lib/groups";
+  import { GROUP_BAR, groupBarMenu, openGroup } from "../lib/groups";
   import type { ItemView } from "../lib/types";
 
   let { item }: { item: ItemView } = $props();
@@ -44,17 +41,7 @@
   let group = $derived(store.pv?.groups.find((g) => g.members.some((m) => m.item_id === item.item_id)) ?? null);
   let prs = $derived(store.pv?.prs[item.item_id] ?? []);
   let prSummary = $derived(store.pv?.pr_summary[item.item_id] ?? null);
-  const PR_STATE_CLASS = {
-    merged: "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300",
-    open: "bg-cyan-100 text-cyan-800 dark:bg-cyan-500/15 dark:text-cyan-300",
-    closed: "bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400",
-  } as const;
 
-  function prTitle(p: { checked_at: string | null; merged_at: string | null }): string {
-    if (!p.checked_at) return "Status ainda não lido do GitHub";
-    const merged = p.merged_at ? `Mergeado em ${formatDate(p.merged_at)}. ` : "";
-    return `${merged}Lido do GitHub em ${formatDate(p.checked_at)}`;
-  }
   let prUrl = $state("");
   let prBusy = $state(false);
   // Linking may change the status (a versioned change): same rule as editing the item.
@@ -103,33 +90,33 @@ O status do item não muda.`, {
       <span class="text-[11px] text-zinc-400" title="Revisão em que esta versão foi criada">desde a Rev. {item.rev_start}</span>
     </div>
     <h2 class="mt-1.5 font-display text-xl leading-snug font-semibold select-text">{item.data.title}</h2>
-    <div class="mt-3 flex flex-wrap items-center gap-1.5">
+    {#if group}
+      <!-- The item's group, prominent (GIANO-26); right click = the group bar's menu. -->
+      <button
+        class="mt-2 flex max-w-full min-w-0 items-center gap-2 rounded-md py-0.5 pr-2 text-left text-[13px] hover:bg-zinc-100 dark:hover:bg-zinc-800"
+        title="Abrir o grupo"
+        onclick={() => openGroup(group!.id)}
+        oncontextmenu={(e) => groupBarMenu(e, item, group!)}
+      >
+        <span class="h-4 w-1 shrink-0 rounded-full {GROUP_BAR[group.color]}"></span>
+        <span class="code shrink-0">{group.code}</span>
+        <span class="min-w-0 truncate font-medium text-zinc-700 dark:text-zinc-300">{group.name}</span>
+        {#if group.archived}<span class="shrink-0 text-[11px] text-zinc-400">arquivado</span>{/if}
+      </button>
+    {/if}
+    <div class="mt-3 flex items-center gap-1.5 overflow-hidden whitespace-nowrap">
       <span class="chip bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">{store.typeLabel(item.data.type)}</span>
       <Badges priority={item.data.priority} prefix />
       <span class="chip bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">Dificuldade {item.data.difficulty}/5</span>
       <Badges status={item.data.status} />
-      {#each item.data.tags as t (t)}
-        <span class="chip text-zinc-500 ring-1 ring-zinc-200 ring-inset dark:text-zinc-400 dark:ring-zinc-700">#{t}</span>
-      {/each}
-      {#if group}
-        <button
-          class="chip {GROUP_CHIP[group.color]} hover:brightness-95"
-          title="Abrir o grupo"
-          onclick={() => openGroup(group!.id)}
-          oncontextmenu={(e) => groupBarMenu(e, item, group!)}
-        >
-          <span class="h-2.5 w-1 rounded-full {GROUP_BAR[group.color]}"></span>{group.code} · {group.name}{group.archived ? " (arquivado)" : ""}
-        </button>
-      {:else if listEditable && !item.data.archived}
-        <button
-          class="chip text-zinc-400 ring-1 ring-zinc-200 ring-dashed ring-inset hover:text-zinc-600 dark:ring-zinc-700 dark:hover:text-zinc-300"
-          title="Pôr o item num grupo (G)"
-          onclick={() => (store.addToGroup = { itemIds: [item.item_id] })}
-        >
-          <Layers size={11} /> Grupo…
-        </button>
-      {/if}
     </div>
+    {#if item.data.tags.length}
+      <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+        {#each item.data.tags as t (t)}
+          <span class="chip text-zinc-500 ring-1 ring-zinc-200 ring-inset dark:text-zinc-400 dark:ring-zinc-700">#{t}</span>
+        {/each}
+      </div>
+    {/if}
 
     <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px] text-zinc-500">
       <span class="inline-flex items-center gap-1.5" title="Data de criação do item">
@@ -153,7 +140,7 @@ O status do item não muda.`, {
       </span>
     </div>
 
-    <div class="mt-4 flex flex-wrap gap-1.5">
+    <div class="mt-4 flex flex-wrap items-center gap-1.5">
       {#if editable}
         <button class="btn-primary h-7 px-2.5" onclick={() => editItem(item)}><Pencil size={13} /> Editar <span class="kbd ml-0.5 border-white/20 bg-white/15 text-white/80">E</span></button>
       {:else}
@@ -163,15 +150,9 @@ O status do item não muda.`, {
         <button class="btn-secondary h-7 px-2.5" onclick={() => newAddendum(item)} title="Criar adendo (D)">
           <GitBranchPlus size={13} /> Adendo
         </button>
-        <button class="btn-secondary h-7 px-2.5" onclick={() => toggleArchive([item])} title="Arquivar / restaurar (Z)">
-          {#if item.data.archived}<ArchiveRestore size={13} /> Restaurar{:else}<Archive size={13} /> Arquivar{/if}
-        </button>
       {/if}
       <button class="btn-ghost h-7 px-2.5" onclick={() => copyItemMarkdown(item)} title="Copiar como Markdown">
         <Copy size={13} /> Copiar
-      </button>
-      <button class="btn-ghost h-7 px-2.5" onclick={() => citeInChat([item])} title="Levar o item para o chat do projeto (o conteúdo vai junto com a mensagem)">
-        <MessageSquareQuote size={13} /> Citar no chat
       </button>
       {#if editable}
         <button
@@ -183,7 +164,16 @@ O status do item não muda.`, {
         </button>
       {/if}
       {#if listEditable}
-        <button class="btn-ghost h-7 px-2.5 hover:text-red-600" onclick={() => deleteItem(item)} title="Excluir (Del)">
+        <span class="flex-1"></span>
+        <button
+          class="btn-ghost h-7 px-2"
+          onclick={() => toggleArchive([item])}
+          title={item.data.archived ? "Restaurar (Z)" : "Arquivar (Z)"}
+          aria-label={item.data.archived ? "Restaurar" : "Arquivar"}
+        >
+          {#if item.data.archived}<ArchiveRestore size={13} />{:else}<Archive size={13} />{/if}
+        </button>
+        <button class="btn-ghost h-7 px-2 hover:text-red-600" onclick={() => deleteItem(item)} title="Excluir (Del)" aria-label="Excluir">
           <Trash2 size={13} />
         </button>
       {/if}
@@ -228,15 +218,7 @@ O status do item não muda.`, {
         </div>
         {#each prs as p (`${p.group_id ?? "item"}-${p.id}`)}
           <div class="group flex items-center gap-2 py-0.5 text-[13px]">
-            <button class="code min-w-0 truncate text-left text-accent-600 hover:underline dark:text-accent-400" title={p.url} onclick={() => api.openUrl(p.url).catch((e) => store.toast(errorMessage(e), "error"))} oncontextmenu={(e) => prContextMenu(e, p.url)}>
-              {p.label}
-            </button>
-            {#if p.state}
-              <span class="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-px text-[11px] font-medium {PR_STATE_CLASS[p.state]}" title={prTitle(p)}>
-                {#if p.state === "merged"}<GitMerge size={11} />{:else if p.state === "closed"}<GitPullRequestClosed size={11} />{:else}<GitPullRequest size={11} />{/if}
-                {p.state_label}
-              </span>
-            {/if}
+            <PrLink pr={p} />
             {#if p.group_id != null}
               <button
                 class="shrink-0 rounded px-1 text-[11px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-300"
@@ -244,7 +226,7 @@ O status do item não muda.`, {
                 onclick={() => openGroup(p.group_id!)}>do grupo {p.group_code}</button
               >
             {/if}
-            <span class="truncate text-[11px] text-zinc-400" title={prTitle(p)}>vinculado em {formatDate(p.created_at)}</span>
+            <span class="truncate text-[11px] text-zinc-400">vinculado em {formatDate(p.created_at)}</span>
             <span class="flex-1"></span>
             {#if controlEditable && p.group_id == null}
               <button class="btn-ghost h-6 px-1 opacity-0 group-hover:opacity-100 hover:text-red-600" title="Desvincular" onclick={() => removePr(p.url, p.label)}>

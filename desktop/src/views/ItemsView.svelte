@@ -48,6 +48,10 @@
     MessageSquareQuote,
     Bot,
     Layers,
+    RefreshCw,
+    LoaderCircle,
+    MessageSquarePlus,
+    ListFilter,
   } from "@lucide/svelte";
   import { store } from "../lib/state.svelte";
   import { api } from "../lib/api";
@@ -56,6 +60,7 @@
   import { STATUS_DOT } from "../lib/components/Badges.svelte";
   import Menu from "../lib/components/Menu.svelte";
   import ItemDetail from "./ItemDetail.svelte";
+  import ResizeHandle, { savedWidth, DETAIL_WIDTH } from "../lib/components/ResizeHandle.svelte";
   import ItemCells from "../lib/components/ItemCells.svelte";
   import { GROUP_BAR, groupSummary, groupTooltip, groupBarMenu, openGroup } from "../lib/groups";
   import type { ItemGroup, StatusValue } from "../lib/types";
@@ -220,6 +225,22 @@
     }
   }
 
+  // The filters popover (GIANO-26): closes on a click outside it.
+  let filtersOpen = $state(false);
+  let filtersBox: HTMLDivElement | undefined = $state();
+  $effect(() => {
+    if (!filtersOpen) return;
+    const away = (e: PointerEvent) => {
+      if (filtersBox && !filtersBox.contains(e.target as Node)) filtersOpen = false;
+    };
+    window.addEventListener("pointerdown", away, true);
+    return () => window.removeEventListener("pointerdown", away, true);
+  });
+  // Filters set in the popover (the text field is outside it), for the icon's counter.
+  let filterCount = $derived(
+    [filters.type, filters.status, filters.priority, filters.tag, filters.difficulty.trim(), filters.group, filters.prMerged, filters.byGroup].filter(Boolean).length,
+  );
+
   function clearFilters() {
     Object.assign(filters, { text: "", type: "", status: "", priority: "", tag: "", difficulty: "", prMerged: false, group: "" });
   }
@@ -283,6 +304,29 @@
 
   async function archiveTargets() {
     if (await toggleArchive(targets())) marked.clear();
+  }
+
+  /** "Atualizar repositório" (GIANO-24): the repository screen's "Atualizar e verificar"
+   * (pull + Claude, the check dialog opens at the end); without a folder on this computer it
+   * opens the repository screen to link one. */
+  async function updateRepo() {
+    if (store.repoRun) return;
+    if (store.repoInfo?.project_id !== store.projectId) await store.loadRepo();
+    const info = store.repoInfo;
+    if (!info?.path || !info.path_exists) {
+      store.toast("Vincule a pasta do repositório deste projeto neste computador.", "info");
+      store.view = "repo";
+      return;
+    }
+    await store.runCheck(true);
+  }
+
+  /** "Novo chat": the chat screen with a new conversation (like its "+ Novo chat"). */
+  function newChat() {
+    const id = store.projectId;
+    if (id == null) return;
+    store.lastChat = { ...store.lastChat, [id]: null };
+    store.view = "chat";
   }
 
   /**
@@ -380,6 +424,10 @@
     const t = targets();
     return t.length === 1 ? `Mudar status de ${t[0].code}` : `Mudar status de ${t.length} itens`;
   });
+
+  // Width of the detail panel (GIANO-26): resizable, saved per computer, shared with the
+  // list / the group screen.
+  let detailWidth = $state(savedWidth(DETAIL_WIDTH.key, DETAIL_WIDTH.initial));
 </script>
 
 <svelte:window onkeydown={keydown} />
@@ -430,7 +478,7 @@
         <GitCommitVertical size={15} />
         <span class="min-w-0 flex-1 truncate">
           <strong>Rev. {pv.revision.number} em aberto</strong>{pv.revision.summary ? ` — ${pv.revision.summary}` : ""}
-          <span class="text-sky-700/80 dark:text-sky-300/80">· {plural(n, "alteração", "alterações")} · todas as mudanças entram nesta revisão até fechá-la</span>
+          <span class="text-sky-700/80 dark:text-sky-300/80">· {plural(n, "alteração", "alterações")} · as mudanças do dia entram nesta revisão; ela fecha na virada do dia, numa exportação ou à mão</span>
         </span>
         <button class="btn h-7 bg-sky-100 px-2.5 hover:bg-sky-200 dark:bg-sky-500/20 dark:hover:bg-sky-500/30" onclick={() => (store.revisionDialog = "close")}>
           Fechar revisão
@@ -457,52 +505,111 @@
         <input bind:this={filterInput} class="input h-7 pl-8" placeholder="Filtrar (F)" bind:value={filters.text} />
       </div>
 
-      <select class="input h-7 w-auto" bind:value={filters.type} title="Tipo">
-        <option value="">Tipo</option>
-        {#each store.meta?.item_types ?? [] as t (t.value)}<option value={t.value}>{t.label}</option>{/each}
-      </select>
-      <select class="input h-7 w-auto" bind:value={filters.priority} title="Prioridade">
-        <option value="">Prioridade</option>
-        {#each store.meta?.priorities ?? [] as p (p.value)}<option value={p.value}>{p.label}</option>{/each}
-      </select>
-      <select class="input h-7 w-auto" bind:value={filters.status} title="Status">
-        <option value="">Status</option>
-        {#each store.meta?.statuses ?? [] as s (s.value)}<option value={s.value}>{s.label}</option>{/each}
-      </select>
-      <select class="input h-7 w-auto max-w-36" bind:value={filters.tag} title="Tag">
-        <option value="">Tag</option>
-        {#each projectTags as t (t)}<option value={t}>#{t}</option>{/each}
-      </select>
-      {#if activeGroups.length}
-        <select class="input h-7 w-auto max-w-40" bind:value={filters.group} title="Grupo">
-          <option value="">Grupo</option>
-          <option value="none">Sem grupo</option>
-          {#each activeGroups as g (g.id)}<option value={String(g.id)}>{g.code} · {g.name}</option>{/each}
-        </select>
-      {/if}
-      <input
-        class="input h-7 w-20 {difficultyInvalid ? 'border-red-400 focus:border-red-500 focus:ring-red-500/15' : ''}"
-        placeholder="Dif. 1-5"
-        title="Dificuldade: ex. 1,3-5"
-        bind:value={filters.difficulty}
-      />
-      <label class="flex h-7 items-center gap-1.5 px-1 text-[12.5px] text-zinc-600 dark:text-zinc-400">
-        {#if store.showArchive}
-          <input type="checkbox" class="accent-accent-600" bind:checked={filters.archiveHideClosed} />
-        {:else}
-          <input type="checkbox" class="accent-accent-600" bind:checked={filters.hideClosed} />
-        {/if}
-        Ocultar concluídos
-      </label>
-      {#if activeGroups.length}
+      <!-- Filters in a popover (GIANO-26): the same `filters`, stacked with labels. -->
+      <div class="relative" bind:this={filtersBox}>
         <button
-          class="flex h-7 items-center gap-1.5 rounded-md border px-2 text-[12.5px] {filters.byGroup
-            ? 'border-accent-300 bg-accent-50 text-accent-800 dark:border-accent-500/30 dark:bg-accent-500/10 dark:text-accent-300'
-            : 'border-transparent text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800'}"
-          onclick={() => (filters.byGroup = !filters.byGroup)}
-          title="Agrupar a lista por grupo (seções recolhíveis; itens sem grupo no fim)"
+          class="relative flex h-7 w-8 items-center justify-center rounded-md border {filterCount
+            ? 'border-accent-300 bg-accent-50 text-accent-700 dark:border-accent-500/30 dark:bg-accent-500/10 dark:text-accent-300'
+            : 'border-zinc-200 text-zinc-500 hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800'}"
+          onclick={() => (filtersOpen = !filtersOpen)}
+          title={filterCount ? `Filtros (${filterCount} ativo${filterCount === 1 ? "" : "s"})` : "Filtros"}
+          aria-label="Filtros"
+          aria-expanded={filtersOpen}
         >
-          <Layers size={13} /> Agrupar
+          <ListFilter size={14} />
+          {#if filterCount}
+            <span class="absolute -top-1.5 -right-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent-600 px-1 text-[10px] font-semibold text-white">{filterCount}</span>
+          {/if}
+        </button>
+        {#if filtersOpen}
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            class="absolute top-9 left-0 z-30 w-72 space-y-2.5 rounded-lg border border-zinc-200 bg-white p-3 text-[12.5px] shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
+            onkeydown={(e) => {
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                filtersOpen = false;
+              }
+            }}
+          >
+            <label class="block">
+              <span class="field-label">Tipo</span>
+              <select class="input h-7" bind:value={filters.type}>
+                <option value="">Todos</option>
+                {#each store.meta?.item_types ?? [] as t (t.value)}<option value={t.value}>{t.label}</option>{/each}
+              </select>
+            </label>
+            <label class="block">
+              <span class="field-label">Status</span>
+              <select class="input h-7" bind:value={filters.status}>
+                <option value="">Todos</option>
+                {#each store.meta?.statuses ?? [] as st (st.value)}<option value={st.value}>{st.label}</option>{/each}
+              </select>
+            </label>
+            <label class="block">
+              <span class="field-label">Prioridade</span>
+              <select class="input h-7" bind:value={filters.priority}>
+                <option value="">Todas</option>
+                {#each store.meta?.priorities ?? [] as pr (pr.value)}<option value={pr.value}>{pr.label}</option>{/each}
+              </select>
+            </label>
+            <label class="block">
+              <span class="field-label">Dificuldade</span>
+              <input
+                class="input h-7 {difficultyInvalid ? 'border-red-400 focus:border-red-500 focus:ring-red-500/15' : ''}"
+                placeholder="Ex.: 1,3-5"
+                bind:value={filters.difficulty}
+              />
+            </label>
+            <label class="block">
+              <span class="field-label">Tag</span>
+              <select class="input h-7" bind:value={filters.tag}>
+                <option value="">Todas</option>
+                {#each projectTags as t (t)}<option value={t}>#{t}</option>{/each}
+              </select>
+            </label>
+            {#if activeGroups.length}
+              <label class="block">
+                <span class="field-label">Grupo</span>
+                <select class="input h-7" bind:value={filters.group}>
+                  <option value="">Todos</option>
+                  <option value="none">Sem grupo</option>
+                  {#each activeGroups as g (g.id)}<option value={String(g.id)}>{g.code} · {g.name}</option>{/each}
+                </select>
+              </label>
+            {/if}
+            {#if !store.showArchive}
+              <label class="flex items-center gap-2 text-zinc-700 dark:text-zinc-300" title="Só os itens com PR mergeado no GitHub que ainda não foram concluídos">
+                <input type="checkbox" class="accent-accent-600" bind:checked={filters.prMerged} />
+                <GitMerge size={13} class="text-zinc-400" /> PR mergeado
+                {#if prMergedCount}<span class="text-[11px] text-zinc-400">{prMergedCount}</span>{/if}
+              </label>
+            {/if}
+            <label class="flex items-center gap-2 text-zinc-700 dark:text-zinc-300">
+              {#if store.showArchive}
+                <input type="checkbox" class="accent-accent-600" bind:checked={filters.archiveHideClosed} />
+              {:else}
+                <input type="checkbox" class="accent-accent-600" bind:checked={filters.hideClosed} />
+              {/if}
+              Ocultar concluídos/descartados
+            </label>
+            {#if activeGroups.length}
+              <label class="flex items-center gap-2 text-zinc-700 dark:text-zinc-300" title="Seções recolhíveis; itens sem grupo no fim">
+                <input type="checkbox" class="accent-accent-600" bind:checked={filters.byGroup} />
+                <Layers size={13} class="text-zinc-400" /> Agrupar por grupo (seções)
+              </label>
+            {/if}
+            {#if filtersActive}
+              <div class="border-t border-zinc-100 pt-2 dark:border-zinc-800">
+                <button class="btn-ghost h-7 px-2" onclick={clearFilters}><X size={13} /> Limpar filtros</button>
+              </div>
+            {/if}
+          </div>
+        {/if}
+      </div>
+      {#if !store.showArchive && filters.prMerged && visible.length && !store.readOnly}
+        <button class="btn-ghost h-7 px-2 text-emerald-700 dark:text-emerald-400" onclick={() => concludeVisible()} title="Passa para Concluído os itens filtrados (numa revisão só)">
+          <CircleCheck size={13} /> Concluir {visible.length === 1 ? "o item" : `os ${visible.length}`}
         </button>
       {/if}
       {#if !store.showArchive && !store.readOnly}
@@ -514,24 +621,8 @@
           <Sparkles size={13} /> Sugerir grupos
         </button>
       {/if}
-      {#if !store.showArchive}
-        <button
-          class="flex h-7 items-center gap-1.5 rounded-md border px-2 text-[12.5px] {filters.prMerged
-            ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300'
-            : 'border-transparent text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800'}"
-          onclick={() => (filters.prMerged = !filters.prMerged)}
-          title="Só os itens com PR mergeado no GitHub que ainda não foram concluídos"
-        >
-          <GitMerge size={13} /> PR mergeado{#if prMergedCount}<span class="text-[11px] opacity-70">{prMergedCount}</span>{/if}
-        </button>
-        {#if filters.prMerged && visible.length && !store.readOnly}
-          <button class="btn-ghost h-7 px-2 text-emerald-700 dark:text-emerald-400" onclick={() => concludeVisible()} title="Passa para Concluído os itens filtrados (numa revisão só)">
-            <CircleCheck size={13} /> Concluir {visible.length === 1 ? "o item" : `os ${visible.length}`}
-          </button>
-        {/if}
-      {/if}
       {#if filtersActive}
-        <button class="btn-ghost h-7 px-2" onclick={clearFilters}><X size={13} /> Limpar</button>
+        <button class="btn-ghost h-7 px-2" onclick={clearFilters} title="Limpar filtros"><X size={13} /> Limpar</button>
       {/if}
       <span class="ml-auto text-xs text-zinc-400">{visible.length} de {list.length}</span>
     </div>
@@ -710,7 +801,17 @@
       </div>
 
       <!-- detail -->
-      <section class="w-[40%] max-w-[620px] min-w-[340px] border-l border-zinc-200/80 bg-white dark:border-zinc-800 dark:bg-zinc-900/40">
+      <section class="relative shrink-0 border-l border-zinc-200/80 bg-white dark:border-zinc-800 dark:bg-zinc-900/40" style="width: {detailWidth}px">
+        <ResizeHandle
+          bind:width={detailWidth}
+          edge="left"
+          storageKey={DETAIL_WIDTH.key}
+          initial={DETAIL_WIDTH.initial}
+          min={DETAIL_WIDTH.min}
+          max={DETAIL_WIDTH.max}
+          maxFraction={DETAIL_WIDTH.maxFraction}
+          label="Largura do detalhe do item"
+        />
         {#if selected}
           {#key selected.item_id}
             <ItemDetail item={selected} />
@@ -721,28 +822,19 @@
       </section>
     </div>
 
-    <!-- floating actions -->
+    <!-- floating actions (GIANO-24) -->
     <div class="pointer-events-none absolute right-5 bottom-11 z-20 flex items-center gap-2.5">
       <button
         class="fab pointer-events-auto"
-        onclick={() => (store.exportClaude = { noteIds: null })}
-        title="Exportar para o Claude (C)"
-        aria-label="Exportar para o Claude"
+        onclick={updateRepo}
+        disabled={!!store.repoRun}
+        title={store.repoRun ? store.repoRun.message : "Atualizar repositório: git pull e resumo do Claude"}
+        aria-label="Atualizar repositório"
       >
-        <Sparkles size={17} />
+        {#if store.repoRun}<LoaderCircle size={17} class="animate-spin" />{:else}<RefreshCw size={17} />{/if}
       </button>
-      {#if !store.readOnly && !pv.revision?.is_open}
-        <button
-          class="fab pointer-events-auto"
-          onclick={() => (store.revisionDialog = "open")}
-          title="Abrir revisão: junta um bloco de alterações numa revisão só"
-          aria-label="Abrir revisão"
-        >
-          <GitCommitVertical size={17} />
-        </button>
-      {/if}
-      <button class="fab pointer-events-auto" onclick={() => exportHtml()} title="Exportar HTML (X)" aria-label="Exportar HTML">
-        <FileCode2 size={17} />
+      <button class="fab pointer-events-auto" onclick={newChat} title="Novo chat" aria-label="Novo chat">
+        <MessageSquarePlus size={17} />
       </button>
       <button
         class="fab-primary pointer-events-auto"

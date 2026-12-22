@@ -231,6 +231,27 @@ Cada projeto tem a sua lista. Cada item tem:
 - Na TUI, `d` cria um adendo do item selecionado (começa como Ajuste, com prioridade,
   dificuldade e tags do original); no editor, `ctrl+o` mostra o original.
 
+### Lista de itens no app desktop (GIANO-24, GIANO-25, GIANO-26)
+- **Botões flutuantes**, da esquerda para a direita: "Atualizar repositório" (o mesmo
+  "Atualizar e verificar" da tela Repositório: pull, resumo do Claude e o painel da
+  verificação no fim; mostra que está rodando e não dispara duas vezes; sem pasta do
+  repositório neste computador, abre a tela Repositório para vinculá-la), "Novo chat" (a
+  tela de chat com uma conversa nova) e "Novo item". Exportar para o Claude/HTML ficam no
+  menu e nos atalhos `C` e `X`.
+- **Filtros**: só o campo de texto e um ícone de filtro que abre um painel com Tipo,
+  Status, Prioridade, Dificuldade, Tag, Grupo, PR mergeado, Ocultar
+  concluídos/descartados e Agrupar por grupo (seções); o ícone mostra quantos estão
+  ativos, e o painel tem "Limpar filtros".
+- **Detalhe do item** (na lista e na tela do grupo): o grupo do item em destaque abaixo do
+  título (cor, código, nome; clicar abre o grupo); os dados numa linha e as tags na linha
+  de baixo; Arquivar/Restaurar só com ícone, ao lado da lixeira (`Z`). A largura do painel
+  é ajustável arrastando a borda esquerda (mínimo e máximo; guardada neste computador, a
+  mesma na lista e no grupo).
+- **Editor do item**: mostra o grupo e os PRs (próprios e do grupo, com o status do
+  GitHub), só leitura; clicar abre o grupo ou o PR. Um item existente abre com o texto
+  renderizado; "Escrever" ou um duplo clique no texto passa a editar. Item novo e adendo
+  abrem editando. Modos: Escrever e Visualizar.
+
 ### Revisões da lista (requisito central)
 - **Revisões são marcos** (GIANO-23): o projeto tem sempre uma revisão aberta, e toda
   alteração (criar, editar, excluir, mudar status, prioridade ou tags, arquivar, restaurar,
@@ -505,8 +526,8 @@ Claude trabalha no repositório vinculado ao projeto.
   arquivados sinalizados, só até fechar aquele `@`; sem nenhum em aberto ela aparece como
   "Nenhum item em aberto — Mostrar todos". O item citado vira um chip. Ao
   enviar, o Giano coloca o conteúdo atual do item (código, tipo, status, prioridade, tags
-  e texto) junto da mensagem, para o Claude não precisar buscar. No detalhe do item, o
-  botão "Citar no chat" leva o item para o chat aberto do projeto. `@` também cita um grupo
+  e texto) junto da mensagem, para o Claude não precisar buscar. Na barra de itens
+  selecionados, "Citar no chat" leva os itens para o chat aberto do projeto. `@` também cita um grupo
   inteiro (veja "Grupos de itens").
 - **Campo da mensagem**: Enter envia, Shift+Enter quebra a linha. Ctrl+Enter quebra a
   linha continuando listas (GIANO-11): numa linha `1. ` / `1) ` a nova começa com o próximo
@@ -558,7 +579,7 @@ Claude trabalha no repositório vinculado ao projeto.
 3. **Feita.** Itens no chat. `@` no campo da mensagem abre a lista dos itens do projeto
    (por número `@33` / `@33.1`, código ou parte do título, sem acentos; setas e Enter/Tab
    escolhem, Esc fecha). O `@...` vira o código no texto e o item vira um chip acima do
-   campo (o ✕ tira). "Citar no chat" no detalhe do item e na barra de itens selecionados
+   campo (o ✕ tira). "Citar no chat" na barra de itens selecionados
    leva os itens como chips para o chat do projeto (o último aberto nele). Ao enviar, o
    conteúdo atual de cada item (o mesmo do "Copiar") vai no fim da mensagem, num bloco
    `<giano-itens>`; na conversa o bloco não aparece, só chips com os códigos (clicar abre o
