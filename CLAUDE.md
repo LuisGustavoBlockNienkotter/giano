@@ -273,7 +273,10 @@ desktop/
   membership commands patch the touched items' PRs (`with_prs`), group PR commands also
   `ProjectPatch.group_prs`. "Desenvolver grupo": `actions.developGroupInChat` ->
   `store.chatDevelop.groupId` -> `ChatView` sends `lib/develop.ts` `developGroupPrompt` with
-  `chat_send`'s `group_id`. CLI `giano grupo pr`; MCP `vincular_pr` with `grupo`.
+  `chat_send`'s `group_id`. CLI `giano grupo pr`; MCP `vincular_pr` with `grupo`. A merged
+  group PR (GIANO-32): `GroupView` offers "Concluir N itens" = `actions.concludeItemsOfPr`
+  (`itemsToConcludeByPr`: items showing that URL, not archived/done/discarded) ->
+  `setStatus(..., "done")` (one `set_status_many` batch, open revision; only on a click).
 - Groups in the chat and suggested (GIANO-18.4, desktop only): `@G1` in the chat cites a
   group: `chat_send`'s `cited_groups` -> `ChatService::cited_with_groups` (its items not
   archived, in order, after the loose ones) -> `claude_session::with_cited_groups` writes a

@@ -387,3 +387,36 @@ export async function fixReleaseInChat(projectId: number) {
   store.chatDevelop = { projectId, itemId: null, groupId: null, prompt: releaseFixPrompt(failed), title: releaseFixTitle(failed) };
   store.view = "chat";
 }
+
+// -- merged pull request: conclude its items (GIANO-32) ----------------------------------
+
+/** The items that show the pull request `url` (their own or their group's) and are still to
+ * conclude: not archived, not done, not discarded. */
+export function itemsToConcludeByPr(url: string): ItemView[] {
+  const pv = store.pv;
+  if (!pv) return [];
+  return pv.items.filter(
+    (v) =>
+      !v.data.archived &&
+      v.data.status !== "done" &&
+      v.data.status !== "discarded" &&
+      (pv.prs[v.item_id] ?? []).some((p) => p.url === url),
+  );
+}
+
+/** "Concluir itens" of a merged PR: every item that shows it moves to Concluído, in one batch
+ * (the project's open revision). Only on the user's click: reading the PR status never changes
+ * an item. */
+export async function concludeItemsOfPr(url: string, label: string): Promise<boolean> {
+  const items = itemsToConcludeByPr(url);
+  if (!items.length) {
+    store.toast(`Os itens do PR ${label} já estão concluídos, descartados ou arquivados.`, "info");
+    return false;
+  }
+  const codes = items.map((v) => v.code).join(", ");
+  const ok = await store.confirm(
+    `O PR ${label} teve o merge feito. Mudar para ${store.statusLabel("done")} ${items.length === 1 ? "o item" : `os ${items.length} itens`} com ele vinculado (${codes})?`,
+    { title: "Concluir itens do PR", confirmLabel: `Concluir ${items.length === 1 ? "item" : `${items.length} itens`}` },
+  );
+  return ok && setStatus(items, "done");
+}

@@ -150,6 +150,11 @@ Cada projeto tem a sua lista. Cada item tem:
   versionado. O cabeçalho da tela do grupo mostra os PRs (com status, botão direito de
   GIANO-16: abrir, copiar link, copiar número), "Vincular PR" e desvincular. Excluir o grupo
   apaga os PRs dele.
+- **Merge feito → concluir os itens** (GIANO-32): ao lado de um PR do grupo com status
+  "Mergeado" (lido do GitHub), o cabeçalho mostra "Concluir N itens" quando há itens com
+  aquele PR vinculado (próprio ou do grupo) ainda não concluídos, descartados ou arquivados.
+  Com confirmação (lista os códigos), eles vão para "Concluído" num lote só, na revisão aberta
+  do projeto. É sempre escolha do usuário: a leitura do status do PR nunca muda item.
 - CLI: `giano grupo pr G1 [URL] -p SIGLA [--remover] [--manter-status]` (sem URL, lista os PRs
   do grupo); `giano item pr MERC-3` mostra os do grupo com "(do grupo G1)" e `grupo ver` mostra
   "PR do grupo". MCP: `vincular_pr` aceita `grupo` no lugar de `codigos`.
