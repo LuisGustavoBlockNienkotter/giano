@@ -32,7 +32,7 @@
   import ChatCommands from "./ChatCommands.svelte";
   import { api, errorMessage, isConflict } from "../lib/api";
   import { store } from "../lib/state.svelte";
-  import { buildLabel, CLOSED, formatDate, relativeTime } from "../lib/format";
+  import { buildLabel, CLOSED, formatDate, modelLabel, relativeTime } from "../lib/format";
   import Markdown from "../lib/components/Markdown.svelte";
   import Menu from "../lib/components/Menu.svelte";
   import ResizeHandle, { savedWidth } from "../lib/components/ResizeHandle.svelte";
@@ -42,7 +42,7 @@
   import { listBreak } from "../lib/lists";
   import Badges from "../lib/components/Badges.svelte";
   import { GROUP_BAR, GROUP_CHIP } from "../lib/groups";
-  import type { BackgroundTask, ChatEntry, ChatEvent, ChatMode, CitedGroup, ItemGroup, ItemView, PermissionRequest, ProjectChat, RepoInfo } from "../lib/types";
+  import type { BackgroundTask, ChatEntry, ChatEvent, ChatMode, CitedGroup, ItemGroup, ItemView, ModelChoice, PermissionRequest, ProjectChat, RepoInfo } from "../lib/types";
 
   /** Shown entries: the conversation plus what this screen adds (turn info, errors). */
   type Shown = ChatEntry | { kind: "turn"; text: string } | { kind: "error"; text: string };
@@ -108,6 +108,30 @@
   let busy = $derived(currentId != null && !!store.chatBusy[currentId]);
   let modeKey = $derived(currentId == null ? "new" : String(currentId));
   let mode = $derived<ChatMode>(store.chatModes[modeKey] ?? "auto");
+
+  // Model (GIANO-29): chosen per chat (kept with it, `--model`), changed at any time out of
+  // an answer; the one in use comes from Claude Code (`init`, `set_model`).
+  /** The model chosen for a new chat (before its first message); null = the default. */
+  let newModel = $state<string | null>(null);
+  /** The model in use by the chat's process (resolved id), when known. */
+  let liveModel = $state<string | null>(null);
+  let chosenModel = $derived(currentId == null ? newModel : (current?.model ?? null));
+  /** Claude Code's list (from a running process), else its aliases; "default" = Padrão. */
+  let modelChoices = $derived.by(() => {
+    const list: ModelChoice[] = store.chatModels.length
+      ? store.chatModels.map((m) => (m.value === "default" ? { ...m, label: "Padrão" } : m))
+      : [
+          { value: "default", label: "Padrão", description: "O modelo padrão do Claude Code" },
+          { value: "opus", label: "Opus", description: "" },
+          { value: "sonnet", label: "Sonnet", description: "" },
+          { value: "haiku", label: "Haiku", description: "" },
+        ];
+    if (chosenModel && !list.some((m) => m.value === chosenModel)) list.push({ value: chosenModel, label: modelLabel(chosenModel), description: "" });
+    return list;
+  });
+  let modelTrigger = $derived(
+    liveModel ? modelLabel(liveModel) : (modelChoices.find((m) => m.value === (chosenModel ?? "default"))?.label ?? "Padrão"),
+  );
   let canWrite = $derived(current ? current.local : !!repo?.path && repo.path_exists && !!repo.claude);
   /** Claude built the Giano in this chat and asked to restart into the new build. */
   let restart = $derived(store.restartOffer && store.restartOffer.chatId === currentId ? store.restartOffer.request : null);
@@ -187,6 +211,7 @@
     if (projectId != null) store.lastChat = { ...store.lastChat, [projectId]: id };
     if (currentId != null) api.chatRelease(currentId);
     currentId = id;
+    liveModel = null;
     entries = [];
     pending = [];
     streaming = "";
@@ -224,6 +249,15 @@
 
   function apply(ev: ChatEvent) {
     switch (ev.type) {
+      case "init":
+        if (ev.model) liveModel = ev.model;
+        break;
+      case "model":
+        liveModel = ev.model;
+        break;
+      case "models":
+        store.chatModels = ev.models;
+        break;
       case "delta":
         streaming += ev.text;
         break;
@@ -358,11 +392,13 @@
         id == null ? title : null,
         id == null ? groupId : null,
         groups.map((g) => g.id),
+        id == null ? newModel : null,
       );
       if (id == null) {
         store.chatModes = { ...store.chatModes, [String(chat.id)]: mode };
         store.chatBusy = { ...store.chatBusy, [chat.id]: true };
         currentId = chat.id;
+        newModel = null; // kept with the chat now (chat.model)
         store.lastChat = { ...store.lastChat, [pid]: chat.id };
         for (const e of early.filter((x) => x.chat_id === chat.id)) apply(e.event);
       }
@@ -405,6 +441,21 @@
 
   function setModeLocal(m: ChatMode) {
     store.chatModes = { ...store.chatModes, [modeKey]: m };
+  }
+
+  async function chooseModel(value: string) {
+    const model = value === "default" ? null : value;
+    if (currentId == null) {
+      newModel = model;
+      return;
+    }
+    const id = currentId;
+    try {
+      const chat = await api.chatSetModel(id, model);
+      chats = chats.map((c) => (c.id === chat.id ? chat : c));
+    } catch (e) {
+      store.toast(errorMessage(e), "error");
+    }
   }
 
   async function chooseMode(value: string) {
@@ -948,6 +999,16 @@
         disabled={current != null && !current.local}
       >
         {#snippet trigger()}{MODES.find((m) => m.value === mode)?.label}{/snippet}
+      </Menu>
+      <Menu
+        items={modelChoices.map((m) => ({ value: m.value, label: m.label, description: m.description, current: m.value === (chosenModel ?? "default") }))}
+        onselect={chooseModel}
+        align="right"
+        class="btn-ghost h-7 px-2 text-[12px]"
+        title={busy ? "Modelo (troque quando a resposta terminar)" : liveModel ? `Modelo em uso: ${liveModel}` : "Modelo"}
+        disabled={busy || (current != null && !current.local)}
+      >
+        {#snippet trigger()}{modelTrigger}{/snippet}
       </Menu>
     </header>
 

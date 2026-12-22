@@ -140,7 +140,12 @@ desktop/
   `Decision::Answers` (`updatedInput` = input + `answers` map, Claude Code's format) or
   dismissed (`Decision::Deny`, `DISMISSED`); the call is a `ChatEntry::Question` (answers
   from `toolUseResult`/`tool_use_result`, else the result text: `answers_of`);
-  `lib/components/QuestionCard.svelte` asks. Claude changes items through the Giano MCP server (`mcp.rs`: the
+  `lib/components/QuestionCard.svelte` asks. Model of a chat (GIANO-29, V15
+  `project_chats.model`): `ChatService::set_model` / `valid_model`, `StartOptions.model`
+  (`--model`), `Session::set_model` (control `set_model`, refused while answering), command
+  `chat_set_model`; the `initialize` answer gives `ChatEvent::Models`, a `set_model` answer
+  `ChatEvent::Model`; `model_change` adds a "Modelo: X" `Note` when the answers' model
+  changes (live and in transcripts). Claude changes items through the Giano MCP server (`mcp.rs`: the
   desktop exe with `--mcp --project <id> --chat <id>`, `src-tauri/src/lib.rs::run_mcp`;
   scoped to the chat's project; passed with `--mcp-config` plus the app's DB in the env,
   `commands.rs::giano_tools`). Its changes go into the project's open revision like any

@@ -446,6 +446,8 @@ export interface ProjectChat {
   group_id: number | null;
   /** When it was archived (GIANO-21: out of the sidebar's list); null = active. */
   archived_at: string | null;
+  /** The model chosen for the chat (GIANO-29); null = Claude Code's default. */
+  model: string | null;
 }
 
 /** A Claude Code session of this computer offered to be linked to the project. */
@@ -516,6 +518,13 @@ export type ChatEntry =
    *  `dismissed`: the user preferred not to answer. */
   | { kind: "question"; id: string; questions: Question[]; answers: string[] | null; dismissed: boolean };
 
+/** A model Claude Code offers: `value` goes to `--model` ("default" = its default). */
+export interface ModelChoice {
+  value: string;
+  label: string;
+  description: string;
+}
+
 /** One of Claude's questions (AskUserQuestion). `multi`: several options may be chosen. */
 export interface Question {
   question: string;
@@ -559,6 +568,10 @@ export type ChatEvent =
   /** A background task started or ended (may come after the end of the answer). */
   | { type: "task"; tool_id: string; task: BackgroundTask }
   | { type: "permission"; request: PermissionRequest }
+  /** The models Claude Code offers (GIANO-29). */
+  | { type: "models"; models: ModelChoice[] }
+  /** The model in use changed (resolved id, e.g. "claude-sonnet-5-5"). */
+  | { type: "model"; model: string }
   | { type: "mode"; mode: ChatMode }
   | {
       type: "result";

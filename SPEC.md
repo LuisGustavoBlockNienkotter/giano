@@ -511,6 +511,16 @@ Claude trabalha no repositório vinculado ao projeto.
   próxima mensagem o retoma com `--resume`. Um chat novo nasce com `--session-id` (o
   vínculo é gravado antes da resposta). "Sempre neste chat" segue a sugestão do Claude Code (uma regra para o comando
   ou o modo Aceitar edições). Aprovar um plano volta o modo para Auto (o padrão).
+- **Modelo do chat** (GIANO-29): ao lado do modo de permissão, um seletor mostra o modelo
+  em uso (o que o Claude Code informa no início e a cada troca) e deixa trocá-lo a qualquer
+  momento fora de uma resposta (durante a resposta fica desativado): com o processo aberto,
+  vai como `set_model`, sem reiniciar; a escolha fica guardada no chat
+  (`project_chats.model`, migração 0015) e o processo seguinte começa com `--model` (também
+  com `--resume`). Um chat novo começa com o padrão ou com o modelo escolhido antes da
+  primeira mensagem. A lista vem do Claude Code (resposta ao `initialize`), com "Padrão";
+  sem processo aberto ainda, os apelidos Padrão, Opus, Sonnet e Haiku. Quando o modelo das
+  respostas muda no meio da conversa, ela mostra uma linha discreta "Modelo: X" (ao vivo e
+  no histórico). Fora: esforço de raciocínio e o modelo do `claude -p`.
 - **Perguntas do Claude** (GIANO-28): o `AskUserQuestion` é liberado e chega como um
   pedido de permissão (`can_use_tool`, em qualquer modo). No lugar do cartão de permissão,
   o chat mostra as perguntas (cabeçalho, texto, opções com descrição), de escolha única

@@ -91,6 +91,31 @@ pub enum ChatEntry {
     Question { id: String, questions: Vec<Question>, answers: Option<Vec<String>>, dismissed: bool },
 }
 
+/// A model Claude Code offers (`initialize` → `models`): `value` goes to `--model` /
+/// `set_model` ("default" = Claude Code's default).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ModelChoice {
+    pub value: String,
+    pub label: String,
+    pub description: String,
+}
+
+/// A short name of a model id: `claude-opus-5-5` → "Opus 5.5", `claude-sonnet-4-5-20250929`
+/// → "Sonnet 4.5"; anything else as it is.
+pub fn model_label(model: &str) -> String {
+    let Some(rest) = model.strip_prefix("claude-") else { return model.to_string() };
+    let mut parts = rest.split('-');
+    let Some(family) = parts.next().filter(|f| f.chars().all(|c| c.is_ascii_alphabetic()) && !f.is_empty()) else {
+        return model.to_string();
+    };
+    let version: Vec<&str> = parts.take_while(|p| p.len() <= 2 && p.chars().all(|c| c.is_ascii_digit())).collect();
+    let mut name = family[..1].to_uppercase() + &family[1..];
+    if !version.is_empty() {
+        name = format!("{name} {}", version.join("."));
+    }
+    name
+}
+
 /// One of Claude's questions: a header (a short chip), the text and its options; `multi`:
 /// more than one option may be chosen. "Outro" (free text) is always possible.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -227,6 +252,10 @@ pub enum ChatEvent {
     Permission { request: PermissionRequest },
     /// The permission mode changed (approved plan, "Sempre" with a mode).
     Mode { mode: String },
+    /// The models Claude Code offers (answer to `initialize`, GIANO-29).
+    Models { models: Vec<ModelChoice> },
+    /// The model in use changed (`set_model` answered with the resolved model id).
+    Model { model: String },
     /// End of the turn.
     Result {
         is_error: bool,
@@ -280,6 +309,8 @@ struct Parser {
     background_calls: std::collections::HashSet<String>,
     /// Questions asked (`AskUserQuestion`), waiting for their answers (tool_use id -> questions).
     questions: HashMap<String, Vec<Question>>,
+    /// The model of the last answer: a different one adds a "Modelo: X" note (GIANO-29).
+    model: Option<String>,
 }
 
 impl Parser {
@@ -314,11 +345,37 @@ impl Parser {
         };
         let top_level = msg.get("parent_tool_use_id").is_none_or(Json::is_null);
         match msg.get("type").and_then(Json::as_str).unwrap_or("") {
-            "system" if msg["subtype"] == "init" => vec![Out::Event(ChatEvent::Init {
-                session_id: str_of(&msg, "session_id"),
-                model: str_of(&msg, "model"),
-                permission_mode: str_of(&msg, "permissionMode"),
-            })],
+            "system" if msg["subtype"] == "init" => {
+                let model = str_of(&msg, "model");
+                if self.model.is_none() && !model.is_empty() {
+                    self.model = Some(model.clone());
+                }
+                vec![Out::Event(ChatEvent::Init {
+                    session_id: str_of(&msg, "session_id"),
+                    model,
+                    permission_mode: str_of(&msg, "permissionMode"),
+                })]
+            }
+            // The answer to `initialize` lists the models (GIANO-29).
+            "control_response" => {
+                let body = &msg["response"]["response"];
+                if let Some(model) = body["model"].as_str().filter(|m| !m.is_empty()) {
+                    return vec![Out::Event(ChatEvent::Model { model: model.to_string() })];
+                }
+                let Some(list) = body["models"].as_array() else { return vec![] };
+                let models = list
+                    .iter()
+                    .filter_map(|m| {
+                        let value = str_of(m, "value");
+                        (!value.is_empty()).then(|| ModelChoice {
+                            label: Some(str_of(m, "displayName")).filter(|d| !d.is_empty()).unwrap_or_else(|| value.clone()),
+                            description: str_of(m, "description"),
+                            value,
+                        })
+                    })
+                    .collect();
+                vec![Out::Event(ChatEvent::Models { models })]
+            }
             "system" if msg["subtype"] == "task_started" && msg["is_backgrounded"] == true => {
                 let tool_id = str_of(&msg, "tool_use_id");
                 if tool_id.is_empty() {
@@ -376,8 +433,9 @@ impl Parser {
                         }
                     }
                 }
-                assistant_entries(&msg["message"], &self.cwd)
-                    .into_iter()
+                let note = model_change(&mut self.model, &msg["message"]);
+                note.into_iter()
+                    .chain(assistant_entries(&msg["message"], &self.cwd))
                     .map(|entry| Out::Event(ChatEvent::Entry { entry }))
                     .collect()
             }
@@ -519,6 +577,19 @@ fn assistant_entries(message: &Json, cwd: &Path) -> Vec<ChatEntry> {
             _ => None,
         })
         .collect()
+}
+
+/// A "Modelo: X" note when an answer comes from another model than the one before (GIANO-29;
+/// the first model of the conversation gives none). `last` follows the answers.
+fn model_change(last: &mut Option<String>, message: &Json) -> Option<ChatEntry> {
+    let model = str_of(message, "model");
+    // Claude Code's own messages (errors, interruptions) say "<synthetic>".
+    if model.is_empty() || model.starts_with('<') {
+        return None;
+    }
+    let changed = last.as_ref().is_some_and(|m| *m != model);
+    *last = Some(model.clone());
+    changed.then(|| ChatEntry::Note { text: format!("Modelo: {}", model_label(&model)) })
 }
 
 /// `(tool_use_id, text, is_error)` of the tool results in a user message.
@@ -868,6 +939,7 @@ pub fn load_transcript(path: &Path, cwd: &Path) -> Result<Vec<ChatEntry>> {
     let file = fs::File::open(path)?;
     let mut entries: Vec<ChatEntry> = Vec::new();
     let mut tools: HashMap<String, usize> = HashMap::new();
+    let mut model: Option<String> = None;
     for line in BufReader::new(file).lines() {
         let Ok(line) = line else { continue };
         // Most lines are bookkeeping of Claude Code: parse only the messages.
@@ -882,6 +954,7 @@ pub fn load_transcript(path: &Path, cwd: &Path) -> Result<Vec<ChatEntry>> {
         let at = timestamp_ms(&msg);
         match msg["type"].as_str() {
             Some("assistant") => {
+                entries.extend(model_change(&mut model, &msg["message"]));
                 for mut e in assistant_entries(&msg["message"], cwd) {
                     if let ChatEntry::Tool { id, started_at, .. } = &mut e {
                         tools.insert(id.clone(), entries.len());
@@ -1184,6 +1257,8 @@ pub struct StartOptions<'a> {
     /// Continue the session (`--resume`) instead of creating it (`--session-id`).
     pub resume: bool,
     pub mode: &'a str,
+    /// The chat's model (`--model`, GIANO-29); None = Claude Code's default.
+    pub model: Option<&'a str>,
     pub system_prompt: &'a str,
     /// MCP configuration file (`--mcp-config`): the Giano server of the chat.
     pub mcp_config: Option<&'a Path>,
@@ -1252,6 +1327,9 @@ impl Session {
             .stderr(Stdio::piped());
         if let Some(config) = opts.mcp_config {
             cmd.arg("--mcp-config").arg(config);
+        }
+        if let Some(model) = opts.model {
+            cmd.args(["--model", model]);
         }
         for (key, value) in &opts.env {
             match value {
@@ -1348,6 +1426,15 @@ impl Session {
 
     pub fn set_mode(&self, mode: &str) -> Result<()> {
         self.control(json!({ "subtype": "set_permission_mode", "mode": valid_mode(mode) }))
+    }
+
+    /// Change the model of the running session (GIANO-29): from the next answer on, without
+    /// restarting. `None` = Claude Code's default.
+    pub fn set_model(&self, model: Option<&str>) -> Result<()> {
+        if self.is_busy() {
+            return Err(Error::validation("Espere a resposta terminar para trocar o modelo."));
+        }
+        self.control(json!({ "subtype": "set_model", "model": model.unwrap_or("default") }))
     }
 
     fn tasks_running(&self) -> bool {
@@ -1577,6 +1664,48 @@ mod tests {
         let (body, mode) = permission_response(p, Decision::Allow);
         assert_eq!(body["updatedPermissions"][0]["mode"], "auto");
         assert_eq!(mode.as_deref(), Some("auto"));
+    }
+
+    // -- Model of the chat (GIANO-29) ---------------------------------------------------------
+
+    #[test]
+    fn models_offered_and_model_changes() {
+        let out = events(&[
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"giano-1","response":{"commands":[],"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus 5.5"},{"value":"sonnet","displayName":"Sonnet 5.5","description":"Rápido"},{"value":""}]}}}"#,
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"giano-2","response":{"model":"claude-sonnet-5-5"}}}"#,
+            r#"{"type":"control_response","response":{"subtype":"error","request_id":"giano-3","error":"Model 'x' not found"}}"#,
+        ]);
+        assert_eq!(out.len(), 2, "{out:?}");
+        let Out::Event(ChatEvent::Models { models }) = &out[0] else { panic!("{:?}", out[0]) };
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[1], ModelChoice { value: "sonnet".into(), label: "Sonnet 5.5".into(), description: "Rápido".into() });
+        assert!(matches!(&out[1], Out::Event(ChatEvent::Model { model }) if model == "claude-sonnet-5-5"));
+
+        // A note only when the model of the answers changes (not for the first one).
+        let answer = |model: &str| format!(r#"{{"type":"assistant","message":{{"model":"{model}","content":[{{"type":"text","text":"oi"}}]}}}}"#);
+        let notes = |out: &[Out]| -> Vec<String> {
+            out.iter()
+                .filter_map(|o| match o {
+                    Out::Event(ChatEvent::Entry { entry: ChatEntry::Note { text } }) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let lines = [answer("claude-opus-5-5"), answer("claude-opus-5-5"), answer("<synthetic>"), answer("claude-haiku-5-5")];
+        let out = events(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(notes(&out), vec!["Modelo: Haiku 5.5".to_string()]);
+
+        // The same in the session file.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        fs::write(&path, lines.join("\n")).unwrap();
+        let entries = load_transcript(&path, &cwd()).unwrap();
+        assert!(entries.contains(&ChatEntry::Note { text: "Modelo: Haiku 5.5".into() }));
+        assert_eq!(entries.iter().filter(|e| matches!(e, ChatEntry::Note { .. })).count(), 1);
+
+        assert_eq!(model_label("claude-sonnet-4-5-20250929"), "Sonnet 4.5");
+        assert_eq!(model_label("claude-fable-5-2"), "Fable 5.2");
+        assert_eq!(model_label("opus"), "opus");
     }
 
     // -- Claude's questions (GIANO-28) -------------------------------------------------------

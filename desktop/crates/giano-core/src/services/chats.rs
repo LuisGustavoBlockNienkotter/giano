@@ -267,6 +267,15 @@ impl<'g> ChatService<'g> {
         repo::touch(&self.g.db, chat_id, &self.g.now_iso())
     }
 
+    /// The model of the chat (GIANO-29): a Claude Code model name or alias (`opus`,
+    /// `claude-sonnet-...`); `None`, "" or "default" = Claude Code's default.
+    pub fn set_model(&self, chat_id: i64, model: Option<&str>) -> Result<ProjectChat> {
+        let model = valid_model(model)?;
+        self.get(chat_id)?;
+        repo::set_model(&self.g.db, chat_id, model.as_deref())?;
+        self.get(chat_id)
+    }
+
     pub fn rename(&self, chat_id: i64, title: &str) -> Result<ProjectChat> {
         let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
         if title.is_empty() {
@@ -285,6 +294,16 @@ impl<'g> ChatService<'g> {
 }
 
 /// Title of a new chat: the first line of the first message, shortened.
+/// A model value as Claude Code takes it (`--model`, `set_model`): None = the default.
+pub fn valid_model(model: Option<&str>) -> Result<Option<String>> {
+    let model = model.map(str::trim).filter(|m| !m.is_empty() && *m != "default");
+    match model {
+        None => Ok(None),
+        Some(m) if m.len() <= 100 && m.chars().all(|c| c.is_ascii_alphanumeric() || "-._[]:".contains(c)) => Ok(Some(m.to_string())),
+        Some(m) => Err(Error::validation(format!("Modelo inválido: {m}"))),
+    }
+}
+
 pub fn title_from(message: &str) -> String {
     let line = message.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
     let line = line.split_whitespace().collect::<Vec<_>>().join(" ");

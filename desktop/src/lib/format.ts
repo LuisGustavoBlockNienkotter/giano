@@ -85,3 +85,13 @@ export function buildLabel(b: { version: string; commit: string; built_at: numbe
   const when = b.built_at ? `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}` : "";
   return [b.version, b.commit, when].filter(Boolean).join(" · ");
 }
+
+/** A short name of a model id (same rules as `claude_session::model_label`):
+ * "claude-opus-5-5" → "Opus 5.5"; anything else as it is. */
+export function modelLabel(model: string): string {
+  const m = /^claude-([a-z]+)((?:-\d{1,2}(?=-|$|\[))*)/i.exec(model);
+  if (!m) return model;
+  const family = m[1][0].toUpperCase() + m[1].slice(1);
+  const version = m[2].split("-").filter(Boolean).join(".");
+  return version ? `${family} ${version}` : family;
+}

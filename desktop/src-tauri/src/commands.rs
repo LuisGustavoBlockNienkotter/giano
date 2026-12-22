@@ -1472,6 +1472,7 @@ pub async fn chat_send(
     title: Option<String>,
     group_id: Option<i64>,
     cited_groups: Option<Vec<i64>>,
+    model: Option<String>,
 ) -> CmdResult<ProjectChat> {
     let typed = text.trim().to_string();
     let cited_groups = cited_groups.unwrap_or_default();
@@ -1500,7 +1501,17 @@ pub async fn chat_send(
         let cwd = plan.cwd.to_string_lossy().into_owned();
         // Linked first: the chat must exist when the first events arrive.
         let (sid, first, dir) = (session_id.clone(), title_source, cwd.clone());
-        let chat = run(&app, move |g| Ok(g.chats().create(project_id, &sid, &first, &dir, group_id)?)).await?;
+        // The model chosen before the first message (GIANO-29) is kept with the chat.
+        let model = giano_core::services::chats::valid_model(model.as_deref())?;
+        let chosen = model.clone();
+        let chat = run(&app, move |g| {
+            let chat = g.chats().create(project_id, &sid, &first, &dir, group_id)?;
+            Ok(match chosen {
+                Some(m) => g.chats().set_model(chat.id, Some(&m))?,
+                None => chat,
+            })
+        })
+        .await?;
         let tools = giano_tools(&app, project_id, chat.id).await;
         let started = (|| -> CmdResult<()> {
             let (config, env) = tools?;
@@ -1515,6 +1526,7 @@ pub async fn chat_send(
                     session_id: &session_id,
                     resume: false,
                     mode: &mode,
+                    model: model.as_deref(),
                     system_prompt: &prompt,
                     mcp_config: Some(&config),
                     env,
@@ -1557,6 +1569,7 @@ pub async fn chat_send(
                     session_id: &chat.session_id,
                     resume: true,
                     mode: &mode,
+                    model: chat.model.as_deref(),
                     system_prompt: &prompt,
                     mcp_config: Some(&config),
                     env,
@@ -1603,6 +1616,22 @@ pub fn chat_interrupt(app: AppHandle, chat_id: i64) -> CmdResult<()> {
         s.interrupt()?;
     }
     Ok(())
+}
+
+/// The model of a chat (GIANO-29): kept with the chat (`--model` when its process starts)
+/// and, when the process is running and not answering, changed at once (`set_model`).
+#[tauri::command]
+pub async fn chat_set_model(app: AppHandle, chat_id: i64, model: Option<String>) -> CmdResult<ProjectChat> {
+    if let Some(s) = live_session(&app, chat_id) {
+        if s.is_busy() {
+            return Err(CmdError::new("validation", "Espere a resposta terminar para trocar o modelo."));
+        }
+    }
+    let chat = run(&app, move |g| Ok(g.chats().set_model(chat_id, model.as_deref())?)).await?;
+    if let Some(s) = live_session(&app, chat_id) {
+        s.set_model(chat.model.as_deref())?;
+    }
+    Ok(chat)
 }
 
 /// Permission mode of an open chat (a chat without a process gets it when it starts).

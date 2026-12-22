@@ -215,7 +215,10 @@ export const api = {
     title: string | null = null,
     groupId: number | null = null,
     citedGroups: number[] = [],
-  ) => invoke<ProjectChat>("chat_send", { projectId, chatId, text, cited, mode, title, groupId, citedGroups }),
+    model: string | null = null,
+  ) => invoke<ProjectChat>("chat_send", { projectId, chatId, text, cited, mode, title, groupId, citedGroups, model }),
+  /** The model of a chat (GIANO-29): kept with it and, if its process runs, changed at once. */
+  chatSetModel: (chatId: number, model: string | null) => invoke<ProjectChat>("chat_set_model", { chatId, model }),
   /** Returns the new permission mode when the answer changed it. */
   /** Answer a permission request; Claude's questions (GIANO-28): `"answers"` with one answer
    * per question, or `"deny"` to dismiss them. */

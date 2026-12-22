@@ -39,6 +39,15 @@ fn chats_of_a_project() {
     e.chats().touch(a.id).unwrap();
     assert_eq!(ids(e.chats().list(p.id).unwrap()), [a.id, b.id]);
 
+    // The model of a chat (GIANO-29): kept with it; "default" / "" = Claude Code's default.
+    assert_eq!(a.model, None);
+    assert_eq!(e.chats().set_model(a.id, Some("sonnet")).unwrap().model.as_deref(), Some("sonnet"));
+    assert_eq!(e.chats().get(a.id).unwrap().model.as_deref(), Some("sonnet"));
+    assert_eq!(e.chats().set_model(a.id, Some("default")).unwrap().model, None);
+    assert_eq!(e.chats().set_model(a.id, Some("claude-opus-5-5[1m]")).unwrap().model.as_deref(), Some("claude-opus-5-5[1m]"));
+    assert!(e.chats().set_model(a.id, Some("opus; rm -rf")).is_err());
+    assert_eq!(e.chats().set_model(a.id, None).unwrap().model, None);
+
     let renamed = e.chats().rename(a.id, "  Login   SSO ").unwrap();
     assert_eq!(renamed.title, "Login SSO");
     assert!(e.chats().rename(a.id, "   ").is_err());

@@ -24,6 +24,7 @@ import type {
   BuildInfo,
   RestartRequest,
   Startup,
+  ModelChoice,
 } from "./types";
 
 export type View = "items" | "group" | "notes" | "revisions" | "repo" | "chat" | "settings";
@@ -120,6 +121,8 @@ class Store {
   chatBusy = $state<Record<number, boolean>>({});
   /** Permission mode chosen per chat (key "new" = the chat being started). */
   chatModes = $state<Record<string, ChatMode>>({});
+  /** The models Claude Code offers (from the first chat process of the session, GIANO-29). */
+  chatModels = $state<ModelChoice[]>([]);
   /** Chat last open per project (null = a new chat): the chat screen opens it again. */
   lastChat = $state<Record<number, number | null>>({});
   /** Items to cite in the chat when its screen shows up ("Citar no chat"). */

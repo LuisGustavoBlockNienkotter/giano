@@ -19,6 +19,7 @@ fn row(r: &Row, computer: &str) -> ProjectChat {
         last_activity_at: r.get("last_activity_at"),
         group_id: r.get("group_id"),
         archived_at: r.get("archived_at"),
+        model: r.get("model"),
     }
 }
 
@@ -87,6 +88,12 @@ pub fn set_archived(db: &Database, ids: &[i64], archived_at: Option<&str>) -> Re
     let mut values: Vec<crate::db::Value> = vec![archived_at.into()];
     values.extend(ids.iter().map(|&id| id.into()));
     db.execute(&format!("UPDATE project_chats SET archived_at = ? WHERE id IN ({marks})"), &values)?;
+    Ok(())
+}
+
+/// The chat's model (GIANO-29); None = the default.
+pub fn set_model(db: &Database, id: i64, model: Option<&str>) -> Result<()> {
+    db.execute("UPDATE project_chats SET model = ? WHERE id = ?", params![model, id])?;
     Ok(())
 }
 
