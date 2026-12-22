@@ -177,6 +177,35 @@ def test_cli_versao(repo):
     assert git(repo, "ls-remote", "--tags", "origin", "v0.1.1")
 
 
+def test_back_to_main_and_pull(repo, tmp_path):
+    """GIANO-33: from another branch and behind origin/main, with a clean tree."""
+    other = tmp_path / "other"
+    git(tmp_path, "clone", str(tmp_path / "origin.git"), str(other))
+    (other / "c.txt").write_text("z", encoding="utf-8")
+    git(other, "add", "c.txt")
+    git(other, "commit", "-m", "De outro computador")
+    git(other, "push")
+    git(repo, "checkout", "-b", "giano-1-x")
+    p = release.plan(repo)
+    assert any("branch atual é giano-1-x" in m for m in p.problems) and p.can_go_to_main
+
+    (repo / "pyproject.toml").write_text(FILES["pyproject.toml"] + "# x\n", encoding="utf-8")
+    assert not release.plan(repo, fetch=False).can_go_to_main
+    with pytest.raises(release.ReleaseError, match="não commitadas"):
+        release.to_main(repo)
+    assert git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "giano-1-x"
+    git(repo, "checkout", "--", "pyproject.toml")
+
+    runner = CliRunner()
+    res = runner.invoke(app, ["versao", "nova", "correcao", "--sim", "--repo", str(repo)])
+    assert res.exit_code != 0 and "--voltar-main" in res.output
+    res = runner.invoke(app, ["versao", "nova", "correcao", "--sim", "--voltar-main", "--repo", str(repo)])
+    assert res.exit_code == 0, res.output
+    assert git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+    assert git(repo, "log", "-1", "--format=%s") == "Versão 0.1.1"
+    assert git(repo, "log", "-1", "--format=%s", "HEAD~1") == "De outro computador"
+
+
 def test_cli_versao_outside_the_giano(tmp_path):
     res = CliRunner().invoke(app, ["versao", "ver", "--repo", str(tmp_path)])
     assert res.exit_code == 1

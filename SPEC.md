@@ -680,14 +680,28 @@ sai **só do push de uma tag de versão** `vX.Y.Z`, não de cada push na `main`.
   do Giano configurado neste computador): o diálogo faz `git fetch`, mostra a versão atual,
   a última tag `v*`, os commits desde ela e o tipo **Correção / Melhoria / Grande**
   (patch / minor / major) com a próxima versão (editável). Bloqueia, sem fazer nada, quando a
-  branch não é `main`, há alterações não commitadas, a `main` está atrás (oferece `git pull`)
-  ou à frente do `origin/main`, a versão nova não é maior que a atual ou a tag já existe (local
-  ou remota). Confirmado: grava a versão nos arquivos, commit `Versão X.Y.Z`, tag anotada
+  branch não é `main`, há alterações não commitadas, a `main` está atrás ou à frente do
+  `origin/main`, a versão nova não é maior que a atual ou a tag já existe (local ou remota).
+  Confirmado: grava a versão nos arquivos, commit `Versão X.Y.Z`, tag anotada
   `vX.Y.Z` e `git push --atomic origin main vX.Y.Z` (ou vão os dois, ou nenhum). Se o push
   falhar (ex.: `main` protegida), o commit e a tag locais são desfeitos e o erro do git é
   mostrado. No fim: links para o workflow e para a release, e um toast.
+- **Voltar para a main** (GIANO-33): em outra branch ou com a `main` atrás do `origin/main`, e
+  **sem alterações locais**, o diálogo oferece "Voltar para a main e atualizar" (`git checkout
+  main` + `git pull --ff-only`, comando `release_to_main`) e confere tudo de novo (o plano
+  inteiro, com `git fetch`) antes de deixar gerar. Com alterações locais continua recusando e
+  explica que é preciso commitar ou descartá-las. CLI: `giano versao nova --voltar-main`.
+- **Acompanhar o CI** (GIANO-31, só no app): depois do push, o Giano acompanha o run do
+  workflow de release do commit `Versão X.Y.Z` com o `gh` do computador (`gh run list
+  --workflow release.yml --commit <sha>`, a cada 20 s, sem segurar o banco; comando
+  `release_ci`), no diálogo e, fechado ele, em segundo plano (Configurações mostra que está
+  acompanhando). **Sucesso:** oferece atualizar este Giano para a versão nova na hora (compila
+  o repositório na tela Repositório e reinicia, com confirmação — é o build que muda a versão
+  mostrada). **Falha:** mostra o que falhou ("job › etapa") e o final do log (`gh run view
+  --log-failed`) e oferece "Corrigir no chat": um chat novo do projeto do repositório com o
+  link do run, o que falhou e o final do log no prompt (branch nova, PR, sem mexer na tag).
 - **CLI:** `giano versao ver`, `giano versao nova [correcao|melhoria|grande] [--versao X.Y.Z]
-  [--sim] [--repo PASTA]` (mesmas regras) e `giano versao conferir vX.Y.Z`.
+  [--sim] [--voltar-main] [--repo PASTA]` (mesmas regras) e `giano versao conferir vX.Y.Z`.
 - As releases/tags antigas `desktop-<data>-<commit>` (GIANO-10) ficam como histórico; a
   primeira `vX.Y.Z` passa a ser a Latest.
 

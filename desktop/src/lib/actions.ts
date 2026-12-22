@@ -2,8 +2,8 @@
 
 import { api, errorMessage } from "./api";
 import { store } from "./state.svelte";
-import { groupItemsToDevelop } from "./develop";
-import type { ItemGroup, ItemView, ProjectChat, StatusValue } from "./types";
+import { groupItemsToDevelop, releaseFixPrompt, releaseFixTitle } from "./develop";
+import type { ItemGroup, ItemView, ProjectChat, ReleaseResult, StatusValue } from "./types";
 
 function readOnlyReason(item: ItemView | null): string | null {
   if (!store.pv) return "Nenhum projeto aberto.";
@@ -302,4 +302,88 @@ export function prContextMenu(e: MouseEvent, url: string) {
     { label: "Copiar link", run: () => copyText(url, "Link do PR") },
     ...(number ? [{ label: `Copiar número (${number})`, run: () => copyText(number, "Número do PR") }] : []),
   ]);
+}
+
+// -- new version: following the release workflow (GIANO-31) ----------------------------
+
+/** How often GitHub is asked about the run, and for how long at most (the build takes ~10 min). */
+const RELEASE_CI_MS = 20_000;
+const RELEASE_CI_MAX_MS = 90 * 60_000;
+/** Failures of `gh` in a row before giving up (no gh, not logged in, offline). */
+const RELEASE_CI_ERRORS = 3;
+
+/** Follow the release workflow of the version just pushed (`gh run list/view`, no database).
+ * When it ends: success offers to update this Giano to the new version at once (build from
+ * the repository + restart); a failure offers a chat of the project to fix it, with what
+ * failed and the end of the log in the prompt. */
+export function watchRelease(r: ReleaseResult, projectCode: string | null) {
+  const sha = r.sha;
+  store.releaseWatch = { version: r.version, tag: r.tag, commit: r.commit, sha, projectCode, run: null, error: null, done: false };
+  const started = Date.now();
+  let errors = 0;
+  const current = () => (store.releaseWatch?.sha === sha ? store.releaseWatch : null);
+  const tick = async () => {
+    let w = current();
+    if (!w || w.done) return;
+    try {
+      const run = await api.releaseCi(sha);
+      errors = 0;
+      w = current();
+      if (!w) return;
+      store.releaseWatch = { ...w, run, error: null, done: run?.status === "completed" };
+      if (run?.status === "completed") return void releaseFinished();
+    } catch (e) {
+      errors += 1;
+      w = current();
+      if (!w) return;
+      const done = errors >= RELEASE_CI_ERRORS;
+      store.releaseWatch = { ...w, error: errorMessage(e), done };
+      if (done) return store.toast(`Não foi possível acompanhar o workflow da versão ${w.version}: ${errorMessage(e)}`, "error");
+    }
+    if (Date.now() - started > RELEASE_CI_MAX_MS) {
+      const last = current();
+      if (last) store.releaseWatch = { ...last, done: true, error: "O workflow demorou demais: acompanhe-o pelo GitHub." };
+      return;
+    }
+    setTimeout(() => void tick(), RELEASE_CI_MS);
+  };
+  setTimeout(() => void tick(), 5_000);
+}
+
+async function releaseFinished() {
+  const w = store.releaseWatch;
+  if (!w?.run) return;
+  const project = store.projects.find((p) => p.code === w.projectCode) ?? null;
+  if (w.run.conclusion === "success") {
+    if (!project) return store.toast(`Release ${w.tag} publicada pelo GitHub.`);
+    const ok = await store.confirm(
+      `O GitHub publicou a release ${w.tag}. Atualizar este Giano para a versão ${w.version} agora? Ele é compilado a partir do repositório (alguns minutos, na tela Repositório de ${project.code}) e reinicia no fim, se você confirmar.`,
+      { title: `Versão ${w.version} publicada`, confirmLabel: "Atualizar agora", cancelLabel: "Depois" },
+    );
+    if (!ok) return;
+    if (store.projectId !== project.id) await store.selectProject(project.id);
+    store.view = "repo";
+    await store.buildGiano(project.id);
+    return;
+  }
+  const failed = w.run.failed.length ? ` (${w.run.failed.join("; ")})` : "";
+  if (!project) return store.toast(`O workflow da release ${w.tag} falhou${failed}: ${w.run.url}`, "error");
+  const ok = await store.confirm(
+    `O workflow da release ${w.tag} terminou com "${w.run.conclusion ?? "erro"}"${failed}. Abrir um chat novo do projeto ${project.code} para corrigir? O Claude recebe o que falhou e o final do log.`,
+    { title: `A versão ${w.version} falhou no CI`, confirmLabel: "Corrigir no chat", cancelLabel: "Fechar" },
+  );
+  if (ok) await fixReleaseInChat(project.id);
+}
+
+/** A new chat of the project that fixes the failed release workflow (GIANO-31). */
+export async function fixReleaseInChat(projectId: number) {
+  const w = store.releaseWatch;
+  if (!w?.run) return;
+  const reason = await chatRefusal(projectId);
+  if (reason) return store.toast(reason, "error");
+  if (store.projectId !== projectId) await store.selectProject(projectId);
+  const failed = { version: w.version, tag: w.tag, commit: w.commit, run: w.run };
+  store.lastChat = { ...store.lastChat, [projectId]: null };
+  store.chatDevelop = { projectId, itemId: null, groupId: null, prompt: releaseFixPrompt(failed), title: releaseFixTitle(failed) };
+  store.view = "chat";
 }

@@ -1930,15 +1930,20 @@ pub async fn release_plan(app: AppHandle) -> CmdResult<release::ReleasePlan> {
     blocking(move || Ok(release::plan(&repo, true)?)).await
 }
 
-/// `git pull --ff-only` when `main` is behind `origin/main`.
+/// Back to `main` + `git pull --ff-only`, then the plan again (GIANO-33): when on another
+/// branch or behind `origin/main`, with a clean tree (refused otherwise).
 #[tauri::command]
-pub async fn release_pull(app: AppHandle) -> CmdResult<release::ReleasePlan> {
+pub async fn release_to_main(app: AppHandle) -> CmdResult<release::ReleasePlan> {
     let repo = require_release_repo(&app).await?;
-    blocking(move || {
-        release::pull(&repo)?;
-        Ok(release::plan(&repo, false)?)
-    })
-    .await
+    blocking(move || Ok(release::to_main(&repo)?)).await
+}
+
+/// The release workflow run of the version commit `sha` (GIANO-31), read with `gh`; `None`
+/// while GitHub has not created it. The interface asks again until it completes. No database.
+#[tauri::command]
+pub async fn release_ci(app: AppHandle, sha: String) -> CmdResult<Option<release::CiRun>> {
+    let repo = require_release_repo(&app).await?;
+    blocking(move || Ok(release::ci_run(&repo, &sha)?)).await
 }
 
 /// Version files + commit "Versão X.Y.Z" + tag + `git push --atomic origin main vX.Y.Z`: the

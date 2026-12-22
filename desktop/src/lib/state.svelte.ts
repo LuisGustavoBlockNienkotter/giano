@@ -5,6 +5,7 @@ import { api, errorMessage, onPatch } from "./api";
 import { buildLabel, formatDate } from "./format";
 import type {
   AppStatus,
+  CiRun,
   ItemData,
   ItemView,
   Meta,
@@ -127,8 +128,27 @@ class Store {
   /** Items to cite in the chat when its screen shows up ("Citar no chat"). */
   chatCite = $state<number[]>([]);
   /** "Desenvolver em novo chat" / "Desenvolver grupo": the chat screen starts a new chat
-   * developing this item, or this group (GIANO-18.2: named after it and linked to it). */
-  chatDevelop = $state<{ projectId: number; itemId: number | null; groupId: number | null } | null>(null);
+   * developing this item, or this group (GIANO-18.2: named after it and linked to it). With
+   * `prompt` (GIANO-31: fixing a failed release) it sends that text, named `title`. */
+  chatDevelop = $state<{
+    projectId: number;
+    itemId: number | null;
+    groupId: number | null;
+    prompt?: string;
+    title?: string;
+  } | null>(null);
+  /** The release workflow of the version just generated, followed with `gh` (GIANO-31,
+   * `actions.watchRelease`). `run` = the last answer (null = not created yet). */
+  releaseWatch = $state<{
+    version: string;
+    tag: string;
+    commit: string;
+    sha: string;
+    projectCode: string | null;
+    run: CiRun | null;
+    error: string | null;
+    done: boolean;
+  } | null>(null);
   /** Sent to the chat when it opens (the message Claude left for after a Giano update). */
   chatSendOnOpen = $state<{ chatId: number; text: string } | null>(null);
 

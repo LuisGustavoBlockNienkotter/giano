@@ -732,7 +732,12 @@
       let prompt: string;
       let items_: ItemView[];
       let title: string;
-      if (req.groupId != null) {
+      if (req.prompt != null) {
+        // A prompt of its own (GIANO-31: fix the release workflow), nothing cited.
+        items_ = [];
+        prompt = req.prompt;
+        title = req.title ?? "";
+      } else if (req.groupId != null) {
         // "Desenvolver grupo": its items still to do, in the group's order, in a chat named
         // after the group and linked to it.
         const group = store.pv?.groups.find((g) => g.id === req.groupId);

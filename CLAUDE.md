@@ -164,11 +164,18 @@ desktop/
   a pushed `vX.Y.Z` tag, which must match the version of every file listed in `VERSION_FILES`
   (`src/giano/release.py`, stdlib only, run by the workflow as `release.py conferir`; and
   `giano-core/src/release.rs`, same rules and list: keep both in sync). Desktop
-  Configurações → Versão (`views/ReleaseDialog.svelte`, commands `release_plan/pull/create`,
+  Configurações → Versão (`views/ReleaseDialog.svelte`, commands `release_plan/to_main/create/ci`,
   repo = the first project whose folder is the Giano's code) and CLI `giano versao nova`:
   write the version, commit "Versão X.Y.Z", annotated tag, `git push --atomic origin main
   vX.Y.Z`; refused on another branch, dirty tree, out of sync with `origin/main` or existing
-  tag; a failed push resets the local commit and deletes the tag.
+  tag; a failed push resets the local commit and deletes the tag. Back to main (GIANO-33):
+  `release::to_main` / `release.to_main` (clean tree only: checkout main + pull, then the plan
+  again; `ReleasePlan.can_go_to_main`; CLI `--voltar-main`). CI (GIANO-31, desktop only):
+  `release::ci_run` (`gh run list --workflow release.yml --commit <sha>`, failed steps + log
+  tail, no DB) polled by `actions.watchRelease` (`store.releaseWatch`, survives the dialog);
+  success offers `store.buildGiano` (the build is what changes the running version), failure
+  offers `fixReleaseInChat` (`store.chatDevelop` with `prompt`/`title`, `develop.ts`
+  `releaseFixPrompt`).
 - Timeline of an item (GIANO-12, `views/ItemTimeline.svelte`, loaded only while expanded):
   `ItemService::timeline` = `domain::item_timeline` over the item's versions
   (`compare_items` between consecutive ones), `db/items::item_revisions` and its PRs (by link

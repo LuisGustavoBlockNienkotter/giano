@@ -1305,6 +1305,14 @@ def versao_nova(
         Optional[str], typer.Option("--versao", help="Versão exata (no lugar do tipo), ex.: 0.3.0.")
     ] = None,
     sim: Annotated[bool, typer.Option("--sim", "-y", help="Não pede confirmação.")] = False,
+    voltar_main: Annotated[
+        bool,
+        typer.Option(
+            "--voltar-main",
+            help="Em outra branch ou atrás de origin/main (sem alterações locais): volta para a "
+            "main e faz o pull antes.",
+        ),
+    ] = False,
     repo: RepoOption = None,
 ) -> None:
     """Gera uma versão nova: atualiza a versão nos arquivos, commit "Versão X.Y.Z", tag vX.Y.Z
@@ -1315,12 +1323,19 @@ def versao_nova(
     root = _repo_root(repo)
     try:
         p = release.plan(root)
+        if voltar_main and p.problems and p.can_go_to_main:
+            console.print("Voltando para a main e fazendo o pull…", markup=False, highlight=False)
+            p = release.to_main(root)
         new = release.format_version(release.parse_version(versao)) if versao else p.next(tipo)
     except release.ReleaseError as exc:
         _fail(str(exc))
         return
     if p.problems:
-        _fail("Nada foi feito:\n" + "\n".join(f"- {m}" for m in p.problems))
+        hint = (
+            "\n(--voltar-main volta para a main e faz o pull antes)"
+            if p.can_go_to_main and not voltar_main else ""
+        )
+        _fail("Nada foi feito:\n" + "\n".join(f"- {m}" for m in p.problems) + hint)
     console.print(
         f"Versão {p.current} → {new} (tag v{new}). Commits desde {p.last_tag or 'o início'}: "
         f"{len(p.commits)}.",

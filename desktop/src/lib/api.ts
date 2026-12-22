@@ -6,6 +6,7 @@ import type {
   AppStatus,
   ReleaseInfo,
   ReleasePlan,
+  CiRun,
   ReleaseResult,
   CmdError,
   DiffView,
@@ -238,7 +239,10 @@ export const api = {
   /** New version (GIANO-19): commit + tag vX.Y.Z + push; the workflow makes the release. */
   releaseInfo: () => invoke<ReleaseInfo>("release_info"),
   releasePlan: () => invoke<ReleasePlan>("release_plan"),
-  releasePull: () => invoke<ReleasePlan>("release_pull"),
+  /** Back to main + pull, then the plan again (GIANO-33). */
+  releaseToMain: () => invoke<ReleasePlan>("release_to_main"),
+  /** The release workflow run of the version commit (GIANO-31); null = not created yet. */
+  releaseCi: (sha: string) => invoke<CiRun | null>("release_ci", { sha }),
   releaseCreate: (version: string) => invoke<ReleaseResult>("release_create", { version }),
   /** Installs the build of the repository, closes this app and opens the new one. */
   restartGiano: (projectId: number, chatId: number | null, mode: ChatMode | null, message: string | null) =>

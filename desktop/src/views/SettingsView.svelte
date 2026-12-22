@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
-  import { FolderOpen, RotateCcw, Cloud, HardDrive, Upload, Unplug, Sparkles, Save, Rocket } from "@lucide/svelte";
+  import { FolderOpen, RotateCcw, Cloud, HardDrive, Upload, Unplug, Sparkles, Save, Rocket, LoaderCircle } from "@lucide/svelte";
   import ReleaseDialog from "./ReleaseDialog.svelte";
   import { api, errorMessage } from "../lib/api";
   import { store } from "../lib/state.svelte";
@@ -232,8 +232,15 @@
       {#if releaseInfo?.repo}
         <p class="mt-2 text-[11.5px] text-zinc-400">
           Atualiza a versão no código do Giano ({releaseInfo.repo}, projeto {releaseInfo.project}), faz o commit, cria a tag
-          vX.Y.Z e envia a main e a tag: o GitHub publica a release com o app. Só na main, sem alterações pendentes e sincronizada com o origin.
+          vX.Y.Z e envia a main e a tag: o GitHub publica a release com o app. Só na main, sem alterações pendentes e sincronizada com o origin
+          (de outra branch, sem alterações, o diálogo volta para a main e faz o pull). Depois o Giano acompanha o workflow e, quando a release sai,
+          oferece atualizar este app para a versão nova; se falhar, oferece um chat para corrigir.
         </p>
+        {#if store.releaseWatch && !store.releaseWatch.done}
+          <p class="mt-1.5 flex items-center gap-1.5 text-[11.5px] text-zinc-500">
+            <LoaderCircle size={12} class="animate-spin" /> Acompanhando o workflow da versão {store.releaseWatch.version}…
+          </p>
+        {/if}
       {/if}
     </section>
 
@@ -252,5 +259,5 @@
 </div>
 
 {#if releasing}
-  <ReleaseDialog onclose={() => (releasing = false)} />
+  <ReleaseDialog project={releaseInfo?.project ?? null} onclose={() => (releasing = false)} />
 {/if}

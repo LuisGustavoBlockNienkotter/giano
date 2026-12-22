@@ -172,3 +172,71 @@ fn failed_push_undoes_commit_and_tag() {
     assert_eq!(git(&repo, &["tag", "-l"]), "");
     assert_eq!(release::current_version(&repo).unwrap().to_string(), "0.1.0");
 }
+
+#[test]
+fn back_to_main_and_pull_before_a_release() {
+    // GIANO-33: from another branch and behind origin/main, with a clean tree.
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = new_repo(tmp.path());
+    // Someone else pushed to main (a second clone).
+    let other = tmp.path().join("other");
+    git(tmp.path(), &["clone", tmp.path().join("origin.git").to_str().unwrap(), other.to_str().unwrap()]);
+    std::fs::write(other.join("c.txt"), "z").unwrap();
+    git(&other, &["add", "c.txt"]);
+    git(&other, &["commit", "-m", "De outro computador"]);
+    git(&other, &["push"]);
+    git(&repo, &["checkout", "-b", "giano-1-x"]);
+
+    let plan = release::plan(&repo, true).unwrap();
+    assert!(plan.problems.iter().any(|p| p.contains("branch atual é giano-1-x")));
+    assert!(release::can_go_to_main(&plan));
+
+    // Local changes: refused, nothing touched.
+    std::fs::write(repo.join("pyproject.toml"), format!("{}# x\n", FILES[5].1)).unwrap();
+    let plan = release::plan(&repo, false).unwrap();
+    assert!(!release::can_go_to_main(&plan));
+    let err = release::to_main(&repo).unwrap_err().to_string();
+    assert!(err.contains("não commitadas"), "{err}");
+    assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "giano-1-x");
+    git(&repo, &["checkout", "--", "pyproject.toml"]);
+
+    let plan = release::to_main(&repo).unwrap();
+    assert_eq!(plan.branch, "main");
+    assert_eq!(plan.behind, 0);
+    assert!(plan.problems.is_empty(), "{:?}", plan.problems);
+    assert!(!release::can_go_to_main(&plan));
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "De outro computador");
+}
+
+#[test]
+fn reads_the_release_workflow_run() {
+    // GIANO-31: what `gh run list/view` answers.
+    assert_eq!(release::parse_run_list("[]\n").unwrap(), None);
+    let run = release::parse_run_list(
+        r#"[{"conclusion":"","databaseId":51,"status":"in_progress","url":"https://github.com/o/r/actions/runs/51"}]"#,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!((run.id, run.status.as_str(), run.conclusion.as_deref()), (51, "in_progress", None));
+    assert!(!run.completed() && !run.succeeded());
+    let run = release::parse_run_list(r#"[{"conclusion":"success","databaseId":52,"status":"completed","url":"u"}]"#)
+        .unwrap()
+        .unwrap();
+    assert!(run.succeeded());
+    assert!(release::parse_run_list("not json").is_err());
+
+    let jobs = r#"{"jobs":[
+        {"name":"desktop","conclusion":"failure","steps":[
+            {"name":"Checkout","conclusion":"success"},
+            {"name":"Build","conclusion":"failure"},
+            {"name":"Upload","conclusion":"skipped"}]},
+        {"name":"other","conclusion":"cancelled","steps":[]},
+        {"name":"ok","conclusion":"success","steps":[]}]}"#;
+    assert_eq!(release::parse_failed_jobs(jobs).unwrap(), ["desktop › Build", "other"]);
+
+    let log: String = (1..=400).map(|i| format!("linha {i}\n")).collect();
+    let tail = release::log_tail(&log);
+    assert!(tail.starts_with("linha 251") && tail.ends_with("linha 400"), "{tail}");
+    let long = "x".repeat(20_000);
+    assert_eq!(release::log_tail(&long).chars().count(), 12_000);
+}
