@@ -1578,12 +1578,20 @@ pub async fn chat_send(
 /// Answer a permission request: `allow`, `always` (this chat) or `deny`. Returns the new
 /// permission mode when the answer changed it.
 #[tauri::command]
-pub fn chat_permission(app: AppHandle, chat_id: i64, request_id: String, decision: String) -> CmdResult<Option<String>> {
+pub fn chat_permission(
+    app: AppHandle,
+    chat_id: i64,
+    request_id: String,
+    decision: String,
+    answers: Option<Vec<String>>,
+) -> CmdResult<Option<String>> {
     let session = live_session(&app, chat_id)
         .ok_or_else(|| CmdError::new("validation", "O Claude Code deste chat já foi encerrado."))?;
-    let decision = match decision.as_str() {
-        "always" => Decision::Always,
-        "deny" => Decision::Deny,
+    let decision = match (decision.as_str(), answers) {
+        // Claude's questions (GIANO-28): "Responder" sends the answers, "Dispensar" denies.
+        ("answers", Some(answers)) => Decision::Answers(answers),
+        ("always", _) => Decision::Always,
+        ("deny", _) => Decision::Deny,
         _ => Decision::Allow,
     };
     Ok(session.answer(&request_id, decision)?)

@@ -217,8 +217,10 @@ export const api = {
     citedGroups: number[] = [],
   ) => invoke<ProjectChat>("chat_send", { projectId, chatId, text, cited, mode, title, groupId, citedGroups }),
   /** Returns the new permission mode when the answer changed it. */
-  chatPermission: (chatId: number, requestId: string, decision: "allow" | "always" | "deny") =>
-    invoke<ChatMode | null>("chat_permission", { chatId, requestId, decision }),
+  /** Answer a permission request; Claude's questions (GIANO-28): `"answers"` with one answer
+   * per question, or `"deny"` to dismiss them. */
+  chatPermission: (chatId: number, requestId: string, decision: "allow" | "always" | "deny" | "answers", answers: string[] | null = null) =>
+    invoke<ChatMode | null>("chat_permission", { chatId, requestId, decision, answers }),
   chatInterrupt: (chatId: number) => invoke<void>("chat_interrupt", { chatId }),
   chatSetMode: (chatId: number, mode: ChatMode) => invoke<void>("chat_set_mode", { chatId, mode }),
   /** The chat left the screen: its Claude Code process ends (after the answer, if busy). */

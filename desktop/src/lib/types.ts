@@ -511,7 +511,18 @@ export type ChatEntry =
       started_at: number | null;
       ended_at: number | null;
     }
-  | { kind: "note"; text: string };
+  | { kind: "note"; text: string }
+  /** Claude asked the user (AskUserQuestion, GIANO-28): one answer per question once answered;
+   *  `dismissed`: the user preferred not to answer. */
+  | { kind: "question"; id: string; questions: Question[]; answers: string[] | null; dismissed: boolean };
+
+/** One of Claude's questions (AskUserQuestion). `multi`: several options may be chosen. */
+export interface Question {
+  question: string;
+  header: string;
+  options: { label: string; description: string }[];
+  multi: boolean;
+}
 
 /** A task Claude Code runs in the background (a shell command, an agent). */
 export interface BackgroundTask {
@@ -535,6 +546,8 @@ export interface PermissionRequest {
   input: string;
   /** ExitPlanMode: the plan to approve (Markdown). */
   plan: string | null;
+  /** AskUserQuestion: the questions to answer (instead of allowing / denying). */
+  questions: Question[] | null;
   can_always: boolean;
 }
 
@@ -542,7 +555,7 @@ export type ChatEvent =
   | { type: "init"; session_id: string; model: string; permission_mode: string }
   | { type: "delta"; text: string }
   | { type: "entry"; entry: ChatEntry }
-  | { type: "tool_result"; id: string; result: string; is_error: boolean; task: BackgroundTask | null }
+  | { type: "tool_result"; id: string; result: string; is_error: boolean; task: BackgroundTask | null; answers: string[] | null }
   /** A background task started or ended (may come after the end of the answer). */
   | { type: "task"; tool_id: string; task: BackgroundTask }
   | { type: "permission"; request: PermissionRequest }

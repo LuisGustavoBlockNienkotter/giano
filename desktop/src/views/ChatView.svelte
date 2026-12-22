@@ -25,6 +25,8 @@
     RotateCw,
     Archive,
     ArchiveRestore,
+    CornerDownRight,
+    MessageCircleQuestionMark,
   } from "@lucide/svelte";
   import LinkChatsDialog from "./LinkChatsDialog.svelte";
   import ChatCommands from "./ChatCommands.svelte";
@@ -34,6 +36,7 @@
   import Markdown from "../lib/components/Markdown.svelte";
   import Menu from "../lib/components/Menu.svelte";
   import ResizeHandle, { savedWidth } from "../lib/components/ResizeHandle.svelte";
+  import QuestionCard from "../lib/components/QuestionCard.svelte";
   import { editItem } from "../lib/actions";
   import { developGroupPrompt, developGroupTitle, developPrompt, developTitle, groupItemsToDevelop } from "../lib/develop";
   import { listBreak } from "../lib/lists";
@@ -230,6 +233,12 @@
         entries.push(ev.entry);
         break;
       case "tool_result": {
+        const q = entries.find((x) => x.kind === "question" && x.id === ev.id);
+        if (q?.kind === "question") {
+          q.answers = ev.answers;
+          q.dismissed = !ev.answers;
+          break;
+        }
         const t = toolEntry(ev.id);
         if (t) {
           t.result = ev.result;
@@ -382,10 +391,10 @@
     }
   }
 
-  async function answer(p: PermissionRequest, decision: "allow" | "always" | "deny") {
+  async function answer(p: PermissionRequest, decision: "allow" | "always" | "deny" | "answers", answers: string[] | null = null) {
     if (currentId == null) return;
     try {
-      const newMode = await api.chatPermission(currentId, p.request_id, decision);
+      const newMode = await api.chatPermission(currentId, p.request_id, decision, answers);
       pending = pending.filter((x) => x.request_id !== p.request_id);
       if (newMode) setModeLocal(newMode);
     } catch (e) {
@@ -1086,6 +1095,30 @@
                 </div>
               {/if}
             </div>
+          {:else if e.kind === "question"}
+            <!-- Claude's questions and the answers (GIANO-28). -->
+            <div data-entry={i} class="rounded-lg border border-zinc-200/80 px-3 py-2 text-[12.5px] dark:border-zinc-800">
+              <p class="mb-1 flex items-center gap-1.5 font-medium text-zinc-600 dark:text-zinc-300">
+                <MessageCircleQuestionMark size={13} class="text-accent-600" /> Pergunta
+              </p>
+              <div class="space-y-1.5">
+                {#each e.questions as q, k (k)}
+                  {@const a = e.answers?.[k]}
+                  <div>
+                    <p class="text-zinc-700 dark:text-zinc-300">
+                      {#if q.header}<span class="chip mr-1 bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">{q.header}</span>{/if}{q.question}
+                    </p>
+                    {#if a}
+                      <p class="mt-0.5 flex items-start gap-1 text-zinc-900 select-text dark:text-zinc-100"><CornerDownRight size={12} class="mt-0.5 shrink-0 text-zinc-400" /> {a}</p>
+                    {:else if e.dismissed || e.answers || !busy}
+                      <p class="mt-0.5 text-zinc-400 italic">sem resposta</p>
+                    {:else}
+                      <p class="mt-0.5 text-zinc-400 italic">aguardando a resposta…</p>
+                    {/if}
+                  </div>
+                {/each}
+              </div>
+            </div>
           {:else if e.kind === "note"}
             <p class="text-center text-[12px] text-zinc-400 italic">{e.text}</p>
           {:else if e.kind === "turn"}
@@ -1107,6 +1140,9 @@
         {/if}
 
         {#each pending as p (p.request_id)}
+          {#if p.questions?.length}
+            <QuestionCard request={p} onanswer={(a) => answer(p, "answers", a)} ondismiss={() => answer(p, "deny")} />
+          {:else}
           <div class="card border-amber-300 p-3.5 dark:border-amber-500/40">
             {#if p.plan != null}
               <p class="mb-2 text-[13px] font-semibold">O Claude terminou o plano. Aprovar e começar?</p>
@@ -1135,6 +1171,7 @@
               </div>
             {/if}
           </div>
+          {/if}
         {/each}
       </div>
     </div>

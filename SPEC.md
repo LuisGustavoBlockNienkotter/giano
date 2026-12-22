@@ -509,9 +509,19 @@ Claude trabalha no repositório vinculado ao projeto.
 - Detalhes da etapa 1: o processo de um chat fica aberto enquanto ele está na tela; abrir
   outro chat ou sair da tela o encerra (no fim da resposta, se estiver respondendo), e a
   próxima mensagem o retoma com `--resume`. Um chat novo nasce com `--session-id` (o
-  vínculo é gravado antes da resposta). `AskUserQuestion` fica desligada (o Claude pergunta
-  no texto). "Sempre neste chat" segue a sugestão do Claude Code (uma regra para o comando
+  vínculo é gravado antes da resposta). "Sempre neste chat" segue a sugestão do Claude Code (uma regra para o comando
   ou o modo Aceitar edições). Aprovar um plano volta o modo para Auto (o padrão).
+- **Perguntas do Claude** (GIANO-28): o `AskUserQuestion` é liberado e chega como um
+  pedido de permissão (`can_use_tool`, em qualquer modo). No lugar do cartão de permissão,
+  o chat mostra as perguntas (cabeçalho, texto, opções com descrição), de escolha única
+  (rádio) ou múltipla (caixas), sempre com "Outro" (texto livre, que se soma às escolhas
+  da múltipla). "Responder" (Enter) fica ativo com todas respondidas; os números escolhem a
+  opção da pergunta atual. A resposta vai como `allow` com o input original mais
+  `answers` (pergunta → resposta; várias escolhas unidas por ", "). "Dispensar" nega com
+  "O usuário preferiu não responder: continue sem essas respostas ou pergunte no texto."
+  A pergunta continua pendente ao trocar de chat. Na conversa (ao vivo e no histórico)
+  fica um bloco "Pergunta" com as perguntas e as respostas (ou "sem resposta"), fora do
+  painel de comandos. O `claude -p` da verificação continua sem perguntas.
 - **A mesma sessão em dois lugares** (no Giano e no app do Claude ao mesmo tempo) pode
   embaralhar a conversa. Se o `.jsonl` mudou por fora desde a última leitura, o Giano
   recarrega e avisa antes de enviar.

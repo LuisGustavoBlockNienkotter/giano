@@ -135,7 +135,12 @@ desktop/
   chat" (GIANO-3): `actions.developInChat` checks the repo and sets `store.chatDevelop`;
   `ChatView` sends the prompt of `lib/develop.ts` (new branch first) with the item cited and
   `chat_send`'s optional `title` (the new chat's name). The stream-json protocol lives only in
-  `claude_session.rs`. Claude changes items through the Giano MCP server (`mcp.rs`: the
+  `claude_session.rs`. Claude's questions (GIANO-28): `AskUserQuestion` comes as a
+  `can_use_tool` request (`PermissionRequest.questions`), answered with
+  `Decision::Answers` (`updatedInput` = input + `answers` map, Claude Code's format) or
+  dismissed (`Decision::Deny`, `DISMISSED`); the call is a `ChatEntry::Question` (answers
+  from `toolUseResult`/`tool_use_result`, else the result text: `answers_of`);
+  `lib/components/QuestionCard.svelte` asks. Claude changes items through the Giano MCP server (`mcp.rs`: the
   desktop exe with `--mcp --project <id> --chat <id>`, `src-tauri/src/lib.rs::run_mcp`;
   scoped to the chat's project; passed with `--mcp-config` plus the app's DB in the env,
   `commands.rs::giano_tools`). Its changes go into the project's open revision like any
