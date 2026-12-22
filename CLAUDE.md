@@ -53,11 +53,10 @@ src/giano/
     items.py         revision rules: create/update/delete, list at revision, diff
     groups.py        groups of items (GIANO-18; not versioned)
     notes.py projects.py settings.py search.py
-    exports.py       Claude Markdown export + HTML export (Jinja2 template)
+    exports.py       HTML export (Jinja2 template); the Claude Markdown export was removed (GIANO-30)
     markdown.py      markdown-it-py + Pygments rendering, heading demotion
     formatting.py    Markdown previews/diffs for TUI and CLI
     demo.py          `giano demo` data
-    clipboard.py     CLI clipboard (TUI uses App.copy_to_clipboard)
   templates/export.html.j2   self-contained HTML (inline CSS + Pygments CSS)
   tui/               Textual screens; app.py (GianoApp), main_screen.py, item_editor.py,
                      notes.py (NoteEditor autosave, QuickNoteScreen), revisions.py,
@@ -165,11 +164,18 @@ desktop/
   a pushed `vX.Y.Z` tag, which must match the version of every file listed in `VERSION_FILES`
   (`src/giano/release.py`, stdlib only, run by the workflow as `release.py conferir`; and
   `giano-core/src/release.rs`, same rules and list: keep both in sync). Desktop
-  Configurações → Versão (`views/ReleaseDialog.svelte`, commands `release_plan/pull/create`,
+  Configurações → Versão (`views/ReleaseDialog.svelte`, commands `release_plan/to_main/create/ci`,
   repo = the first project whose folder is the Giano's code) and CLI `giano versao nova`:
   write the version, commit "Versão X.Y.Z", annotated tag, `git push --atomic origin main
   vX.Y.Z`; refused on another branch, dirty tree, out of sync with `origin/main` or existing
-  tag; a failed push resets the local commit and deletes the tag.
+  tag; a failed push resets the local commit and deletes the tag. Back to main (GIANO-33):
+  `release::to_main` / `release.to_main` (clean tree only: checkout main + pull, then the plan
+  again; `ReleasePlan.can_go_to_main`; CLI `--voltar-main`). CI (GIANO-31, desktop only):
+  `release::ci_run` (`gh run list --workflow release.yml --commit <sha>`, failed steps + log
+  tail, no DB) polled by `actions.watchRelease` (`store.releaseWatch`, survives the dialog);
+  success offers `store.buildGiano` (the build is what changes the running version), failure
+  offers `fixReleaseInChat` (`store.chatDevelop` with `prompt`/`title`, `develop.ts`
+  `releaseFixPrompt`).
 - Timeline of an item (GIANO-12, `views/ItemTimeline.svelte`, loaded only while expanded):
   `ItemService::timeline` = `domain::item_timeline` over the item's versions
   (`compare_items` between consecutive ones), `db/items::item_revisions` and its PRs (by link
@@ -196,7 +202,7 @@ desktop/
   the turn of the day (`_target` / `roll_day` / desktop `load_project` via `day_turned`:
   `db/items.roll_open_revision` = ONE `UPDATE ... RETURNING`; with changes it closes as
   "Alterações de DD/MM/AAAA" dated at the last change, empty it only resets `created_at`),
-  an export (`close_for(project, "Exportação HTML"|"Exportação Claude")`: closes if it has
+  an export (`close_for(project, "Exportação HTML")`: closes if it has
   changes, drops it if empty, returns the latest closed number), `close_revision` (manual,
   CLI `giano revisao fechar`) and a new version ("Versão X.Y.Z" in the released repo's
   project). `giano revisao abrir` = `open_revision`: returns the open one.
@@ -217,8 +223,8 @@ desktop/
 - Tags link to versions (`item_version_tags`), not to items.
 - Archiving = a new version with `archived = 1` (`ItemData.archived`), via
   `ItemService.archive/unarchive`; `update()` refuses archived items and never changes the
-  flag. `list_items(archived=False)` is the normal list; exports (HTML, Claude) never
-  include archived items (HTML diff uses `include_archived=False`).
+  flag. `list_items(archived=False)` is the normal list; the HTML export never
+  includes archived items (HTML diff uses `include_archived=False`).
 - Addenda: an addendum is an `items` row with the original's `number` and `addendum > 0`
   (code `MERC-33.1`; `addendum = 0` is a normal item; `ItemView.key = (number, addendum)`).
   It has its own versions/status/archive and is created by `ItemService.create_addendum`
@@ -253,7 +259,7 @@ desktop/
   `db/groups.archive_done` (ONE `UPDATE ... RETURNING`) for the groups of the items it just
   archived: all their items archived, at least one done; `ProjectView.auto_archived_groups`.
   Search: `db/groups.items_by_group_name` (one query) + `domain.group_search_snippet` (same
-  rules in both) after the FTS hits. Claude export `group_id` (`ClaudeOptions.group_id`),
+  rules in both) after the FTS hits.
   HTML by group = `Exporter.group_keys` (CLI `--grupo`). Desktop: `ItemsView` filter
   `filters.group` and `filters.byGroup` (sections, `ordered` = rows on screen); archived
   groups are left out of the list's bar/filter/sections, not out of `store.groupOf`.
@@ -267,7 +273,10 @@ desktop/
   membership commands patch the touched items' PRs (`with_prs`), group PR commands also
   `ProjectPatch.group_prs`. "Desenvolver grupo": `actions.developGroupInChat` ->
   `store.chatDevelop.groupId` -> `ChatView` sends `lib/develop.ts` `developGroupPrompt` with
-  `chat_send`'s `group_id`. CLI `giano grupo pr`; MCP `vincular_pr` with `grupo`.
+  `chat_send`'s `group_id`. CLI `giano grupo pr`; MCP `vincular_pr` with `grupo`. A merged
+  group PR (GIANO-32): `GroupView` offers "Concluir N itens" = `actions.concludeItemsOfPr`
+  (`itemsToConcludeByPr`: items showing that URL, not archived/done/discarded) ->
+  `setStatus(..., "done")` (one `set_status_many` batch, open revision; only on a click).
 - Groups in the chat and suggested (GIANO-18.4, desktop only): `@G1` in the chat cites a
   group: `chat_send`'s `cited_groups` -> `ChatService::cited_with_groups` (its items not
   archived, in order, after the loose ones) -> `claude_session::with_cited_groups` writes a

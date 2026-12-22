@@ -12,12 +12,11 @@ from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Label, Markdown, OptionList, Static
 from textual.widgets.option_list import Option
 
-from giano.domain import ItemStatus, ItemView, Project, ValidationError
+from giano.domain import ItemStatus, ItemView, Project
 from giano.services.exports import format_date
 from giano.services.formatting import item_preview
 from giano.tui.dialogs import (
     ChoiceDialog,
-    ClaudeExportDialog,
     ConfirmDialog,
     Filters,
     FilterDialog,
@@ -85,7 +84,6 @@ class MainScreen(Screen):
         Binding("r", "revisions", "Revisões"),
         Binding("l", "latest", "Última"),
         Binding("x", "export_html", "HTML"),
-        Binding("c", "export_claude", "Claude"),
         Binding("a", "notes", "Anotações"),
         Binding("p", "projects", "Projetos"),
         Binding("g", "settings", "Config", show=False),
@@ -377,7 +375,7 @@ class MainScreen(Screen):
                 return None
         if action == "latest":
             return self.read_only  # only shown while viewing an old revision
-        if action in ("filters", "sort", "revisions", "export_html", "export_claude",
+        if action in ("filters", "sort", "revisions", "export_html",
                       "toggle_archive_view"):
             return True if self.project is not None else None
         return True
@@ -704,27 +702,6 @@ class MainScreen(Screen):
             ),
             run,
         )
-
-    def action_export_claude(self) -> None:
-        if self.project is None:
-            return
-        project = self.project
-
-        def run(opts) -> None:
-            if opts is None:
-                return
-            try:
-                result = self.app.giano.exports.export_claude(
-                    project.code, opts.since, opts.all_notes, opts.include_unassigned
-                )
-            except (ValidationError, OSError) as exc:
-                self.notify(str(exc), severity="error", title="Falha na exportação")
-                return
-            self.app.copy_to_clipboard(result.content)
-            self.notify(f"{result.path}\nConteúdo copiado para a área de transferência.",
-                        title="Exportado para o Claude", timeout=8)
-
-        self.app.push_screen(ClaudeExportDialog(f"{project.code} — {project.name}"), run)
 
     def action_notes(self) -> None:
         self.app.push_screen(NotesScreen(self.project.id if self.project else None))

@@ -4,7 +4,7 @@
 // "Desenvolver grupo" (GIANO-18.2): the same for every item of a group, in the group's order,
 // with ONE pull request linked to the group.
 
-import type { ItemGroup, ItemView } from "./types";
+import type { CiRun, ItemGroup, ItemView } from "./types";
 
 /** Lowercase ASCII words joined by `-`. */
 function slug(s: string): string {
@@ -89,4 +89,37 @@ export function developGroupPrompt(group: ItemGroup, projectCode: string, items:
 /** Name of the chat that develops a group: the group's name. */
 export function developGroupTitle(group: ItemGroup): string {
   return group.name;
+}
+
+/** What a release whose workflow failed knows (GIANO-31). */
+export interface FailedRelease {
+  version: string;
+  tag: string;
+  commit: string;
+  run: CiRun;
+}
+
+/** Name of the chat that fixes a failed release workflow. */
+export function releaseFixTitle(r: FailedRelease): string {
+  return `CI da versão ${r.version}`;
+}
+
+/** The message of "Corrigir no chat" when the release workflow of a version fails (GIANO-31):
+ * what failed, the end of its log and how to fix it (a new branch and a pull request; the tag
+ * stays where it is). */
+export function releaseFixPrompt(r: FailedRelease): string {
+  const how = r.run.conclusion ? ` (${r.run.conclusion})` : "";
+  const lines = [
+    `O workflow de release (\`.github/workflows/release.yml\`) da versão ${r.version} (tag \`${r.tag}\`, commit \`${r.commit}\`) falhou no GitHub Actions${how}: ${r.run.url}`,
+  ];
+  if (r.run.failed.length) lines.push("", `Falhou: ${r.run.failed.join("; ")}.`);
+  if (r.run.log) lines.push("", "Final do log das etapas que falharam:", "", "````text", r.run.log, "````");
+  lines.push(
+    "",
+    `1. Descubra a causa (o log completo: \`gh run view ${r.run.id} --log-failed\`).`,
+    branchStep(`corrigir-release-${r.tag.replace(/\./g, "-")}`).replace(/^1\. /, "2. "),
+    "3. Corrija seguindo as convenções do projeto (CLAUDE.md), rode os testes, faça o commit e abra um pull request com a correção.",
+    `4. Não mova nem apague a tag \`${r.tag}\` sem me perguntar: depois do merge, a correção sai numa versão nova (Configurações → Versão).`,
+  );
+  return lines.join("\n");
 }

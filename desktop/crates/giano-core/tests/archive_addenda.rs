@@ -201,10 +201,6 @@ fn exports_leave_archived_items_out() {
     let msg = err_msg(g.exports().html(&p, &opts).map(|d| d.rev));
     assert!(msg.contains("arquivados") && msg.contains("MERC-2"), "{msg}");
 
-    let (md, _) = g.exports().claude_markdown(&p, &Default::default()).unwrap();
-    assert!(!md.contains("Feito há tempos"));
-    assert!(md.contains("2 itens"));
-
     g.items().unarchive(b.item_id).unwrap();
     let html = g.exports().html(&p, &HtmlOptions::default()).unwrap().html;
     assert!(html.contains("Feito há tempos") && html.contains("Adicionados (1)"));
@@ -423,13 +419,3 @@ fn html_archived_original_is_referenced_without_its_text() {
     assert!(err_msg(g.exports().export_html("MERC", &opts, None)).contains("arquivados"));
 }
 
-#[test]
-fn claude_export_marks_addenda() {
-    let g = env();
-    let p = project(&g);
-    let o = original(&g, p.id);
-    g.items().create_addendum(o.item_id, &adj("Ajuste do frete"), None).unwrap();
-    let (md, _) = g.exports().claude_markdown(&p, &Default::default()).unwrap();
-    assert!(md.contains("### MERC-1.1 — Ajuste do frete"));
-    assert!(md.contains("Adendo de MERC-1 — Cálculo de frete (Aberto)"));
-}

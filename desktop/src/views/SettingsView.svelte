@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
-  import { FolderOpen, RotateCcw, Cloud, HardDrive, Upload, Unplug, Sparkles, Save, Rocket } from "@lucide/svelte";
+  import { FolderOpen, RotateCcw, Cloud, HardDrive, Upload, Unplug, Sparkles, Save, Rocket, LoaderCircle } from "@lucide/svelte";
   import ReleaseDialog from "./ReleaseDialog.svelte";
   import { api, errorMessage } from "../lib/api";
   import { store } from "../lib/state.svelte";
@@ -10,7 +10,6 @@
 
   let settings = $state<SettingsView | null>(null);
   let exportDir = $state("");
-  let prompt = $state("");
   let tursoUrl = $state("");
   let tursoToken = $state("");
   let canPush = $state(false);
@@ -19,14 +18,10 @@
   let releaseInfo = $state<ReleaseInfo | null>(null);
   let releasing = $state(false);
 
-  let promptDirty = $derived(!!settings && prompt !== settings.claude_prompt);
-  let isDefaultPrompt = $derived(!!settings && prompt.trim() === settings.default_claude_prompt.trim());
-
   async function load() {
     try {
       settings = await api.getSettings();
       exportDir = settings.export_dir;
-      prompt = settings.claude_prompt;
       editor = settings.editor;
       claudePath = settings.claude_path;
       releaseInfo = await api.releaseInfo();
@@ -53,16 +48,6 @@
       await api.setExportDir(value);
       await load();
       store.toast("Pasta de exportação salva.");
-    } catch (e) {
-      store.toast(errorMessage(e), "error");
-    }
-  }
-
-  async function savePrompt(value: string | null = prompt) {
-    try {
-      await api.setClaudePrompt(value);
-      await load();
-      store.toast("Template do pedido de análise salvo.");
     } catch (e) {
       store.toast(errorMessage(e), "error");
     }
@@ -149,31 +134,13 @@
     <section class="card p-5">
       <h2 class="text-[14px] font-semibold">Pasta de exportação</h2>
       <p class="mt-0.5 text-xs text-zinc-500">
-        Onde ficam os HTML e os arquivos para o Claude.
+        Onde ficam os HTML exportados.
         {store.status?.remote ? "Com o Turso, vale só para este computador." : ""}
       </p>
       <div class="mt-3 flex gap-2">
         <input class="input" bind:value={exportDir} onkeydown={(e) => e.key === "Enter" && saveExportDir()} />
         <button class="btn-secondary" onclick={chooseFolder}><FolderOpen size={14} /> Escolher</button>
         <button class="btn-ghost" onclick={() => saveExportDir(null)} title="Voltar ao padrão (Documentos\Giano)"><RotateCcw size={14} /></button>
-      </div>
-    </section>
-
-    <section class="card p-5">
-      <div class="flex items-start gap-2">
-        <div class="flex-1">
-          <h2 class="text-[14px] font-semibold">Pedido de análise (exportação para o Claude)</h2>
-          <p class="mt-0.5 text-xs text-zinc-500">
-            Última seção do arquivo. <code class="rounded bg-zinc-100 px-1 dark:bg-zinc-800">{"{sigla}"}</code> e
-            <code class="rounded bg-zinc-100 px-1 dark:bg-zinc-800">{"{nome}"}</code> viram a sigla e o nome do projeto. Compartilhado por todos os computadores.
-          </p>
-        </div>
-        {#if isDefaultPrompt}<span class="chip bg-zinc-100 text-zinc-500 dark:bg-zinc-800">padrão</span>{/if}
-      </div>
-      <textarea class="input mt-3 min-h-[260px] font-mono text-[12.5px]" bind:value={prompt}></textarea>
-      <div class="mt-3 flex justify-end gap-2">
-        <button class="btn-ghost" onclick={() => savePrompt(null)} disabled={isDefaultPrompt}><RotateCcw size={14} /> Restaurar o padrão</button>
-        <button class="btn-primary" onclick={() => savePrompt()} disabled={!promptDirty}><Save size={14} /> Salvar</button>
       </div>
     </section>
 
@@ -265,8 +232,15 @@
       {#if releaseInfo?.repo}
         <p class="mt-2 text-[11.5px] text-zinc-400">
           Atualiza a versão no código do Giano ({releaseInfo.repo}, projeto {releaseInfo.project}), faz o commit, cria a tag
-          vX.Y.Z e envia a main e a tag: o GitHub publica a release com o app. Só na main, sem alterações pendentes e sincronizada com o origin.
+          vX.Y.Z e envia a main e a tag: o GitHub publica a release com o app. Só na main, sem alterações pendentes e sincronizada com o origin
+          (de outra branch, sem alterações, o diálogo volta para a main e faz o pull). Depois o Giano acompanha o workflow e, quando a release sai,
+          oferece atualizar este app para a versão nova; se falhar, oferece um chat para corrigir.
         </p>
+        {#if store.releaseWatch && !store.releaseWatch.done}
+          <p class="mt-1.5 flex items-center gap-1.5 text-[11.5px] text-zinc-500">
+            <LoaderCircle size={12} class="animate-spin" /> Acompanhando o workflow da versão {store.releaseWatch.version}…
+          </p>
+        {/if}
       {/if}
     </section>
 
@@ -285,5 +259,5 @@
 </div>
 
 {#if releasing}
-  <ReleaseDialog onclose={() => (releasing = false)} />
+  <ReleaseDialog project={releaseInfo?.project ?? null} onclose={() => (releasing = false)} />
 {/if}

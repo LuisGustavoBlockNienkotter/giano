@@ -100,23 +100,6 @@ def test_search_finds_items_by_group_name(g, project):
     assert g.search.search("checkout", project.id) == []
 
 
-def test_claude_export_of_a_group(g, project, tmp_path):
-    a = g.items.create(project.id, make("Primeiro"))
-    b = g.items.create(project.id, make("Segundo"))
-    g.items.create(project.id, make("Fora do grupo"))
-    group = g.groups.create(project.id, "Checkout", description="# Objetivo\n\nPagar rápido.",
-                            item_ids=[b.item_id, a.item_id])
-    r = g.exports.export_claude("MERC", output=tmp_path, group_id=group.id)
-    assert r.path.name.startswith("giano_MERC_G1_claude_")
-    content = r.content
-    assert "## 2. Grupo G1 — Checkout (Rev." in content
-    assert "### Objetivo" in content
-    assert "Fora do grupo" not in content
-    # In the group's order.
-    assert content.index("MERC-2 — Segundo") < content.index("MERC-1 — Primeiro")
-    assert "grupo G1 · 2 itens" in content
-
-
 def test_html_export_by_group_from_the_cli(g, project, tmp_path):
     a = g.items.create(project.id, make("Primeiro"))
     g.items.create(project.id, make("Fora do grupo"))
@@ -130,7 +113,7 @@ def test_html_export_by_group_from_the_cli(g, project, tmp_path):
     assert r.exit_code != 0 and "não os dois" in r.output
 
 
-def test_cli_archive_restore_and_list(g, project, tmp_path):
+def test_cli_archive_restore_and_list(g, project):
     a = g.items.create(project.id, make("A"))
     g.groups.create(project.id, "Checkout", item_ids=[a.item_id])
     g.groups.create(project.id, "Relatórios")
@@ -142,5 +125,3 @@ def test_cli_archive_restore_and_list(g, project, tmp_path):
     assert "G1 · Checkout" in r.output and "arquivado" in r.output
     r = cli(g, "grupo", "restaurar", "Checkout", "-p", "MERC")
     assert r.exit_code == 0 and "Grupo G1 restaurado" in r.output
-    r = cli(g, "export", "claude", "-p", "MERC", "--grupo", "G1", "--sem-copiar", "-o", str(tmp_path))
-    assert r.exit_code == 0, r.output

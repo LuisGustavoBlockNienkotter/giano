@@ -152,14 +152,6 @@ def test_html_shows_restored_item_as_added(g, project, three):
     assert "Adicionados (1)" in html
 
 
-def test_claude_export_leaves_archived_items_out(g, project, three):
-    _, b, _ = three
-    g.items.archive(b.item_id)
-    content, _ = g.exports.claude_markdown(project)
-    assert "Feito há tempos" not in content
-    assert "2 itens" in content
-
-
 # ---------------------------------------------------------------- migration
 
 

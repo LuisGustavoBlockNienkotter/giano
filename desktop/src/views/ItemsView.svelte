@@ -391,7 +391,6 @@
       r: () => (store.view = "revisions"),
       l: () => store.showRevision(null),
       x: () => exportHtml(e.shiftKey),
-      c: () => (store.exportClaude = { noteIds: null }),
       a: () => (store.view = "notes"),
       g: () => addTargetsToGroup(),
     };

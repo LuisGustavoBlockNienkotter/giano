@@ -321,13 +321,10 @@ export interface ExportOutcome {
   marked: string[];
   /** Items whose control date the HTML export set to today. */
   control_dated: number;
-  content: string | null;
 }
 
 export interface SettingsView {
   export_dir: string;
-  claude_prompt: string;
-  default_claude_prompt: string;
   /** Per computer: program that opens files of a repository ("" = automatic). */
   editor: string;
   /** Per computer: full path of Claude Code ("" = automatic). */
@@ -659,6 +656,20 @@ export interface ReleaseInfo {
   project: string | null;
 }
 
+/** The release workflow run of a version (GIANO-31), from `gh run list/view`. */
+export interface CiRun {
+  id: number;
+  /** queued, in_progress, completed... */
+  status: string;
+  /** success, failure, cancelled... (completed only). */
+  conclusion: string | null;
+  url: string;
+  /** "job › step" that failed. */
+  failed: string[];
+  /** End of the failed steps' log. */
+  log: string | null;
+}
+
 /** State of the repository for a new version (`problems` = what blocks it). */
 export interface ReleasePlan {
   repo: string;
@@ -675,12 +686,16 @@ export interface ReleasePlan {
   minor: string;
   major: string;
   web_url: string | null;
+  /** Back to main and pull is possible (another branch or behind, clean tree; GIANO-33). */
+  can_go_to_main: boolean;
 }
 
 export interface ReleaseResult {
   version: string;
   tag: string;
   commit: string;
+  /** Full SHA of the commit "Versão X.Y.Z" (finds the workflow run). */
+  sha: string;
   release_url: string | null;
   actions_url: string | null;
 }

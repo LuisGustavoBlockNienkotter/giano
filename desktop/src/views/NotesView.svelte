@@ -9,7 +9,7 @@
 <script lang="ts">
   // Quick notes for meetings: autosave while typing (nothing is lost), not versioned.
   import { onMount } from "svelte";
-  import { Plus, Trash2, ListPlus, Sparkles, Eye, PenLine, Check, CloudOff, LoaderCircle, Link2 } from "@lucide/svelte";
+  import { Plus, Trash2, ListPlus, Eye, PenLine, Check, CloudOff, LoaderCircle, Link2 } from "@lucide/svelte";
   import Markdown from "../lib/components/Markdown.svelte";
   import { api, errorMessage } from "../lib/api";
   import { store } from "../lib/state.svelte";
@@ -316,9 +316,6 @@
           </button>
           <button class="btn-secondary h-7 px-2.5" onclick={createItem} title="Criar um item a partir desta anotação; o texto selecionado vira título e corpo (Ctrl+O)">
             <ListPlus size={13} /> Criar item
-          </button>
-          <button class="btn-secondary h-7 px-2.5" onclick={async () => { await flush(); store.exportClaude = { noteIds: [current!.id] }; }} title="Exportar esta anotação para o Claude">
-            <Sparkles size={13} /> Claude
           </button>
           <button class="btn-ghost h-7 px-2 hover:text-red-600" onclick={remove} title="Excluir anotação"><Trash2 size={13} /></button>
         </div>

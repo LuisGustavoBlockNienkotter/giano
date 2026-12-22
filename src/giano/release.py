@@ -214,6 +214,27 @@ class Plan:
     def next(self, kind: str) -> str:
         return bump(self.current, kind)
 
+    @property
+    def can_go_to_main(self) -> bool:
+        """Going back to `main` and pulling fixes it (GIANO-33): another branch or behind
+        `origin/main`, with no local changes."""
+        return self.dirty == 0 and (self.branch != BRANCH or self.behind > 0)
+
+
+def to_main(repo: Path) -> Plan:
+    """`git checkout main` + `git pull --ff-only` (GIANO-33), then the plan again. Refused with
+    local changes (they would go along to `main` or block the checkout)."""
+    dirty = len(_git(repo, "status", "--porcelain").stdout.splitlines())
+    if dirty:
+        raise ReleaseError(
+            f"Há {dirty} arquivo(s) com alterações não commitadas: faça o commit (ou descarte-as) "
+            f"antes de voltar para a {BRANCH}."
+        )
+    if _git(repo, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() != BRANCH:
+        _git(repo, "checkout", BRANCH)
+    _git(repo, "pull", "--ff-only", timeout=600)
+    return plan(repo)
+
 
 def plan(repo: Path, fetch: bool = True) -> Plan:
     """The state of the repository for a new version (`problems` = what blocks it)."""

@@ -16,7 +16,6 @@
   import ProjectDialog from "./views/ProjectDialog.svelte";
   import RevisionDialog from "./views/RevisionDialog.svelte";
   import ExportHtmlDialog from "./views/ExportHtmlDialog.svelte";
-  import ExportClaudeDialog from "./views/ExportClaudeDialog.svelte";
   import SearchPalette from "./views/SearchPalette.svelte";
   import AddToGroupDialog from "./views/AddToGroupDialog.svelte";
   import SuggestGroupsDialog from "./views/SuggestGroupsDialog.svelte";
@@ -135,7 +134,6 @@
 {#if store.projectDialog}<ProjectDialog project={store.projectDialog?.project ?? null} />{/if}
 {#if store.revisionDialog && store.pv}<RevisionDialog mode={store.revisionDialog} />{/if}
 {#if store.exportHtml}<ExportHtmlDialog />{/if}
-{#if store.exportClaude}<ExportClaudeDialog noteIds={store.exportClaude?.noteIds ?? null} groupId={store.exportClaude?.groupId ?? null} />{/if}
 {#if store.searchOpen}<SearchPalette />{/if}
 {#if store.addToGroup}<AddToGroupDialog itemIds={store.addToGroup.itemIds} />{/if}
 {#if store.suggestGroups && store.pv}{#key store.pv.project.id}<SuggestGroupsDialog />{/key}{/if}

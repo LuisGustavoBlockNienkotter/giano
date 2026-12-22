@@ -191,13 +191,6 @@ def test_html_archived_original_is_referenced_without_its_text(g, project, origi
         g.exports.export_html("MERC", numbers={1})
 
 
-def test_claude_export_marks_addenda(g, project, original):
-    g.items.create_addendum(original.item_id, adj())
-    md, _ = g.exports.claude_markdown(project)
-    assert "### MERC-1.1 — Ajuste do frete" in md
-    assert "Adendo de MERC-1 — Cálculo de frete (Aberto)" in md
-
-
 # ---------------------------------------------------------------- migration
 
 

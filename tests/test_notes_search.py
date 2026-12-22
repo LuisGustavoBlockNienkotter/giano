@@ -106,12 +106,5 @@ def test_projects(g, project):
 
 
 def test_settings(g, tmp_path):
-    from giano.config import DEFAULT_CLAUDE_PROMPT
-
-    assert g.settings.claude_prompt == DEFAULT_CLAUDE_PROMPT
-    g.settings.claude_prompt = "Analise {sigla}."
-    assert g.settings.claude_prompt == "Analise {sigla}."
-    g.settings.claude_prompt = ""
-    assert g.settings.claude_prompt == DEFAULT_CLAUDE_PROMPT
     g.settings.export_dir = str(tmp_path / "x")
     assert g.settings.export_dir == tmp_path / "x"

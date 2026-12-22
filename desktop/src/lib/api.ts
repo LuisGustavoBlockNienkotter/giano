@@ -6,6 +6,7 @@ import type {
   AppStatus,
   ReleaseInfo,
   ReleasePlan,
+  CiRun,
   ReleaseResult,
   CmdError,
   DiffView,
@@ -165,19 +166,9 @@ export const api = {
     markInProgress: boolean;
     controlDate: boolean;
   }) => patched<ExportOutcome>("export_html", args),
-  exportClaude: (args: {
-    projectCode: string;
-    since: string | null;
-    allNotes: boolean;
-    includeUnassigned: boolean;
-    noteIds: number[] | null;
-    /** Only the items of this group, in its order (GIANO-18.3). */
-    groupId?: number | null;
-  }) => patched<ExportOutcome>("export_claude", { groupId: null, ...args }),
 
   getSettings: () => invoke<SettingsView>("get_settings"),
   setExportDir: (value: string | null) => invoke<void>("set_export_dir", { value }),
-  setClaudePrompt: (value: string | null) => invoke<void>("set_claude_prompt", { value }),
   tursoConnect: (url: string, token: string) => invoke<TursoConnected>("turso_connect", { url, token }),
   tursoDisconnect: () => invoke<AppStatus>("turso_disconnect"),
   tursoPushLocal: () => invoke<string>("turso_push_local"),
@@ -248,7 +239,10 @@ export const api = {
   /** New version (GIANO-19): commit + tag vX.Y.Z + push; the workflow makes the release. */
   releaseInfo: () => invoke<ReleaseInfo>("release_info"),
   releasePlan: () => invoke<ReleasePlan>("release_plan"),
-  releasePull: () => invoke<ReleasePlan>("release_pull"),
+  /** Back to main + pull, then the plan again (GIANO-33). */
+  releaseToMain: () => invoke<ReleasePlan>("release_to_main"),
+  /** The release workflow run of the version commit (GIANO-31); null = not created yet. */
+  releaseCi: (sha: string) => invoke<CiRun | null>("release_ci", { sha }),
   releaseCreate: (version: string) => invoke<ReleaseResult>("release_create", { version }),
   /** Installs the build of the repository, closes this app and opens the new one. */
   restartGiano: (projectId: number, chatId: number | null, mode: ChatMode | null, message: string | null) =>

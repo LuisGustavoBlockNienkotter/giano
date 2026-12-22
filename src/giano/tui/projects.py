@@ -36,7 +36,7 @@ class ProjectEditor(ModalScreen[Project | None]):
             with Horizontal(classes="row switch-row"):
                 yield Switch(p.active if p else True, id="active")
                 yield Label("Ativo (desligado = arquivado)")
-            yield Label("Descrição em Markdown (contexto do sistema; vai para a exportação do Claude)")
+            yield Label("Descrição em Markdown (contexto do sistema; vai para a exportação HTML)")
             yield TextArea.code_editor(
                 p.description if p else "", language="markdown", soft_wrap=True,
                 show_line_numbers=False, tab_behavior="focus", id="description",

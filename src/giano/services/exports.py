@@ -1,4 +1,4 @@
-"""Exports: Markdown for Claude and self-contained HTML for sharing."""
+"""Exports: self-contained HTML for sharing."""
 
 from __future__ import annotations
 
@@ -10,12 +10,10 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from giano.domain import (
-    ItemGroup,
     ItemKey,
     ItemStatus,
     ItemType,
     ItemView,
-    NoteStatus,
     Project,
     ValidationError,
     display_value,
@@ -24,8 +22,8 @@ from giano.domain import (
 from giano.db import groups as groups_repo
 from giano.db import items as items_repo
 from giano.services.items import ItemService
-from giano.services.markdown import demote_headings, pygments_css, to_html
-from giano.services.notes import NoteService, parse_date
+from giano.services.markdown import pygments_css, to_html
+from giano.services.notes import NoteService
 from giano.services.projects import ProjectService
 from giano.services.settings import SettingsService
 
@@ -68,15 +66,6 @@ def format_date(iso: str) -> str:
         return iso
 
 
-def item_meta_line(v: ItemView) -> str:
-    d = v.data
-    tags = ", ".join(d.tags) if d.tags else "—"
-    return (
-        f"Tipo: {d.type.label} · Prioridade: {d.priority.label} · "
-        f"Dificuldade: {d.difficulty}/5 · Status: {d.status.label} · Tags: {tags}"
-    )
-
-
 class Exporter:
     def __init__(
         self,
@@ -97,127 +86,6 @@ class Exporter:
             trim_blocks=True,
             lstrip_blocks=True,
         )
-
-    # ------------------------------------------------------------------
-    # Claude
-    # ------------------------------------------------------------------
-
-    def claude_markdown(
-        self,
-        project: Project,
-        since: str | None = None,
-        all_notes: bool = False,
-        include_unassigned: bool = False,
-        note_ids: list[int] | None = None,
-        group_id: int | None = None,
-    ) -> tuple[str, int]:
-        """Build the Markdown document. Returns (content, number of notes). With
-        ``group_id`` (GIANO-18.3) the list is only the group's items that are not archived,
-        in the group's order, after the group's description."""
-        rev = self.items.latest_revision(project.id)
-        items = sorted(self.items.list_items(project.id, rev, archived=False), key=sort_key)
-        group = self._group(project, group_id)
-        if group is not None:
-            by_id = {v.item_id: v for v in items}
-            items = [by_id[i] for i in group.item_ids if i in by_id]
-        if note_ids is not None:
-            notes = [n for n in (self.notes.get(i) for i in note_ids) if n]
-            notes.sort(key=lambda n: (n.note_date, n.created_at, n.id))
-        else:
-            statuses = None if all_notes else [NoteStatus.PENDING]
-            notes = self.notes.list(
-                project.id, statuses, since, include_unassigned, oldest_first=True
-            )
-        now = self.clock()
-
-        out: list[str] = [
-            f"# {project.code} — {project.name}: exportação para análise",
-            "",
-            f"Gerado pelo Giano em {now.strftime('%d/%m/%Y %H:%M')} · "
-            f"lista na Rev. {rev}" + (f" · grupo {group.code}" if group else "")
-            + f" · {len(items)} itens · {len(notes)} anotações",
-            "",
-            "## 1. Contexto do projeto",
-            "",
-            demote_headings(project.description, 2) or "_(sem descrição)_",
-            "",
-        ]
-        if group is None:
-            out += [f"## 2. Lista atual de melhorias (Rev. {rev})", ""]
-        else:
-            out += [f"## 2. Grupo {group.code} — {group.name} (Rev. {rev})", ""]
-            if group.data.description:
-                out += [demote_headings(group.data.description, 2), ""]
-        if not items:
-            out += ["_(lista vazia)_" if group is None else "_(nenhum item no grupo)_", ""]
-        by_key = {v.key: v for v in self.items.list_items(project.id, rev)}
-        for v in items:
-            out += [f"### {v.code} — {v.data.title}", item_meta_line(v)]
-            if v.is_addendum:
-                original = by_key.get((v.number, 0))
-                ref = f"{v.parent_code} — {original.data.title} ({original.data.status.label})"                     if original else f"{v.parent_code}"
-                out.append(f"Adendo de {ref}")
-            if v.data.body:
-                out += ["", demote_headings(v.data.body, 3)]
-            out.append("")
-
-        if note_ids is not None:
-            which = "selecionadas"
-        else:
-            which = "todas" if all_notes else "pendentes"
-            if since:
-                which += f", desde {format_date(parse_date(since))}"
-        out += [f"## 3. Anotações ({which})", ""]
-        if not notes:
-            out += ["_(nenhuma anotação)_", ""]
-        for n in notes:
-            extra = "" if n.project_id == project.id else " (sem projeto)"
-            out += [f"### {format_date(n.note_date)} — {n.name}{extra}", ""]
-            out += [demote_headings(n.body, 3) or "_(vazia)_", ""]
-
-        prompt = (
-            self.settings.claude_prompt.replace("{sigla}", project.code)
-            .replace("{nome}", project.name)
-            .strip()
-        )
-        out += ["## 4. Pedido de análise", "", prompt, ""]
-        return "\n".join(out), len(notes)
-
-    def export_claude(
-        self,
-        project_code: str,
-        since: str | None = None,
-        all_notes: bool = False,
-        include_unassigned: bool = False,
-        output: Path | None = None,
-        note_ids: list[int] | None = None,
-        group_id: int | None = None,
-    ) -> ExportResult:
-        project = self.projects.require(project_code)
-        with self.items.db.transaction():
-            # A milestone (GIANO-23): what is sent is a closed revision.
-            if project.active:
-                self.items.close_for(project.id, "Exportação Claude")
-            content, n_notes = self.claude_markdown(
-                project, since, all_notes, include_unassigned, note_ids, group_id
-            )
-        if output is None or output.is_dir() or str(output).endswith(("/", "\\")):
-            folder = output or self.settings.export_dir
-            group = self._group(project, group_id)
-            infix = f"_G{group.number}" if group else ""
-            name = f"giano_{project.code}{infix}_claude_{self.clock().date().isoformat()}.md"
-            output = Path(folder) / name
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(content, encoding="utf-8")
-        return ExportResult(output, content, f"{n_notes} anotações exportadas para {output}")
-
-    def _group(self, project: Project, group_id: int | None) -> ItemGroup | None:
-        if group_id is None:
-            return None
-        group = groups_repo.get(self.items.db, group_id)
-        if group is None or group.project_id != project.id:
-            raise ValidationError("Grupo não encontrado.")
-        return group
 
     def group_keys(self, group_id: int) -> list[ItemKey]:
         """The selection of a group (GIANO-18.3: HTML export by group): the keys of its

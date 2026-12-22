@@ -7,6 +7,7 @@
   import {
     ArrowLeft,
     Bot,
+    CircleCheck,
     GitMerge,
     GitPullRequest,
     GitPullRequestClosed,
@@ -23,11 +24,20 @@
     Archive,
     ArchiveRestore,
     FileCode2,
-    Sparkles,
   } from "@lucide/svelte";
   import { store } from "../lib/state.svelte";
   import { api, errorMessage } from "../lib/api";
-  import { developGroupInChat, editItem, linkGroupPr, newItemInGroup, openChat, prContextMenu, unlinkGroupPr } from "../lib/actions";
+  import {
+    concludeItemsOfPr,
+    developGroupInChat,
+    editItem,
+    itemsToConcludeByPr,
+    linkGroupPr,
+    newItemInGroup,
+    openChat,
+    prContextMenu,
+    unlinkGroupPr,
+  } from "../lib/actions";
   import {
     GROUP_BAR,
     GROUP_STATUS_CLASS,
@@ -139,6 +149,8 @@
   // -- development: chat and pull requests of the group (GIANO-18.2) ----------------
 
   let groupPrs = $derived(store.pv?.group_prs[groupId] ?? []);
+  /** Merged PRs of the group: how many items with each are still to conclude (GIANO-32). */
+  let toConclude = $derived(new Map(groupPrs.filter((p) => p.state === "merged").map((p) => [p.url, itemsToConcludeByPr(p.url).length])));
   const PR_STATE_CLASS = {
     merged: "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300",
     open: "bg-cyan-100 text-cyan-800 dark:bg-cyan-500/15 dark:text-cyan-300",
@@ -350,13 +362,6 @@
         <button class="btn-ghost h-7 px-2" title="Exportar HTML dos itens do grupo" onclick={() => exportGroupHtml(group!)}>
           <FileCode2 size={13} />
         </button>
-        <button
-          class="btn-ghost h-7 px-2"
-          title="Exportar para o Claude só os itens do grupo, na ordem do grupo"
-          onclick={() => (store.exportClaude = { noteIds: null, groupId: group!.id })}
-        >
-          <Sparkles size={13} />
-        </button>
         {#if !readOnly && group.archived}
           <button class="btn-secondary h-7 px-2.5 text-[12.5px]" title="Volta o grupo para a barra lateral, o filtro e a lista agrupada" onclick={() => setGroupArchived(group!, false)}>
             <ArchiveRestore size={13} /> Restaurar grupo
@@ -441,6 +446,14 @@
                     {#if p.state === "merged"}<GitMerge size={11} />{:else if p.state === "closed"}<GitPullRequestClosed size={11} />{:else}<GitPullRequest size={11} />{/if}
                     {p.state_label}
                   </span>
+                {/if}
+                {#if !readOnly && (toConclude.get(p.url) ?? 0) > 0}
+                  {@const n = toConclude.get(p.url) ?? 0}
+                  <button
+                    class="btn-ghost h-6 px-1.5 text-[12px] text-emerald-700 dark:text-emerald-400"
+                    title="O merge foi feito: concluir de uma vez os itens que têm este PR vinculado (uma revisão só)"
+                    onclick={() => concludeItemsOfPr(p.url, p.label)}><CircleCheck size={12} /> Concluir {n === 1 ? "1 item" : `${n} itens`}</button
+                  >
                 {/if}
                 {#if !readOnly}
                   <button class="btn-icon invisible h-5 w-5 group-hover/pr:visible hover:text-red-600" title="Desvincular do grupo" onclick={() => removePr(p.url, p.label)}>

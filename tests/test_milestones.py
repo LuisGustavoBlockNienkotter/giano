@@ -113,16 +113,6 @@ def test_html_export_is_a_milestone(g, project):
     assert r.path.name.startswith("giano_MERC_rev1_") and g.items.latest_revision(project.id) == 1
 
 
-def test_claude_export_is_a_milestone(g, project):
-    g.items.create(project.id, make("A"))
-    r = g.exports.export_claude("MERC")
-    assert "lista na Rev. 1" in r.content
-    assert g.items.revision(project.id, 1).summary == "Exportação Claude"
-    g.items.open_revision(project.id)  # empty: dropped by the next export
-    g.exports.export_claude("MERC")
-    assert g.items.latest_revision(project.id) == 1
-
-
 def test_close_for_a_new_version(g, project):
     g.items.create(project.id, make("A"))
     assert g.items.close_for(project.id, "Versão 1.0.0") == 1
