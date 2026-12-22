@@ -10,7 +10,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 
-use giano_core::config::{self, DbTarget, DEFAULT_CLAUDE_PROMPT};
+use giano_core::config::{self, DbTarget};
 use giano_core::db::notes::NoteFilter;
 use giano_core::domain::{
     Choice, GroupData, GroupStatus, ItemData, ItemGroup, ItemStatus, ItemType, ItemView, Note, NoteStatus, Priority,
@@ -21,7 +21,7 @@ use giano_core::services::groups::{GroupAddResult, NewGroup};
 use giano_core::claude_cli;
 use giano_core::claude_session::{self, ChatEntry, ChatEvent, Decision, PermissionRequest, Session, StartOptions};
 use giano_core::domain::{ProjectChat, RepoCheck};
-use giano_core::services::exports::{ClaudeOptions, HtmlOptions};
+use giano_core::services::exports::HtmlOptions;
 use giano_core::services::repo::{self as repo_service, Analysis, RepoInfo};
 use giano_core::services::formatting::{diff_markdown, item_preview};
 use giano_core::services::items::{Archived, GroupPrLinkResult, PrLinkResult};
@@ -971,10 +971,8 @@ pub struct ExportOutcome {
     path: PathBuf,
     summary: String,
     marked: Vec<String>,
-    /// Items whose control date the export set to today (HTML export only).
+    /// Items whose control date the export set to today.
     control_dated: usize,
-    /// The Markdown (Claude export only), to copy to the clipboard.
-    content: Option<String>,
 }
 
 #[tauri::command]
@@ -1012,36 +1010,8 @@ pub async fn export_html(
             summary: r.summary,
             marked: r.marked,
             control_dated: r.control_dated,
-            content: None,
         };
         Ok(Patched { value, patch })
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn export_claude(
-    app: AppHandle,
-    project_code: String,
-    since: Option<String>,
-    all_notes: bool,
-    include_unassigned: bool,
-    note_ids: Option<Vec<i64>>,
-    group_id: Option<i64>,
-) -> CmdResult<Patched<ExportOutcome>> {
-    // A writer: the export closes the open revision (a milestone, GIANO-23).
-    run(&app, move |g| {
-        let opts = ClaudeOptions { since, all_notes, include_unassigned, note_ids, output: None, group_id };
-        let r = g.exports().export_claude(&project_code, &opts)?;
-        let project_id = g.projects().require(&project_code)?.id;
-        let value = ExportOutcome {
-            path: r.path,
-            summary: r.summary,
-            marked: vec![],
-            control_dated: 0,
-            content: Some(r.content),
-        };
-        Ok(Patched { value, patch: Some(project_patch(g, project_id, Vec::new(), Vec::new())?) })
     })
     .await
 }
@@ -1053,8 +1023,6 @@ pub async fn export_claude(
 #[derive(Serialize)]
 pub struct SettingsView {
     export_dir: String,
-    claude_prompt: String,
-    default_claude_prompt: &'static str,
     /// Per computer (config.json): program that opens files of a repository ("" = automatic).
     editor: String,
     /// Per computer: full path of Claude Code ("" = found automatically).
@@ -1069,8 +1037,6 @@ pub async fn get_settings(app: AppHandle) -> CmdResult<SettingsView> {
         let s = g.settings();
         Ok(SettingsView {
             export_dir: s.export_dir()?.display().to_string(),
-            claude_prompt: s.claude_prompt()?,
-            default_claude_prompt: DEFAULT_CLAUDE_PROMPT,
             editor: config::config_value(config::EDITOR)?.unwrap_or_default(),
             claude_path: config::config_value(config::CLAUDE_PATH)?.unwrap_or_default(),
             claude_found: claude_cli::find().map(|p| p.display().to_string()),
@@ -1082,11 +1048,6 @@ pub async fn get_settings(app: AppHandle) -> CmdResult<SettingsView> {
 #[tauri::command]
 pub async fn set_export_dir(app: AppHandle, value: Option<String>) -> CmdResult<()> {
     run(&app, move |g| Ok(g.settings().set_export_dir(value.as_deref())?)).await
-}
-
-#[tauri::command]
-pub async fn set_claude_prompt(app: AppHandle, value: Option<String>) -> CmdResult<()> {
-    run(&app, move |g| Ok(g.settings().set_claude_prompt(value.as_deref())?)).await
 }
 
 #[derive(Serialize)]

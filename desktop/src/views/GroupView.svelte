@@ -23,7 +23,6 @@
     Archive,
     ArchiveRestore,
     FileCode2,
-    Sparkles,
   } from "@lucide/svelte";
   import { store } from "../lib/state.svelte";
   import { api, errorMessage } from "../lib/api";
@@ -349,13 +348,6 @@
         </span>
         <button class="btn-ghost h-7 px-2" title="Exportar HTML dos itens do grupo" onclick={() => exportGroupHtml(group!)}>
           <FileCode2 size={13} />
-        </button>
-        <button
-          class="btn-ghost h-7 px-2"
-          title="Exportar para o Claude só os itens do grupo, na ordem do grupo"
-          onclick={() => (store.exportClaude = { noteIds: null, groupId: group!.id })}
-        >
-          <Sparkles size={13} />
         </button>
         {#if !readOnly && group.archived}
           <button class="btn-secondary h-7 px-2.5 text-[12.5px]" title="Volta o grupo para a barra lateral, o filtro e a lista agrupada" onclick={() => setGroupArchived(group!, false)}>

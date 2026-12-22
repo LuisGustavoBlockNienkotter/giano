@@ -1,4 +1,4 @@
-//! Exports: Markdown for Claude and self-contained HTML for sharing.
+//! Exports: self-contained HTML for sharing.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
@@ -9,12 +9,10 @@ use chrono::{NaiveDate, NaiveDateTime};
 use serde::Serialize;
 use serde_json::{json, Value as Json};
 
-use crate::db::notes::NoteFilter;
-use crate::domain::{item_code, Field, ItemKey, ItemStatus, ItemType, ItemView, NoteStatus, Project};
+use crate::domain::{item_code, Field, ItemKey, ItemStatus, ItemType, ItemView, Project};
 use crate::error::{Error, Result};
 use crate::services::items::{Archived, Progress};
-use crate::services::markdown::{demote_headings, escape_html, highlight_css, to_html};
-use crate::services::notes::parse_date;
+use crate::services::markdown::{escape_html, highlight_css, to_html};
 use crate::services::Giano;
 
 const TEMPLATE: &str = include_str!("../../templates/export.html.j2");
@@ -53,35 +51,6 @@ pub fn format_date(iso: &str) -> String {
         return iso.to_string();
     }
     NaiveDate::parse_from_str(iso, "%Y-%m-%d").map_or_else(|_| iso.to_string(), |d| d.format("%d/%m/%Y").to_string())
-}
-
-pub fn item_meta_line(v: &ItemView) -> String {
-    let d = &v.data;
-    let tags = if d.tags.is_empty() { "—".to_string() } else { d.tags.join(", ") };
-    format!(
-        "Tipo: {} · Prioridade: {} · Dificuldade: {}/5 · Status: {} · Tags: {tags}",
-        d.kind.label(),
-        d.priority.label(),
-        d.difficulty,
-        d.status.label()
-    )
-}
-
-/// Options of the Claude export.
-#[derive(Debug, Clone, Default)]
-pub struct ClaudeOptions {
-    /// Only notes from this date on (`AAAA-MM-DD`).
-    pub since: Option<String>,
-    /// All notes, not only the pending ones.
-    pub all_notes: bool,
-    /// Also notes without a project.
-    pub include_unassigned: bool,
-    /// Exactly these notes (overrides the three options above).
-    pub note_ids: Option<Vec<i64>>,
-    /// A file, or a folder (ending with a separator or existing); default: the export folder.
-    pub output: Option<PathBuf>,
-    /// Only the items of this group (GIANO-18.3), in its order, after its description.
-    pub group_id: Option<i64>,
 }
 
 /// Options of the HTML export.
@@ -153,147 +122,6 @@ fn render_template(ctx: Json) -> Result<String> {
 }
 
 impl<'g> Exporter<'g> {
-    // ------------------------------------------------------------------
-    // Claude
-    // ------------------------------------------------------------------
-
-    /// Build the Markdown document. Returns (content, number of notes).
-    pub fn claude_markdown(&self, project: &Project, opts: &ClaudeOptions) -> Result<(String, usize)> {
-        let items_svc = self.g.items();
-        let rev = items_svc.latest_revision(project.id)?;
-        let everything = items_svc.list_items(project.id, Some(rev), Archived::Any)?;
-        let mut items: Vec<&ItemView> = everything.iter().filter(|v| !v.data.archived).collect();
-        items.sort_by_key(|v| sort_key(v));
-        let group = self.group(project, opts.group_id)?;
-        if let Some(group) = &group {
-            let by_id: BTreeMap<i64, &ItemView> = items.iter().map(|v| (v.item_id, *v)).collect();
-            items = group.members.iter().filter_map(|m| by_id.get(&m.item_id).copied()).collect();
-        }
-        let notes_svc = self.g.notes();
-        let notes = match &opts.note_ids {
-            Some(ids) => {
-                let mut notes = Vec::new();
-                for id in ids {
-                    if let Some(n) = notes_svc.get(*id)? {
-                        notes.push(n);
-                    }
-                }
-                notes.sort_by(|a, b| (&a.note_date, &a.created_at, a.id).cmp(&(&b.note_date, &b.created_at, b.id)));
-                notes
-            }
-            None => notes_svc.list(&NoteFilter {
-                project_id: Some(project.id),
-                statuses: if opts.all_notes { vec![] } else { vec![NoteStatus::Pending] },
-                since: opts.since.clone(),
-                include_unassigned: opts.include_unassigned,
-                oldest_first: true,
-            })?,
-        };
-        let now = self.g.now();
-        let description = demote_headings(&project.description, 2);
-        let mut out: Vec<String> = vec![
-            format!("# {} — {}: exportação para análise", project.code, project.name),
-            String::new(),
-            format!(
-                "Gerado pelo Giano em {} · lista na Rev. {rev}{} · {} itens · {} anotações",
-                now.format("%d/%m/%Y %H:%M"),
-                group.as_ref().map(|g| format!(" · grupo {}", g.code)).unwrap_or_default(),
-                items.len(),
-                notes.len()
-            ),
-            String::new(),
-            "## 1. Contexto do projeto".into(),
-            String::new(),
-            if description.is_empty() { "_(sem descrição)_".into() } else { description },
-            String::new(),
-        ];
-        match &group {
-            None => out.extend([format!("## 2. Lista atual de melhorias (Rev. {rev})"), String::new()]),
-            Some(g) => {
-                out.extend([format!("## 2. Grupo {} — {} (Rev. {rev})", g.code, g.name), String::new()]);
-                if !g.description.is_empty() {
-                    out.extend([demote_headings(&g.description, 2), String::new()]);
-                }
-            }
-        }
-        if items.is_empty() {
-            out.extend([if group.is_none() { "_(lista vazia)_" } else { "_(nenhum item no grupo)_" }.into(), String::new()]);
-        }
-        let by_key: BTreeMap<ItemKey, &ItemView> = everything.iter().map(|v| (v.key(), v)).collect();
-        for v in &items {
-            out.push(format!("### {} — {}", v.code(), v.data.title));
-            out.push(item_meta_line(v));
-            if let Some(parent) = v.parent_code() {
-                let reference = match by_key.get(&(v.number, 0)) {
-                    Some(o) => format!("{parent} — {} ({})", o.data.title, o.data.status.label()),
-                    None => parent,
-                };
-                out.push(format!("Adendo de {reference}"));
-            }
-            if !v.data.body.is_empty() {
-                out.extend([String::new(), demote_headings(&v.data.body, 3)]);
-            }
-            out.push(String::new());
-        }
-
-        let which = if opts.note_ids.is_some() {
-            "selecionadas".to_string()
-        } else {
-            let mut which = if opts.all_notes { "todas" } else { "pendentes" }.to_string();
-            if let Some(since) = opts.since.as_deref().filter(|s| !s.trim().is_empty()) {
-                which.push_str(&format!(", desde {}", format_date(&parse_date(since)?)));
-            }
-            which
-        };
-        out.extend([format!("## 3. Anotações ({which})"), String::new()]);
-        if notes.is_empty() {
-            out.extend(["_(nenhuma anotação)_".into(), String::new()]);
-        }
-        for n in &notes {
-            let extra = if n.project_id == Some(project.id) { "" } else { " (sem projeto)" };
-            out.extend([format!("### {} — {}{extra}", format_date(&n.note_date), n.name), String::new()]);
-            let body = demote_headings(&n.body, 3);
-            out.extend([if body.is_empty() { "_(vazia)_".into() } else { body }, String::new()]);
-        }
-
-        let prompt = self.g.settings().claude_prompt()?;
-        let prompt = prompt.replace("{sigla}", &project.code).replace("{nome}", &project.name);
-        out.extend(["## 4. Pedido de análise".into(), String::new(), prompt.trim().to_string(), String::new()]);
-        Ok((out.join("\n"), notes.len()))
-    }
-
-    pub fn export_claude(&self, project_code: &str, opts: &ClaudeOptions) -> Result<ExportResult> {
-        let project = self.g.projects().require(project_code)?;
-        // A milestone (GIANO-23): what is sent is a closed revision.
-        let (content, n_notes) = self.g.db.transaction(|| {
-            if project.active {
-                self.g.items().close_for(project.id, "Exportação Claude")?;
-            }
-            self.claude_markdown(&project, opts)
-        })?;
-        let infix = self.group(&project, opts.group_id)?.map(|g| format!("_G{}", g.number)).unwrap_or_default();
-        let name = format!("giano_{}{infix}_claude_{}.md", project.code, self.g.now().date().format("%Y-%m-%d"));
-        let path = match &opts.output {
-            Some(out) if !(out.is_dir() || out.to_string_lossy().ends_with(['/', '\\'])) => out.clone(),
-            Some(folder) => folder.join(&name),
-            None => self.g.settings().export_dir()?.join(&name),
-        };
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&path, &content)?;
-        let summary = format!("{n_notes} anotações exportadas para {}", path.display());
-        Ok(ExportResult { path, content, summary, marked: vec![], control_dated: 0, marked_views: vec![] })
-    }
-
-    fn group(&self, project: &Project, group_id: Option<i64>) -> Result<Option<crate::domain::ItemGroup>> {
-        let Some(id) = group_id else { return Ok(None) };
-        match crate::db::groups::get(&self.g.db, id)? {
-            Some(g) if g.project_id == project.id => Ok(Some(g)),
-            _ => Err(crate::error::Error::validation("Grupo não encontrado.")),
-        }
-    }
-
     /// The selection of a group (GIANO-18.3: HTML export by group): the keys of its items that
     /// are not archived, in the group's order.
     pub fn group_keys(&self, group_id: i64) -> Result<Vec<ItemKey>> {

@@ -104,7 +104,6 @@ class Store {
   exportHtml = $state<{ itemIds: number[] | null; quick: boolean; groupId?: number } | null>(null);
   /** Open a revision (collects a block of changes) or close the open one. */
   revisionDialog = $state<"open" | "close" | null>(null);
-  exportClaude = $state<{ noteIds: number[] | null; groupId?: number } | null>(null);
   searchOpen = $state(false);
   /** Note to open when the notes view shows up (search result, quick note). */
   pendingNoteId = $state<number | null>(null);
@@ -608,7 +607,6 @@ class Store {
       !!this.projectDialog ||
       !!this.exportHtml ||
       !!this.revisionDialog ||
-      !!this.exportClaude ||
       !!this.checkDialog ||
       !!this.addToGroup ||
       this.searchOpen ||

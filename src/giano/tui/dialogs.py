@@ -19,7 +19,6 @@ from textual.widgets import (
     Select,
     SelectionList,
     Static,
-    TextArea,
 )
 from textual.widgets.option_list import Option
 
@@ -32,7 +31,6 @@ from giano.domain import (
     format_ranges,
     parse_ranges,
 )
-from giano.services.notes import parse_date
 from giano.tui.widgets import plain, priority_select, select_value, status_select, type_select
 
 
@@ -220,68 +218,6 @@ class ChoiceDialog(ModalScreen[object]):
         self.dismiss(None)
 
 
-@dataclass(frozen=True)
-class ClaudeExportOptions:
-    since: str | None
-    all_notes: bool
-    include_unassigned: bool
-
-
-class ClaudeExportDialog(ModalScreen[ClaudeExportOptions | None]):
-    BINDINGS = [
-        Binding("escape", "cancel", "Cancelar"),
-        Binding("ctrl+s", "export", "Exportar", priority=True),
-    ]
-
-    def __init__(self, project_label: str):
-        super().__init__()
-        self.project_label = project_label
-
-    def compose(self) -> ComposeResult:
-        with Vertical(classes="dialog"):
-            yield Label(f"Exportar para o Claude — {self.project_label}", classes="dialog-title", markup=False)
-            yield Static(
-                "Gera um arquivo .md com o contexto do projeto, a lista atual e as anotações, "
-                "e copia o conteúdo para a área de transferência.",
-                classes="dialog-message",
-            )
-            yield Input(placeholder="Desde (AAAA-MM-DD), opcional", id="since")
-            yield Checkbox("Todas as anotações (não só as pendentes)", id="all")
-            yield Checkbox("Incluir anotações sem projeto", id="unassigned")
-            with Horizontal(classes="buttons"):
-                yield Button("Exportar", variant="primary", id="export")
-                yield Button("Cancelar", id="cancel")
-        yield Footer(compact=True, show_command_palette=False)
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "export":
-            self.action_export()
-        else:
-            self.dismiss(None)
-
-    def on_input_submitted(self, _: Input.Submitted) -> None:
-        self.action_export()
-
-    def action_export(self) -> None:
-        since = self.query_one("#since", Input).value.strip() or None
-        if since:
-            try:
-                since = parse_date(since)
-            except ValidationError as exc:
-                self.notify(str(exc), severity="error")
-                return
-        self.dismiss(
-            ClaudeExportOptions(
-                since,
-                self.query_one("#all", Checkbox).value,
-                self.query_one("#unassigned", Checkbox).value,
-            )
-        )
-
-    def action_cancel(self) -> None:
-        self.dismiss(None)
-
-
 class SettingsScreen(ModalScreen[None]):
     BINDINGS = [
         Binding("escape", "cancel", "Cancelar"),
@@ -294,12 +230,8 @@ class SettingsScreen(ModalScreen[None]):
             yield Label("Configurações", classes="dialog-title")
             yield Label("Pasta de exportação (vazio = padrão)")
             yield Input(str(s.export_dir), id="export-dir")
-            yield Label("Template do pedido de análise (exportação para o Claude). "
-                        "Use {sigla} e {nome} para o projeto.")
-            yield TextArea(s.claude_prompt, id="prompt", soft_wrap=True)
             with Horizontal(classes="buttons"):
                 yield Button("Salvar", variant="primary", id="save")
-                yield Button("Restaurar template padrão", id="reset")
                 yield Button("Cancelar", id="cancel")
             where = "Banco de dados (Turso)" if self.app.giano.remote else "Banco de dados"
             yield Static(f"{where}: {self.app.giano.db_path}", classes="muted", markup=False)
@@ -308,10 +240,6 @@ class SettingsScreen(ModalScreen[None]):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "save":
             self.action_save()
-        elif event.button.id == "reset":
-            from giano.config import DEFAULT_CLAUDE_PROMPT
-
-            self.query_one("#prompt", TextArea).load_text(DEFAULT_CLAUDE_PROMPT)
         else:
             self.dismiss(None)
 
@@ -321,7 +249,6 @@ class SettingsScreen(ModalScreen[None]):
         s = self.app.giano.settings
         folder = self.query_one("#export-dir", Input).value.strip()
         s.export_dir = "" if folder == str(default_export_dir()) else folder
-        s.claude_prompt = self.query_one("#prompt", TextArea).text
         self.notify("Configurações salvas.")
         self.dismiss(None)
 

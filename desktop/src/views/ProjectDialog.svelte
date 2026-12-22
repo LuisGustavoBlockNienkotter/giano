@@ -52,7 +52,7 @@
 <div onkeydown={keydown}>
   <Modal
     title={project ? `Projeto ${project.code}` : "Novo projeto"}
-    subtitle="A descrição em Markdown é o contexto do sistema: aparece no HTML e na exportação para o Claude."
+    subtitle="A descrição em Markdown é o contexto do sistema: aparece na exportação HTML."
     width="max-w-2xl"
     onclose={() => (store.projectDialog = null)}
   >

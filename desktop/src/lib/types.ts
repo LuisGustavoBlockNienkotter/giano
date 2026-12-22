@@ -321,13 +321,10 @@ export interface ExportOutcome {
   marked: string[];
   /** Items whose control date the HTML export set to today. */
   control_dated: number;
-  content: string | null;
 }
 
 export interface SettingsView {
   export_dir: string;
-  claude_prompt: string;
-  default_claude_prompt: string;
   /** Per computer: program that opens files of a repository ("" = automatic). */
   editor: string;
   /** Per computer: full path of Claude Code ("" = automatic). */

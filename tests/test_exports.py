@@ -1,4 +1,4 @@
-"""Claude (Markdown) and HTML exports."""
+"""HTML exports."""
 
 from __future__ import annotations
 
@@ -28,61 +28,6 @@ def populated(g, project):
     g.notes.create("Antiga", project.id, "velha", "2026-01-01")
     g.notes.set_status(n2.id, NoteStatus.PROCESSED)
     return a, b
-
-
-# ---------------------------------------------------------------- Claude
-
-
-def test_claude_export_structure(g, project, populated):
-    r = g.exports.export_claude("merc")
-    md = r.content
-    assert r.path.name == "giano_MERC_claude_2026-03-10.md"
-    assert r.path.read_text(encoding="utf-8") == md
-    sections = re.findall(r"^## (.+)$", md, flags=re.M)
-    assert sections == [
-        "1. Contexto do projeto",
-        "2. Lista atual de melhorias (Rev. 4)",
-        "3. Anotações (pendentes)",
-        "4. Pedido de análise",
-    ]
-    assert "Sistema de **gestão**." in md
-    # compact item format, sorted by priority
-    assert md.index("### MERC-2 — Bug no frete") < md.index("### MERC-1 — Checkout rápido")
-    assert ("Tipo: Melhoria · Prioridade: Alta · Dificuldade: 4/5 · Status: Aberto · "
-            "Tags: checkout, ux") in md
-    # body headings are demoted below the item heading; code fences untouched
-    assert "##### Detalhes" in md and "print('oi')" in md
-    # pending notes only, chronological, with date and name
-    assert md.index("01/01/2026 — Antiga") < md.index("01/03/2026 — Reunião 1")
-    assert "Reunião 2" not in md and "Sem projeto" not in md
-    assert "#### Pauta" in md
-    assert "relacione" in md.lower()
-
-
-def test_claude_export_options(g, project, populated):
-    md = g.exports.export_claude("MERC", all_notes=True).content
-    assert "Reunião 2" in md and "(todas)" in md
-    md = g.exports.export_claude("MERC", since="2026-02-01").content
-    assert "Antiga" not in md and "Reunião 1" in md
-    md = g.exports.export_claude("MERC", include_unassigned=True).content
-    assert "Sem projeto (sem projeto)" in md
-
-
-def test_claude_prompt_template_is_configurable(g, project, populated):
-    g.settings.claude_prompt = "Analise o {sigla} ({nome}) por favor."
-    md = g.exports.export_claude("MERC").content
-    assert md.rstrip().endswith("Analise o MERC (Mercurius) por favor.")
-
-
-def test_claude_export_unknown_project(g):
-    with pytest.raises(ValidationError):
-        g.exports.export_claude("NOPE")
-
-
-def test_claude_export_custom_output(g, project, populated, tmp_path):
-    out = tmp_path / "x" / "saida.md"
-    r = g.exports.export_claude("MERC", output=out)
-    assert r.path == out and out.exists()
 
 
 # ---------------------------------------------------------------- HTML

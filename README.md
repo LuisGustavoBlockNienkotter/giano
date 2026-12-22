@@ -10,7 +10,6 @@ nova revisão, e qualquer revisão anterior pode ser consultada, comparada e exp
   diferenças entre quaisquer duas revisões
 - Anotações rápidas de reuniões, com salvamento automático, de qualquer tela (`ctrl+n`)
   ou do terminal (`giano nota`)
-- Exportação para o Claude (Markdown com contexto, lista atual e anotações pendentes)
 - Exportação HTML autocontida, pronta para enviar ou imprimir
 - Busca textual (SQLite FTS5) em itens e anotações
 - Banco local (SQLite) ou no [Turso](https://turso.tech), para usar as mesmas listas em vários computadores
@@ -74,7 +73,7 @@ para abrir o banco.
 | `d` | novo adendo do item selecionado | | |
 | `e` / enter | editar item | `l` | voltar à última revisão |
 | `del` | excluir (com confirmação) | `x` | exportar HTML da revisão exibida (escolhendo os itens) |
-| `s` | mudar status (com itens selecionados: de todos) | `c` | exportar para o Claude |
+| `s` | mudar status (com itens selecionados: de todos) | | |
 | `espaço` / ctrl+clique | selecionar ou desmarcar o item | `shift+↑↓` / shift+clique | selecionar um intervalo |
 | `ctrl+a` | selecionar todos os itens visíveis | `esc` | limpar a seleção |
 | `z` | arquivar item (no arquivo: restaurar) | `v` | alternar lista / arquivo |
@@ -97,7 +96,7 @@ terminais (como o Windows Terminal) usam o shift+clique para selecionar texto: n
 `shift+↑↓`.
 
 **Arquivo**: itens que você não quer mais ver (ex.: concluídos há tempos) podem ser
-arquivados com `z`. Eles saem da lista normal e das exportações (HTML e Claude), mas ficam
+arquivados com `z`. Eles saem da lista normal e da exportação HTML, mas ficam
 guardados com tudo o que tinham; `v` mostra o arquivo, onde `z` devolve o item à lista.
 Arquivar e restaurar geram revisão, como qualquer alteração. Item arquivado é somente
 leitura até ser restaurado.
@@ -120,7 +119,6 @@ Nas anotações: `ctrl+o` cria um item a partir da anotação (usando o texto se
 ```bash
 giano nota "Reunião com o comercial" --projeto MERC   # abre o editor de anotação
 giano nota "Ideia" --texto "corpo da anotação"         # cria sem abrir o editor
-giano export claude --projeto MERC [--desde 2026-01-01] [--todas]
 giano export html --projeto MERC [--rev 9] [--itens 1,3-5,33.1] [--sem-alteracoes] [--em-desenvolvimento]     [--sem-data-controle]   # por padrão grava hoje como data de controle dos itens exportados
 giano projetos | giano revisoes -p MERC | giano diff -p MERC 3 [9]
 giano itens -p MERC [--arquivados]

@@ -53,11 +53,10 @@ src/giano/
     items.py         revision rules: create/update/delete, list at revision, diff
     groups.py        groups of items (GIANO-18; not versioned)
     notes.py projects.py settings.py search.py
-    exports.py       Claude Markdown export + HTML export (Jinja2 template)
+    exports.py       HTML export (Jinja2 template); the Claude Markdown export was removed (GIANO-30)
     markdown.py      markdown-it-py + Pygments rendering, heading demotion
     formatting.py    Markdown previews/diffs for TUI and CLI
     demo.py          `giano demo` data
-    clipboard.py     CLI clipboard (TUI uses App.copy_to_clipboard)
   templates/export.html.j2   self-contained HTML (inline CSS + Pygments CSS)
   tui/               Textual screens; app.py (GianoApp), main_screen.py, item_editor.py,
                      notes.py (NoteEditor autosave, QuickNoteScreen), revisions.py,
@@ -196,7 +195,7 @@ desktop/
   the turn of the day (`_target` / `roll_day` / desktop `load_project` via `day_turned`:
   `db/items.roll_open_revision` = ONE `UPDATE ... RETURNING`; with changes it closes as
   "Alterações de DD/MM/AAAA" dated at the last change, empty it only resets `created_at`),
-  an export (`close_for(project, "Exportação HTML"|"Exportação Claude")`: closes if it has
+  an export (`close_for(project, "Exportação HTML")`: closes if it has
   changes, drops it if empty, returns the latest closed number), `close_revision` (manual,
   CLI `giano revisao fechar`) and a new version ("Versão X.Y.Z" in the released repo's
   project). `giano revisao abrir` = `open_revision`: returns the open one.
@@ -217,8 +216,8 @@ desktop/
 - Tags link to versions (`item_version_tags`), not to items.
 - Archiving = a new version with `archived = 1` (`ItemData.archived`), via
   `ItemService.archive/unarchive`; `update()` refuses archived items and never changes the
-  flag. `list_items(archived=False)` is the normal list; exports (HTML, Claude) never
-  include archived items (HTML diff uses `include_archived=False`).
+  flag. `list_items(archived=False)` is the normal list; the HTML export never
+  includes archived items (HTML diff uses `include_archived=False`).
 - Addenda: an addendum is an `items` row with the original's `number` and `addendum > 0`
   (code `MERC-33.1`; `addendum = 0` is a normal item; `ItemView.key = (number, addendum)`).
   It has its own versions/status/archive and is created by `ItemService.create_addendum`
@@ -253,7 +252,7 @@ desktop/
   `db/groups.archive_done` (ONE `UPDATE ... RETURNING`) for the groups of the items it just
   archived: all their items archived, at least one done; `ProjectView.auto_archived_groups`.
   Search: `db/groups.items_by_group_name` (one query) + `domain.group_search_snippet` (same
-  rules in both) after the FTS hits. Claude export `group_id` (`ClaudeOptions.group_id`),
+  rules in both) after the FTS hits.
   HTML by group = `Exporter.group_keys` (CLI `--grupo`). Desktop: `ItemsView` filter
   `filters.group` and `filters.byGroup` (sections, `ordered` = rows on screen); archived
   groups are left out of the list's bar/filter/sections, not out of `store.groupOf`.

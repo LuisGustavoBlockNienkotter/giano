@@ -165,19 +165,9 @@ export const api = {
     markInProgress: boolean;
     controlDate: boolean;
   }) => patched<ExportOutcome>("export_html", args),
-  exportClaude: (args: {
-    projectCode: string;
-    since: string | null;
-    allNotes: boolean;
-    includeUnassigned: boolean;
-    noteIds: number[] | null;
-    /** Only the items of this group, in its order (GIANO-18.3). */
-    groupId?: number | null;
-  }) => patched<ExportOutcome>("export_claude", { groupId: null, ...args }),
 
   getSettings: () => invoke<SettingsView>("get_settings"),
   setExportDir: (value: string | null) => invoke<void>("set_export_dir", { value }),
-  setClaudePrompt: (value: string | null) => invoke<void>("set_claude_prompt", { value }),
   tursoConnect: (url: string, token: string) => invoke<TursoConnected>("turso_connect", { url, token }),
   tursoDisconnect: () => invoke<AppStatus>("turso_disconnect"),
   tursoPushLocal: () => invoke<string>("turso_push_local"),

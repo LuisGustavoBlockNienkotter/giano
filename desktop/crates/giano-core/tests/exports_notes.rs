@@ -1,14 +1,13 @@
-//! Claude/HTML exports, item selection, notes, search, projects and settings.
+//! HTML exports, item selection, notes, search, projects and settings.
 
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::*;
-use giano_core::config::DEFAULT_CLAUDE_PROMPT;
 use giano_core::db::notes::NoteFilter;
 use giano_core::domain::{ItemStatus, ItemType, ItemView, NoteStatus, Priority};
-use giano_core::services::exports::{ClaudeOptions, HtmlOptions};
+use giano_core::services::exports::HtmlOptions;
 use giano_core::services::items::Archived;
 use giano_core::services::notes::NoteInput;
 use giano_core::services::search::HitKind;
@@ -43,55 +42,6 @@ fn populated(g: &Giano, pid: i64) -> (ItemView, ItemView) {
     notes.create("Antiga", Some(pid), "velha", Some("2026-01-01")).unwrap();
     notes.set_status(n2.id, NoteStatus::Processed).unwrap();
     (a, b)
-}
-
-fn sections(md: &str) -> Vec<&str> {
-    md.lines().filter_map(|l| l.strip_prefix("## ")).collect()
-}
-
-#[test]
-fn claude_export_structure() {
-    let g = env();
-    let p = project(&g);
-    populated(&g, p.id);
-    let r = g.exports().export_claude("merc", &ClaudeOptions::default()).unwrap();
-    let md = &r.content;
-    assert_eq!(r.path.file_name().unwrap(), "giano_MERC_claude_2026-03-10.md");
-    assert_eq!(&std::fs::read_to_string(&r.path).unwrap(), md);
-    assert_eq!(
-        sections(md),
-        ["1. Contexto do projeto", "2. Lista atual de melhorias (Rev. 4)", "3. Anotações (pendentes)", "4. Pedido de análise"]
-    );
-    assert!(md.contains("Sistema de **gestão**."));
-    assert!(md.find("### MERC-2 — Bug no frete").unwrap() < md.find("### MERC-1 — Checkout rápido").unwrap());
-    assert!(md.contains("Tipo: Melhoria · Prioridade: Alta · Dificuldade: 4/5 · Status: Aberto · Tags: checkout, ux"));
-    assert!(md.contains("##### Detalhes") && md.contains("print('oi')"));
-    assert!(md.find("01/01/2026 — Antiga").unwrap() < md.find("01/03/2026 — Reunião 1").unwrap());
-    assert!(!md.contains("Reunião 2") && !md.contains("Sem projeto"));
-    assert!(md.contains("#### Pauta"));
-    assert!(md.to_lowercase().contains("relacione"));
-}
-
-#[test]
-fn claude_export_options_and_prompt() {
-    let g = env();
-    let p = project(&g);
-    populated(&g, p.id);
-    let ex = g.exports();
-    let md = ex.export_claude("MERC", &ClaudeOptions { all_notes: true, ..Default::default() }).unwrap().content;
-    assert!(md.contains("Reunião 2") && md.contains("(todas)"));
-    let md = ex.export_claude("MERC", &ClaudeOptions { since: Some("2026-02-01".into()), ..Default::default() }).unwrap().content;
-    assert!(!md.contains("Antiga") && md.contains("Reunião 1") && md.contains("desde 01/02/2026"));
-    let md = ex.export_claude("MERC", &ClaudeOptions { include_unassigned: true, ..Default::default() }).unwrap().content;
-    assert!(md.contains("Sem projeto (sem projeto)"));
-    g.settings().set_claude_prompt(Some("Analise o {sigla} ({nome}) por favor.")).unwrap();
-    let md = ex.export_claude("MERC", &ClaudeOptions::default()).unwrap().content;
-    assert!(md.trim_end().ends_with("Analise o MERC (Mercurius) por favor."));
-    assert!(ex.export_claude("NOPE", &ClaudeOptions::default()).is_err());
-    let out = g.dir.path().join("x").join("saida.md");
-    let r = ex.export_claude("MERC", &ClaudeOptions { output: Some(out.clone()), ..Default::default() }).unwrap();
-    assert_eq!(r.path, out);
-    assert!(out.exists());
 }
 
 #[test]
@@ -372,11 +322,6 @@ fn projects_and_settings() {
     assert_eq!(g.projects().list(true).unwrap().into_iter().map(|x| x.code).collect::<Vec<_>>(), ["MRC"]);
 
     let st = g.settings();
-    assert_eq!(st.claude_prompt().unwrap(), DEFAULT_CLAUDE_PROMPT);
-    st.set_claude_prompt(Some("Analise {sigla}.")).unwrap();
-    assert_eq!(st.claude_prompt().unwrap(), "Analise {sigla}.");
-    st.set_claude_prompt(Some("")).unwrap();
-    assert_eq!(st.claude_prompt().unwrap(), DEFAULT_CLAUDE_PROMPT);
     let x = g.dir.path().join("x");
     st.set_export_dir(Some(&x.to_string_lossy())).unwrap();
     assert_eq!(st.export_dir().unwrap(), x);

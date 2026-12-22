@@ -26,7 +26,7 @@ implementação em fases. Só comece depois da minha aprovação.
 ### Projetos (configuráveis)
 Crio, edito e arquivo projetos na própria TUI. Cada projeto tem: sigla curta e única
 (ex.: MERC, P2K), nome, descrição em Markdown (contexto do sistema, usado também na
-exportação para o Claude) e o campo ativo/arquivado.
+exportação HTML) e o campo ativo/arquivado.
 
 ### Itens da lista de melhorias
 Cada projeto tem a sua lista. Cada item tem:
@@ -162,11 +162,9 @@ Cada projeto tem a sua lista. Cada item tem:
   pelo nome (ou código `G1`) do grupo: cada palavra buscada deve começar uma palavra do nome;
   o trecho mostra "Grupo G1 · [nome]".
 - **Exportar por grupo**: na tela do grupo, "Exportar HTML" (o diálogo começa com os itens do
-  grupo selecionados; nele, "Só o grupo…" seleciona os itens de qualquer grupo) e "Exportar
-  para o Claude" (a seção 2 vira "Grupo G1 — nome", com a descrição do grupo e só os itens
-  dele, não arquivados, na ordem do grupo; arquivo `giano_SIGLA_G1_claude_DATA.md`). CLI:
-  `giano export html -p SIGLA --grupo G1` (em vez de `--itens`) e `giano export claude -p
-  SIGLA --grupo G1`.
+  grupo selecionados; nele, "Só o grupo…" seleciona os itens de qualquer grupo). CLI:
+  `giano export html -p SIGLA --grupo G1` (em vez de `--itens`). (A exportação para o
+  Claude em Markdown foi removida no GIANO-30: o chat do projeto a substitui.)
 - **Arquivar o grupo** (não gera revisão): sai da barra lateral (fica em "Grupos arquivados",
   recolhido), do filtro, da lista agrupada, da barra de cor da lista e da busca; os itens
   continuam na lista e no grupo (o chip do detalhe mostra "(arquivado)"); a cor fica livre e
@@ -194,7 +192,7 @@ Cada projeto tem a sua lista. Cada item tem:
 
 ### Arquivo de itens
 - Um item pode ser **arquivado manualmente**: sai da lista normal
-  e das exportações (HTML e Claude), mas continua guardado com todas as características que
+  e da exportação HTML, mas continua guardado com todas as características que
   tinha no momento do arquivamento.
 - Arquivar e restaurar (voltar para a lista normal) geram revisão, como qualquer alteração.
   O arquivamento é um campo da versão (`archived`), então a lista de qualquer revisão
@@ -236,8 +234,7 @@ Cada projeto tem a sua lista. Cada item tem:
   "Atualizar e verificar" da tela Repositório: pull, resumo do Claude e o painel da
   verificação no fim; mostra que está rodando e não dispara duas vezes; sem pasta do
   repositório neste computador, abre a tela Repositório para vinculá-la), "Novo chat" (a
-  tela de chat com uma conversa nova) e "Novo item". Exportar para o Claude/HTML ficam no
-  menu e nos atalhos `C` e `X`.
+  tela de chat com uma conversa nova) e "Novo item". Exportar HTML fica no menu e no atalho `X`.
 - **Filtros**: só o campo de texto e um ícone de filtro que abre um painel com Tipo,
   Status, Prioridade, Dificuldade, Tag, Grupo, PR mergeado, Ocultar
   concluídos/descartados e Agrupar por grupo (seções); o ícone mostra quantos estão
@@ -263,8 +260,8 @@ Cada projeto tem a sua lista. Cada item tem:
      posterior ao da abertura da revisão aberta: com alterações, ela fecha datada da última
      alteração com o resumo "Alterações de DD/MM/AAAA" e outra abre; vazia, só recomeça a
      contagem do dia. A checagem vai na mesma transação, sem consulta a mais.
-  2. **Exportação** HTML ou Claude: as marcações entram na revisão aberta e ela fecha como
-     "Exportação HTML" / "Exportação Claude"; o arquivo mostra o número dela. Sem nenhuma
+  2. **Exportação** HTML: as marcações entram na revisão aberta e ela fecha como
+     "Exportação HTML"; o arquivo mostra o número dela. Sem nenhuma
      alteração, vale a última revisão fechada e nada é criado.
   3. **Fechamento manual** (desktop ou `giano revisao fechar`), com resumo opcional.
   4. **Versão nova** (`giano versao nova` / Configurações → Versão): fecha como
@@ -319,21 +316,6 @@ Cada projeto tem a sua lista. Cada item tem:
 - A partir de uma anotação, posso criar um ou mais itens de melhoria. O item guarda o
   vínculo com a anotação de origem.
 - As anotações não fazem parte da lista versionada, portanto não geram revisões.
-
-### Exportação para o Claude
-Comando `giano export claude --projeto SIGLA [--desde AAAA-MM-DD] [--todas]`, que também
-fica disponível na TUI. Gera um único arquivo .md e copia o conteúdo para a área de
-transferência (na TUI use `App.copy_to_clipboard`). O arquivo é pensado para eu colar
-numa conversa com o Claude e analisar as anotações à luz do estado do projeto:
-1. Contexto do projeto (descrição em Markdown)
-2. Lista atual de melhorias (última revisão), em formato compacto: identificador,
-   título, tipo, prioridade, dificuldade, status, tags e corpo
-3. Anotações selecionadas (por padrão, as pendentes), em ordem cronológica, cada uma
-   com data e nome
-4. Uma seção final de pedido de análise. O texto vem de um template editável nas
-   configurações, com um padrão como: relacionar as anotações aos itens existentes,
-   apontar duplicidades e conflitos, propor novos itens com tipo, prioridade e
-   dificuldade sugeridos.
 
 ### Exportação HTML
 - `giano export html --projeto SIGLA [--rev N]` (padrão: última revisão), também

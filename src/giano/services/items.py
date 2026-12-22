@@ -14,7 +14,7 @@ screen and computer), and it only closes:
 * at the turn of the day: the first change (or ``roll_day``) on a later day than its
   opening closes it, dated at its last change, as "Alterações de DD/MM/AAAA"; an empty one
   just restarts its timer (no revision);
-* on an export (``close_for``: "Exportação HTML"/"Exportação Claude"), so what was sent is
+* on an export (``close_for``: "Exportação HTML"), so what was sent is
   always a closed revision;
 * by hand (``close_revision``) or on a new version ("Versão X.Y.Z").
 

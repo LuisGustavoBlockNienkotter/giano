@@ -5,7 +5,6 @@ mod common;
 
 use common::*;
 use giano_core::domain::group_search_snippet;
-use giano_core::services::exports::ClaudeOptions;
 use giano_core::services::groups::NewGroup;
 use giano_core::services::search::SearchHit;
 
@@ -71,7 +70,7 @@ fn search_finds_items_by_group_name() {
 }
 
 #[test]
-fn claude_export_and_html_keys_of_a_group() {
+fn html_keys_of_a_group() {
     let g = env();
     let p = project(&g);
     let a = g.items().create(p.id, &make("Primeiro"), None).unwrap();
@@ -79,19 +78,6 @@ fn claude_export_and_html_keys_of_a_group() {
     g.items().create(p.id, &make("Fora do grupo"), None).unwrap();
     let new_group = NewGroup { description: "# Objetivo\n\nPagar rápido.".into(), ..new("Checkout") };
     let group = g.groups().create(p.id, &new_group, &[b.item_id, a.item_id], false).unwrap().group;
-    let out = g.dir.path().join("out").join("");
-    let r = g
-        .exports()
-        .export_claude("MERC", &ClaudeOptions { group_id: Some(group.id), output: Some(out), ..Default::default() })
-        .unwrap();
-    assert!(r.path.file_name().unwrap().to_string_lossy().starts_with("giano_MERC_G1_claude_"));
-    let md = r.content;
-    assert!(md.contains("## 2. Grupo G1 — Checkout (Rev."));
-    assert!(md.contains("### Objetivo"));
-    assert!(!md.contains("Fora do grupo"));
-    assert!(md.find("MERC-2 — Segundo").unwrap() < md.find("MERC-1 — Primeiro").unwrap());
-    assert!(md.contains("grupo G1 · 2 itens"));
-
     assert_eq!(g.exports().group_keys(group.id).unwrap(), vec![(2, 0), (1, 0)]);
     let empty = g.groups().create(p.id, &new("Vazio"), &[], false).unwrap().group;
     assert!(err_msg(g.exports().group_keys(empty.id)).contains("não tem itens"));

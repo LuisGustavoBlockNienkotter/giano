@@ -7,7 +7,7 @@ mod common;
 use common::*;
 use giano_core::domain::ItemStatus;
 use giano_core::mcp::Server;
-use giano_core::services::exports::{ClaudeOptions, HtmlOptions};
+use giano_core::services::exports::HtmlOptions;
 use giano_core::services::items::Archived;
 use serde_json::json;
 
@@ -152,20 +152,6 @@ fn html_export_is_a_milestone() {
     let r = g.exports().export_html("MERC", &opts, None).unwrap();
     assert!(r.path.file_name().unwrap().to_string_lossy().starts_with("giano_MERC_rev1_"));
     assert_eq!(g.items().latest_revision(p.id).unwrap(), 1);
-}
-
-#[test]
-fn claude_export_is_a_milestone() {
-    let g = env();
-    let p = project(&g);
-    g.items().create(p.id, &make("A"), None).unwrap();
-    let r = g.exports().export_claude("MERC", &ClaudeOptions::default()).unwrap();
-    assert!(r.content.contains("lista na Rev. 1"), "{}", r.content);
-    assert_eq!(g.items().revision(p.id, 1).unwrap().unwrap().summary, "Exportação Claude");
-    g.items().open_revision(p.id, "").unwrap(); // empty: dropped by the next export
-    g.exports().export_claude("MERC", &ClaudeOptions::default()).unwrap();
-    assert_eq!(g.items().latest_revision(p.id).unwrap(), 1);
-    assert!(g.items().get_open_revision(p.id).unwrap().is_none());
 }
 
 #[test]

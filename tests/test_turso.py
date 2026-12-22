@@ -143,7 +143,6 @@ def source(tmp_path, clock):
     src.items.close_revision(p.id)
     src.items.create_addendum(one.item_id, make("Ajuste do relatório"))
     src.notes.create("Reunião", p.id, "Falamos de exportação")
-    src.settings.claude_prompt = "Analise {sigla}"
     src.settings.export_dir = str(tmp_path / "exports-local")
     yield src
     src.close()
@@ -156,7 +155,6 @@ def test_copy_to_an_empty_database(source, g, backend):
     assert g.items.latest_revision(p.id) == 3
     assert [v.code for v in g.items.list_items(p.id, 3)] == ["MERC-1", "MERC-1.1"]
     assert g.items.list_items(p.id, 1)[0].data.tags == ("pdf", "ui")  # history kept
-    assert g.settings.claude_prompt == "Analise {sigla}"
     assert [(h.kind, h.label) for h in g.search.search("xls")] == [("item", "MERC-1")]
     # note_fts is filled by the triggers
     assert [h.kind for h in g.search.search("exportacao")] == ["note"]

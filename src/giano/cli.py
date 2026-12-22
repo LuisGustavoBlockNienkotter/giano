@@ -37,7 +37,6 @@ from giano.domain import (
     pr_summary,
 )
 from giano.services import Giano
-from giano.services import clipboard
 from giano.services.formatting import diff_markdown, item_preview
 from giano.services.exports import format_date
 from giano.services.notes import parse_date
@@ -48,7 +47,7 @@ app = typer.Typer(
     add_completion=False,
     rich_markup_mode="rich",
 )
-export_app = typer.Typer(help="Exporta a lista de um projeto (Claude ou HTML).", no_args_is_help=True)
+export_app = typer.Typer(help="Exporta a lista de um projeto (HTML).", no_args_is_help=True)
 app.add_typer(export_app, name="export")
 item_app = typer.Typer(
     help="Cria, mostra, edita e arquiva itens (sem abrir a interface).", no_args_is_help=True
@@ -141,44 +140,6 @@ def nota(
 
     GianoApp(g, quick_note_id=note.id).run()
     console.print(f"Anotação [bold]{escape(note.name)}[/] salva.")
-
-
-@export_app.command("claude")
-def export_claude(
-    ctx: typer.Context,
-    projeto: Annotated[str, typer.Option("--projeto", "-p", help="Sigla do projeto.")],
-    desde: Annotated[
-        Optional[str], typer.Option("--desde", help="Somente anotações a partir desta data (AAAA-MM-DD).")
-    ] = None,
-    todas: Annotated[bool, typer.Option("--todas", help="Inclui todas as anotações, não só as pendentes.")] = False,
-    sem_projeto: Annotated[
-        bool, typer.Option("--sem-projeto", help="Inclui também anotações sem projeto.")
-    ] = False,
-    saida: Annotated[Optional[Path], typer.Option("--saida", "-o", help="Arquivo ou pasta de saída.")] = None,
-    copiar: Annotated[
-        bool, typer.Option("--copiar/--sem-copiar", help="Copia o conteúdo para a área de transferência.")
-    ] = True,
-    grupo: Annotated[
-        Optional[str],
-        typer.Option("--grupo", "-g", help="Só os itens deste grupo (G1, 1 ou o nome), na ordem do grupo."),
-    ] = None,
-) -> None:
-    """Gera um .md para analisar as anotações com o Claude e copia para a área de transferência."""
-    g = _giano(ctx)
-    try:
-        group_id = g.groups.find(g.projects.require(projeto).id, grupo).id if grupo else None
-        result = g.exports.export_claude(
-            projeto, desde, todas, sem_projeto, saida, group_id=group_id
-        )
-    except ValidationError as exc:
-        _fail(str(exc))
-        return
-    console.print(result.summary, markup=False)
-    if copiar:
-        if clipboard.copy(result.content):
-            console.print("Conteúdo copiado para a área de transferência.")
-        else:
-            err.print("[yellow]Não foi possível copiar para a área de transferência.[/]")
 
 
 @export_app.command("html")
@@ -369,8 +330,6 @@ def config(
         g.settings.export_dir = pasta_exportacao
     console.print(f"Banco de dados:      {g.db_path}")
     console.print(f"Pasta de exportação: {g.settings.export_dir}")
-    console.print("Template do pedido de análise (edite na TUI, tecla g):")
-    console.print(g.settings.claude_prompt, markup=False)
 
 
 # ---------------------------------------------------------------------------
