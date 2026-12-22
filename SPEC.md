@@ -56,8 +56,8 @@ Cada projeto tem a sua lista. Cada item tem:
   vários itens). O endereço é guardado sem o resto do caminho (`.../pull/12/files` →
   `.../pull/12`) e aparece como `dono/repo#12`.
 - Ao vincular, os itens que ainda não estavam feitos (Aberto, Em análise, Aprovado, Em
-  desenvolvimento) passam **automaticamente para Desenvolvido**, numa revisão só ("PR
-  dono/repo#12…", ou dentro da revisão aberta). Concluídos e descartados ficam como estão.
+  desenvolvimento) passam **automaticamente para Desenvolvido**, na revisão aberta do
+  projeto (o evento do item diz "pelo PR"). Concluídos e descartados ficam como estão.
   Dá para só vincular sem mudar o status (CLI `--manter-status`).
 - O vínculo em si **não é versionado** (como a data de controle): não gera revisão e vale
   para todas as revisões. Desvincular não muda o status. Item arquivado não recebe PR.
@@ -204,8 +204,8 @@ Cada projeto tem a sua lista. Cada item tem:
 - **Arquivamento automático** (GIANO-4), configurado por projeto (no banco, compartilhado):
   Desativado (padrão), 7 dias, 15 dias, 30 dias, 3 meses (90) ou 6 meses (180). Itens em
   **Concluído** (não Descartado nem Desenvolvido; adendos contam como itens próprios) há
-  mais tempo que o prazo são arquivados juntos numa revisão só ("Arquivamento automático: N
-  itens", ou na revisão aberta). O prazo conta da revisão em que o item passou para Concluído
+  mais tempo que o prazo são arquivados juntos na revisão aberta (evento "arquivamento
+  automático"). O prazo conta de quando o item passou para Concluído
   (editar o texto não reinicia; restaurar um item concluído reinicia a contagem). Roda no app
   desktop ao carregar a lista atual do projeto (abrir o projeto, F5, reconectar, depois da
   checagem do repositório ou do Claude mexer nos itens pelo chat), com uma query só; depois
@@ -232,13 +232,29 @@ Cada projeto tem a sua lista. Cada item tem:
   dificuldade e tags do original); no editor, `ctrl+o` mostra o original.
 
 ### Revisões da lista (requisito central)
-- **Toda alteração na lista de um projeto gera uma nova revisão**: criar, editar,
-  excluir ou mudar status, prioridade ou tags de qualquer item.
-- Uma edição gera uma revisão apenas ao ser salva, nunca a cada tecla. Salvar sem
-  mudança real não gera revisão.
+- **Revisões são marcos** (GIANO-23): o projeto tem sempre uma revisão aberta, e toda
+  alteração (criar, editar, excluir, mudar status, prioridade ou tags, arquivar, restaurar,
+  adendos, PRs, chat, verificação do repositório, arquivamento automático) entra nela.
+- Uma edição entra na revisão apenas ao ser salva, nunca a cada tecla. Salvar sem
+  mudança real não muda nada.
+- A revisão aberta só fecha em quatro casos:
+  1. **Virada do dia**: na primeira alteração (ou ao carregar o projeto) num dia local
+     posterior ao da abertura da revisão aberta: com alterações, ela fecha datada da última
+     alteração com o resumo "Alterações de DD/MM/AAAA" e outra abre; vazia, só recomeça a
+     contagem do dia. A checagem vai na mesma transação, sem consulta a mais.
+  2. **Exportação** HTML ou Claude: as marcações entram na revisão aberta e ela fecha como
+     "Exportação HTML" / "Exportação Claude"; o arquivo mostra o número dela. Sem nenhuma
+     alteração, vale a última revisão fechada e nada é criado.
+  3. **Fechamento manual** (desktop ou `giano revisao fechar`), com resumo opcional.
+  4. **Versão nova** (`giano versao nova` / Configurações → Versão): fecha como
+     "Versão X.Y.Z" no projeto do repositório lançado.
 - A numeração das revisões é sequencial por projeto (Rev. 1, 2, 3…). Cada revisão
-  guarda data/hora e um resumo automático da mudança
+  guarda data/hora, um resumo e uma linha por item alterado
   (ex.: "MERC-12: prioridade Alta → Média").
+- **Eventos do item** (`item_events`): cada alteração grava um evento (criado, status de →
+  para, arquivado, restaurado, editado), com data/hora, origem (manual, chat, PR,
+  exportação, arquivamento automático, verificação do repositório, CLI) e a revisão, mesmo
+  quando a versão da revisão aberta é reescrita ou desfeita. É o que a linha do tempo mostra.
 - Implemente com **versionamento temporal, só por inserção** (append-only):
   - `items` guarda a identidade estável (id, project_id, numero)
   - `item_versions` guarda o conteúdo, com `rev_inicio` e `rev_fim`
@@ -249,23 +265,21 @@ Cada projeto tem a sua lista. Cada item tem:
     `rev_inicio <= N AND (rev_fim IS NULL OR rev_fim > N)`
   - As tags ficam ligadas à versão do item, não ao item.
   - Cada alteração roda numa única transação.
-- **Uma revisão pode ter N alterações** (um bloco de mudanças vira uma revisão só):
-  - **Revisão aberta**: abro uma revisão no projeto (desktop ou `giano revisao abrir`);
-    toda alteração seguinte, de qualquer tela ou computador, entra nela até eu fechá-la
-    (`giano revisao fechar`) com um resumo opcional. Ao fechar, ela recebe a data do
-    fechamento; uma revisão aberta sem alterações é descartada. Só uma aberta por projeto,
-    e ela é sempre a última.
-  - Operações em lote (status de vários itens selecionados, exportação HTML com
-    "Em desenvolvimento") geram uma revisão só, mesmo sem revisão aberta.
+- **Uma revisão tem N alterações**:
+  - **Revisão aberta**: toda alteração, de qualquer tela ou computador, entra nela. Só uma
+    aberta por projeto, e ela é sempre a última; `giano revisao abrir` continua aceito (mostra
+    a aberta ou abre uma). Ao fechar, ela recebe a data do fechamento; uma revisão sem
+    alterações é descartada.
   - A revisão guarda só o **estado final** de cada item: alterar o mesmo item de novo
     reescreve a versão daquela revisão, e um item que volta ao que era sai da revisão.
   - Cada revisão tem uma linha por item alterado (`revision_changes`, ex.:
     "MERC-12: prioridade Alta → Média"), mostrada no histórico e no HTML.
 - **Linha do tempo do item** (app desktop, GIANO-12): no detalhe do item, a seção
-  "Linha do tempo" (recolhida por padrão; só consulta o banco quando aberta) lista cada
-  revisão em que o item tem uma versão nova, sem diff: número, data/hora, o resumo do bloco
-  (quando não é a própria linha do item) e o que mudou em poucas palavras ("Criado",
-  "Status Aberto → Em desenvolvimento", "Arquivado", "Restaurado", "Excluído"...). Os PRs
+  "Linha do tempo" (recolhida por padrão; só consulta o banco quando aberta) lista os
+  eventos do item, sem diff: número da revisão, data/hora, a origem ("pelo chat", "pelo
+  PR"...) e o que mudou em poucas palavras ("Criado", cada passo "Status Aberto → Em
+  desenvolvimento", "Arquivado", "Restaurado", "Editado" uma vez por revisão). Revisões
+  antigas, sem eventos, continuam vindo das versões ("Excluído" também). Os PRs
   vinculados entram pela data da vinculação, sem revisão; a data de controle (sem data de
   alteração) fica de fora. Clicar no número abre a lista naquela revisão.
 - **Por padrão a TUI mostra sempre a última revisão.** Posso escolher uma revisão
@@ -395,11 +409,8 @@ Só no app desktop (a TUI está congelada). Tela "Repositório" de cada projeto,
   mesmo menu de status da tecla `S` ("Mudar status de MERC-33.1"). Quando o Claude diz
   "resolve", "Concluído" aparece destacado como sugestão ("avanca": Em desenvolvimento),
   nunca aplicado sozinho.
-- As mudanças de status feitas a partir de uma verificação ficam agrupadas numa revisão
-  só: na primeira, se o projeto não tem revisão aberta, o app abre uma; ao fechar o painel
-  da verificação, ele a fecha com o resumo "Pull abc1234..def5678". Se eu já tinha uma
-  revisão aberta, as mudanças entram nela e ela continua aberta (só pode haver uma por
-  projeto).
+- As mudanças de status feitas a partir de uma verificação entram na revisão aberta do
+  projeto, com a origem "pela verificação do repositório" nos eventos.
 - GitHub: não é necessário (o `git` local faz o pull com as minhas credenciais). A URL do
   remote (GitHub, GitLab ou Bitbucket) só serve para abrir os commits no site, sem API.
 - CLI: sem comando novo por enquanto; a migração V6 vai para os dois lados para o CLI não
@@ -520,11 +531,8 @@ Claude trabalha no repositório vinculado ao projeto.
   (passa para Desenvolvido). Não há excluir. Valores em português (`em-analise`, `alta`,
   `ajuste`) ou os guardados; códigos `MERC-12`, `MERC-12.1` ou só `12`. Item de outro
   projeto é recusado.
-- **Uma revisão por resposta**: a primeira alteração de uma resposta abre a revisão
-  "Chat: <título do chat>"; as seguintes entram nela, e o app a fecha quando a resposta
-  termina (ou quando o processo acaba no meio). Se eu já tinha uma revisão aberta no
-  projeto, as alterações entram nela e ela continua aberta. Uma resposta que não mudou
-  nada não deixa revisão.
+- As alterações do chat entram na revisão aberta do projeto (como qualquer outra), com a
+  origem "pelo chat" nos eventos dos itens.
 - Na conversa, as chamadas aparecem como "Giano · criar item" com o resultado em uma
   linha ("MERC-12 criado.", "MERC-3 → Aprovado."); o rodapé da resposta diz em que
   revisão entraram, e a lista de itens recarrega só quando algo mudou.

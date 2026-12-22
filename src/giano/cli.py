@@ -66,7 +66,9 @@ err = Console(stderr=True)
 def _open(target=None) -> Giano:
     """Open a database, turning connection problems into a readable error."""
     try:
-        return Giano.open(target)
+        g = Giano.open(target)
+        g.items.source = "cli"  # item_events.source of the changes made here (GIANO-23)
+        return g
     except (sqlite3.Error, RuntimeError, OSError) as exc:
         where = getattr(target, "location", None) or target or "o banco de dados"
         _fail(f"Não foi possível abrir {where}: {exc}")
@@ -762,8 +764,9 @@ def revisao_abrir(
     projeto: Annotated[str, typer.Option("--projeto", "-p", help="Sigla do projeto.")],
     resumo: Annotated[str, typer.Option("--resumo", help="Resumo da revisão (pode ficar para o fechamento).")] = "",
 ) -> None:
-    """Abre uma revisão: todas as alterações seguintes no projeto (de qualquer tela ou
-    computador) entram nela, até `giano revisao fechar`."""
+    """Mostra a revisão aberta do projeto (todas as alterações entram nela; ela fecha na
+    virada do dia, numa exportação, numa versão nova ou com `giano revisao fechar`). Se não
+    há nenhuma aberta, abre uma."""
     g = _giano(ctx)
     try:
         r = g.items.open_revision(g.projects.require(projeto).id, resumo)
@@ -1309,8 +1312,32 @@ def versao_ver(repo: RepoOption = None) -> None:
         console.print(f"  {line}", markup=False, highlight=False)
 
 
+def _close_release_revisions(ctx: typer.Context, root: Path, version: str) -> None:
+    """A new version is a milestone (GIANO-23): the open revision of the projects whose
+    repository (on this computer) is the released one closes as "Versão X.Y.Z"."""
+    from giano.config import load_config
+
+    try:
+        cfg = load_config()
+        codes = [
+            k.removeprefix("repo.") for k, v in cfg.items()
+            if k.startswith("repo.") and v and Path(v).resolve() == root.resolve()
+        ]
+        if not codes:
+            return
+        g = _giano(ctx)
+        for code in codes:
+            project = g.projects.get_by_code(code)
+            if project is not None and project.active:
+                rev = g.items.close_for(project.id, f"Versão {version}")
+                console.print(f"{project.code}: marco na Rev. {rev}.", markup=False, highlight=False)
+    except (ValidationError, RuntimeError, OSError) as exc:
+        err.print(f"[yellow]A revisão da versão não foi fechada:[/] {escape(str(exc))}")
+
+
 @versao_app.command("nova")
 def versao_nova(
+    ctx: typer.Context,
     tipo: Annotated[
         str,
         typer.Argument(help="correcao (0.1.0 → 0.1.1), melhoria (→ 0.2.0) ou grande (→ 1.0.0)."),
@@ -1356,6 +1383,7 @@ def versao_nova(
         markup=False,
         highlight=False,
     )
+    _close_release_revisions(ctx, root, r.version)
 
 
 @versao_app.command("conferir")

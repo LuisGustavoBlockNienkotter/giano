@@ -118,6 +118,7 @@ fn check_finds_touched_items_and_remembers_the_range() {
     let a = g.items().create(p.id, &make("Login com SSO"), None).unwrap();
     let b = g.items().create(p.id, &make("Relatório de vendas"), None).unwrap();
     let c = g.items().create(p.id, &make("Tela antiga").status(ItemStatus::Discarded), None).unwrap();
+    let before = cut(&g, p.id).unwrap().number;
     let dir = new_repo(g.dir.path());
     let first = commit(&dir, "src/login.rs", "fn login() {}", "Login: SSO");
 
@@ -157,7 +158,8 @@ fn check_finds_touched_items_and_remembers_the_range() {
     assert!(check.revision_summary().starts_with("Pull "));
     assert_eq!(g.repo().checks(p.id, 10).unwrap().len(), 1);
     // Nothing changed on the items.
-    assert_eq!(g.items().latest_revision(p.id).unwrap(), 3);
+    assert_eq!(g.items().latest_revision(p.id).unwrap(), before);
+    assert!(g.items().get_open_revision(p.id).unwrap().is_none());
 
     // No commit since the check.
     let plan = g.repo().prepare(p.id).unwrap();

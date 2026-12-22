@@ -15,7 +15,7 @@ from giano.domain import ItemStatus, ItemType, Priority, ValidationError, parse_
 from giano.tui.app import GianoApp
 from giano.tui.item_editor import ItemEditorScreen
 from giano.tui.main_screen import MainScreen
-from tests.conftest import make
+from tests.conftest import cut, make
 from tests.test_cli_items import cli
 
 SIZE = (160, 48)
@@ -23,11 +23,13 @@ SIZE = (160, 48)
 
 @pytest.fixture
 def original(g, project):
-    return g.items.create(
+    v = g.items.create(
         project.id,
         make("Cálculo de frete", priority=Priority.HIGH, difficulty=4, tags=("frete",),
              body="Texto **original** completo."),
     )
+    cut(g, project.id)  # rev 1
+    return v
 
 
 def adj(title="Ajuste do frete", **kw):
@@ -46,9 +48,7 @@ def test_create_addendum_keeps_number_and_original(g, project, original):
     assert a.parent_code == "MERC-1"
     assert a.item_id != original.item_id
     assert a.rev_start == rev_before + 1
-    assert g.items.revision(project.id, a.rev_start).summary == (
-        "MERC-1.1 criado (adendo de MERC-1): Ajuste do frete"
-    )
+    assert cut(g, project.id).summary == "MERC-1.1 criado (adendo de MERC-1): Ajuste do frete"
     # The original is untouched (same version, same text).
     assert g.items.get(original.item_id).version_id == original.version_id
     assert g.items.parent(a).item_id == original.item_id
@@ -76,6 +76,7 @@ def test_list_order_and_lookup_by_code(g, project, original):
 
 def test_addendum_is_managed_independently(g, project, original):
     a = g.items.create_addendum(original.item_id, adj())
+    cut(g, project.id)
     g.items.set_status(original.item_id, ItemStatus.DONE)
     g.items.archive(original.item_id)
     current = {v.code: v for v in g.items.list_items(project.id, archived=False)}
@@ -86,9 +87,8 @@ def test_addendum_is_managed_independently(g, project, original):
     assert g.items.update(a.item_id, a.data) is None
     assert g.items.latest_revision(project.id) == rev
     new = g.items.set_status(a.item_id, ItemStatus.IN_PROGRESS)
-    assert g.items.revision(project.id, new.rev_start).summary == (
-        "MERC-1.1: status Aberto → Em desenvolvimento"
-    )
+    lines = {c.item_id: c.summary for c in g.items.revision(project.id, new.rev_start).changes}
+    assert lines[a.item_id] == "MERC-1.1: status Aberto → Em desenvolvimento"
     # An archived original can still receive addenda.
     assert g.items.create_addendum(original.item_id, adj("mais um")).code == "MERC-1.2"
 
@@ -251,6 +251,7 @@ def test_cli_adendo_inherits_from_original(g, project, original):
     assert a.data.priority == Priority.HIGH and a.data.difficulty == 4
     assert a.data.tags == ("frete",)
     assert a.data.body == "Corrigir **x**."
+    cut(g, project.id)
 
     res = cli(g, "item", "ver", "MERC-1.1")
     assert "Adendo** de **MERC-1** — Cálculo de frete" in res.output

@@ -75,8 +75,10 @@ fn archives_items_done_longer_than_the_deadline_in_one_revision() {
     assert_eq!(codes(&archived), ["MERC-1.1", "MERC-2"]);
     assert!(archived.iter().all(|v| v.data.archived));
     assert_eq!(items.latest_revision(p.id).unwrap(), before + 1);
+    // GIANO-23: into the open revision of the day; the events say it was automatic.
     let rev = items.revision(p.id, before + 1).unwrap().unwrap();
-    assert_eq!(rev.summary, "Arquivamento automático: 2 itens");
+    assert!(rev.is_open);
+    assert_eq!(items.events(old2.item_id).unwrap().last().unwrap().source, "auto_archive");
     assert_eq!(addendum.code(), "MERC-1.1");
 
     clock.advance(1);

@@ -234,16 +234,6 @@ impl<'g> ChatService<'g> {
         Ok((groups, out))
     }
 
-    /// Close the revision the Giano tools opened in an answer (`number`), if it is still the
-    /// project's open one (an empty revision is deleted). None when there was nothing to close.
-    pub fn close_chat_revision(&self, project_id: i64, number: i64) -> Result<Option<crate::domain::Revision>> {
-        let items = self.g.items();
-        match items.get_open_revision(project_id)? {
-            Some(open) if open.number == number => items.close_revision(project_id, None),
-            _ => Ok(None),
-        }
-    }
-
     /// Archive (`archived`) or unarchive chats of a project (GIANO-21), all in one `UPDATE`.
     /// Only the Giano's list: the Claude Code session is not touched. Returns them updated.
     pub fn set_archived(&self, chat_ids: &[i64], archived: bool) -> Result<Vec<ProjectChat>> {

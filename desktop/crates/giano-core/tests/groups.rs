@@ -164,6 +164,7 @@ fn mcp_tools() {
     let p = project(&e);
     let a = e.items().create(p.id, &make("A").difficulty(2), None).unwrap();
     e.items().create(p.id, &make("B").difficulty(4), None).unwrap();
+    cut(&e, p.id);
     let rev = e.items().latest_revision(p.id).unwrap();
     let mut server = Server::new(&e.g, p.id, None);
     let (out, err) = call(&mut server, "criar_grupo", json!({"nome": "Checkout", "cor": "verde", "codigos": ["MERC-1"]}));

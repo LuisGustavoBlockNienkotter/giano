@@ -7,7 +7,7 @@ from typer.testing import CliRunner
 
 from giano.cli import app
 from giano.domain import ItemStatus, ValidationError, pr_summary
-from tests.conftest import make
+from tests.conftest import cut, make
 
 PR = "https://github.com/acme/loja/pull/40"
 OWN = "https://github.com/acme/loja/pull/41"
@@ -24,6 +24,7 @@ def grouped(g, project):
     c = g.items.create(project.id, make("C", status=ItemStatus.IN_PROGRESS))
     out = g.items.create(project.id, make("Fora"))
     group = g.groups.create(project.id, "Checkout", item_ids=[a.item_id, b.item_id, c.item_id])
+    cut(g, project.id)
     return group, a, b, c, out
 
 

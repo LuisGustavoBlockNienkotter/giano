@@ -1,6 +1,8 @@
 <script lang="ts">
   // Timeline of an item (GIANO-12): each revision in which it changed (no diff, only what in
-  // short) and the PRs linked to it. Loaded only while expanded.
+  // short) and the PRs linked to it. Since GIANO-23 a revision is a milestone (a day, an
+  // export...) and each step of the item (status, archived, edited) is an event with its time
+  // and source. Loaded only while expanded.
   import {
     History,
     ChevronRight,
@@ -84,7 +86,7 @@
   <button
     class="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-zinc-400 uppercase hover:text-zinc-600 dark:hover:text-zinc-300"
     onclick={() => (store.itemTimelineOpen = !store.itemTimelineOpen)}
-    title="Cada revisão em que o item mudou, os PRs vinculados e quando entrou no grupo"
+    title="Cada passo do item (status, edição, arquivo), as revisões, os PRs vinculados e quando entrou no grupo"
   >
     {#if store.itemTimelineOpen}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}
     <History size={12} /> Linha do tempo
@@ -120,6 +122,7 @@
                 <span class="font-semibold">Sem revisão</span>
               {/if}
               <span>{formatDate(e.at)}</span>
+              {#if e.source}<span class="italic">{e.source}</span>{/if}
               {#if e.revision_open}
                 <span class="chip h-4 bg-sky-100 px-1.5 text-[10px] text-sky-800 dark:bg-sky-500/20 dark:text-sky-300">em aberto</span>
               {/if}

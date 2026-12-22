@@ -264,7 +264,13 @@ impl<'g> Exporter<'g> {
 
     pub fn export_claude(&self, project_code: &str, opts: &ClaudeOptions) -> Result<ExportResult> {
         let project = self.g.projects().require(project_code)?;
-        let (content, n_notes) = self.claude_markdown(&project, opts)?;
+        // A milestone (GIANO-23): what is sent is a closed revision.
+        let (content, n_notes) = self.g.db.transaction(|| {
+            if project.active {
+                self.g.items().close_for(project.id, "Exportação Claude")?;
+            }
+            self.claude_markdown(&project, opts)
+        })?;
         let infix = self.group(&project, opts.group_id)?.map(|g| format!("_G{}", g.number)).unwrap_or_default();
         let name = format!("giano_{}{infix}_claude_{}.md", project.code, self.g.now().date().format("%Y-%m-%d"));
         let path = match &opts.output {
@@ -495,10 +501,12 @@ impl<'g> Exporter<'g> {
         Ok(HtmlDocument { html, rev, rev_date })
     }
 
-    /// Write the HTML file. With `mark_in_progress` the exported items whose status is
-    /// Aberto/Em análise/Aprovado move to "Em desenvolvimento" (one revision for all, after the
-    /// document is rendered: the file shows the list as it was exported). Only for the latest
-    /// revision; the status changes and the file are all or nothing.
+    /// Write the HTML file. Exporting the current list is a milestone (GIANO-23): with
+    /// `mark_in_progress` the exported items whose status is Aberto/Em análise/Aprovado move to
+    /// "Em desenvolvimento" in the open revision, which then closes as "Exportação HTML" and is
+    /// the revision in the file (with no change, the file shows the latest closed revision and
+    /// nothing is created). Marking is only for the current list; the status changes and the
+    /// file are all or nothing.
     ///
     /// `progress(done, total)` is called before the first status change and after each one.
     ///
@@ -509,27 +517,21 @@ impl<'g> Exporter<'g> {
         let project = self.g.projects().require(project_code)?;
         let items_svc = self.g.items();
         let latest = items_svc.latest_revision(project.id)?;
-        if opts.mark_in_progress && opts.rev.is_some_and(|r| r != latest) {
+        let current = opts.rev.map_or(true, |r| r == latest);
+        if opts.mark_in_progress && !current {
             return Err(Error::validation(format!(
                 "Só é possível marcar os itens como \"Em desenvolvimento\" ao exportar a última revisão (Rev. {latest})."
             )));
         }
-        let doc = self.html(&project, opts)?;
-        let day: String = doc.rev_date.chars().take(10).collect();
-        let folder: PathBuf = match &opts.out_dir {
-            Some(d) => d.clone(),
-            None => self.g.settings().export_dir()?,
-        };
-        let path = folder.join(format!("giano_{}_rev{}_{day}.html", project.code, doc.rev));
         let mut marked: Vec<String> = Vec::new();
         let control_date = opts.control_date && project.active;
         let today = self.g.now().date().format("%Y-%m-%d").to_string();
         let mut exported: Vec<ItemView> = Vec::new();
         let mut marked_views: Vec<ItemView> = Vec::new();
-        items_svc.batch("Exportação: itens → Em desenvolvimento", || {
+        let (doc, path) = self.g.db.transaction(|| {
             if opts.mark_in_progress || control_date {
                 exported = items_svc
-                    .list_items(project.id, Some(doc.rev), Archived::No)?
+                    .list_items(project.id, if current { None } else { opts.rev }, Archived::No)?
                     .into_iter()
                     .filter(|v| opts.keys.as_ref().map_or(true, |k| k.contains(&v.key())))
                     .collect();
@@ -541,24 +543,43 @@ impl<'g> Exporter<'g> {
                     v.control_date = Some(today.clone());
                 }
             }
-            if opts.mark_in_progress {
-                let todo: Vec<&ItemView> = exported.iter().filter(|v| MARKABLE.contains(&v.data.status)).collect();
-                if let Some(p) = progress.as_mut() {
-                    p(0, todo.len());
-                }
-                // All of them in a fixed number of round trips (`save_many`).
-                let pairs = todo
-                    .iter()
-                    .map(|v| ((*v).clone(), crate::domain::ItemData { status: ItemStatus::InProgress, ..v.data.clone() }))
-                    .collect();
-                marked_views = items_svc.save_many(pairs, None)?.into_iter().flatten().collect();
-                marked.extend(todo.iter().map(|v| v.code()));
-                if let Some(p) = progress.as_mut().filter(|_| !todo.is_empty()) {
-                    p(marked.len(), todo.len());
-                }
+            let mut rev = opts.rev;
+            if current && project.active {
+                rev = Some(self.g.acting("export", || {
+                    items_svc.batch("", || {
+                        if opts.mark_in_progress {
+                            let todo: Vec<&ItemView> =
+                                exported.iter().filter(|v| MARKABLE.contains(&v.data.status)).collect();
+                            if let Some(p) = progress.as_mut() {
+                                p(0, todo.len());
+                            }
+                            // All of them in a fixed number of round trips (`save_many`).
+                            let pairs = todo
+                                .iter()
+                                .map(|v| {
+                                    ((*v).clone(), crate::domain::ItemData { status: ItemStatus::InProgress, ..v.data.clone() })
+                                })
+                                .collect();
+                            marked_views = items_svc.save_many(pairs, None)?.into_iter().flatten().collect();
+                            marked.extend(todo.iter().map(|v| v.code()));
+                            if let Some(p) = progress.as_mut().filter(|_| !todo.is_empty()) {
+                                p(marked.len(), todo.len());
+                            }
+                        }
+                        items_svc.close_for(project.id, "Exportação HTML")
+                    })
+                })?);
             }
+            let doc = self.html(&project, &HtmlOptions { rev, ..opts.clone() })?;
+            let day: String = doc.rev_date.chars().take(10).collect();
+            let folder: PathBuf = match &opts.out_dir {
+                Some(d) => d.clone(),
+                None => self.g.settings().export_dir()?,
+            };
+            let path = folder.join(format!("giano_{}_rev{}_{day}.html", project.code, doc.rev));
             // Written inside the transaction: if the file fails, no status changes.
-            write_file(&folder, &path, &doc.html)
+            write_file(&folder, &path, &doc.html)?;
+            Ok((doc, path))
         })?;
         let mut summary = format!("Rev. {} exportada para {}", doc.rev, path.display());
         if opts.mark_in_progress {

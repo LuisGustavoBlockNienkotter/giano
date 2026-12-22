@@ -194,9 +194,13 @@ class Exporter:
         group_id: int | None = None,
     ) -> ExportResult:
         project = self.projects.require(project_code)
-        content, n_notes = self.claude_markdown(
-            project, since, all_notes, include_unassigned, note_ids, group_id
-        )
+        with self.items.db.transaction():
+            # A milestone (GIANO-23): what is sent is a closed revision.
+            if project.active:
+                self.items.close_for(project.id, "Exportação Claude")
+            content, n_notes = self.claude_markdown(
+                project, since, all_notes, include_unassigned, note_ids, group_id
+            )
         if output is None or output.is_dir() or str(output).endswith(("/", "\\")):
             folder = output or self.settings.export_dir
             group = self._group(project, group_id)
@@ -364,10 +368,12 @@ class Exporter:
         progress: Callable[[int, int], None] | None = None,
         control_date: bool = False,
     ) -> ExportResult:
-        """Write the HTML file. With ``mark_in_progress`` the exported items whose status is
-        Aberto/Em análise/Aprovado move to "Em desenvolvimento" (one revision each, after the
-        document is rendered: the file shows the list as it was exported). Only for the
-        latest revision; the status changes and the file are all or nothing.
+        """Write the HTML file. Exporting the current list is a milestone (GIANO-23): with
+        ``mark_in_progress`` the exported items whose status is Aberto/Em análise/Aprovado
+        move to "Em desenvolvimento" in the open revision, which then closes as
+        "Exportação HTML" and is the revision in the file (with no change, the file shows the
+        latest closed revision and nothing is created). Marking is only for the current list;
+        the status changes and the file are all or nothing.
 
         ``progress(done, total)`` is called before the first status change and after each
         one (``total`` = items to mark), so a UI can show how far it got: on Turso every
@@ -378,39 +384,43 @@ class Exporter:
         project, which is read-only). Also all or nothing with the file."""
         project = self.projects.require(project_code)
         latest = self.items.latest_revision(project.id)
-        if mark_in_progress and rev is not None and rev != latest:
+        current = rev is None or rev == latest
+        if mark_in_progress and not current:
             raise ValidationError(
                 "Só é possível marcar os itens como \"Em desenvolvimento\" ao exportar a "
                 f"última revisão (Rev. {latest})."
             )
-        html, rev, rev_date = self.html(project, rev, changes, compare_to, numbers)
-        day = rev_date[:10]
-        folder = Path(out_dir) if out_dir else self.settings.export_dir
-        path = folder / f"giano_{project.code}_rev{rev}_{day}.html"
         marked: list[str] = []
         control_date = control_date and project.active
         today = self.clock().date().isoformat()
         exported: list[ItemView] = []
-        with self.items.db.transaction(), self.items.batch("Exportação: itens → Em desenvolvimento"):
+        keys = selection_keys(numbers)
+        with self.items.db.transaction():
             if mark_in_progress or control_date:
-                keys = selection_keys(numbers)
                 exported = [
-                    v for v in self.items.list_items(project.id, rev, archived=False)
+                    v for v in self.items.list_items(project.id, None if current else rev, archived=False)
                     if keys is None or v.key in keys
                 ]
             if control_date:
                 items_repo.set_control_date(self.items.db, [v.item_id for v in exported], today)
-            if mark_in_progress:
-                todo = [v for v in exported if v.data.status in MARKABLE]
-                if progress:
-                    progress(0, len(todo))
-                # All of them in a fixed number of statements (``_save_many``).
-                self.items._save_many(
-                    [(v, replace(v.data, status=ItemStatus.IN_PROGRESS)) for v in todo]
-                )
-                marked += [v.code for v in todo]
-                if progress and todo:
-                    progress(len(marked), len(todo))
+            if current and project.active:
+                with self.items.batch(), self.items.acting("export"):
+                    if mark_in_progress:
+                        todo = [v for v in exported if v.data.status in MARKABLE]
+                        if progress:
+                            progress(0, len(todo))
+                        # All of them in a fixed number of statements (``_save_many``).
+                        self.items._save_many(
+                            [(v, replace(v.data, status=ItemStatus.IN_PROGRESS)) for v in todo]
+                        )
+                        marked += [v.code for v in todo]
+                        if progress and todo:
+                            progress(len(marked), len(todo))
+                    rev = self.items.close_for(project.id, "Exportação HTML")
+            html, rev, rev_date = self.html(project, rev, changes, compare_to, numbers)
+            day = rev_date[:10]
+            folder = Path(out_dir) if out_dir else self.settings.export_dir
+            path = folder / f"giano_{project.code}_rev{rev}_{day}.html"
             # Written inside the transaction: if the file fails, no status changes.
             folder.mkdir(parents=True, exist_ok=True)
             path.write_text(html, encoding="utf-8")

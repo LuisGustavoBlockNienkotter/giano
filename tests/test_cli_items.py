@@ -81,9 +81,10 @@ def test_item_ver(g, project):
 
 def test_item_editar_changes_only_given_fields(g, project):
     g.items.create(project.id, make("Original", tags=("a",), body="corpo"))
+    g.items.close_revision(project.id)
     res = cli(g, "item", "editar", "MERC-1", "-s", "em-desenvolvimento", "--prioridade", "alta")
     assert res.exit_code == 0, res.output
-    assert "Rev. 2 — MERC-1: prioridade Média → Alta; status Aberto → Em desenvolvimento" in res.output
+    assert "Rev. 2 (aberta) — MERC-1: prioridade Média → Alta; status Aberto" in res.output
     v = g.items.get_by_code("MERC-1")
     assert (v.data.title, v.data.tags, v.data.body) == ("Original", ("a",), "corpo")
 
@@ -95,9 +96,11 @@ def test_item_editar_changes_only_given_fields(g, project):
 
 def test_item_arquivar_e_restaurar(g, project):
     g.items.create(project.id, make("A"))
+    g.items.close_revision(project.id)
     res = cli(g, "item", "arquivar", "MERC-1")
     assert res.exit_code == 0 and "MERC-1 arquivado (Rev. 2)" in res.output
     res = cli(g, "item", "editar", "MERC-1", "--titulo", "B")
     assert res.exit_code == 1 and "arquivado" in res.output
+    g.items.close_revision(project.id)
     res = cli(g, "item", "restaurar", "MERC-1")
     assert res.exit_code == 0 and "MERC-1 restaurado à lista (Rev. 3)" in res.output

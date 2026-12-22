@@ -24,20 +24,108 @@ pub fn latest_revision_number(db: &Database, project_id: i64) -> Result<i64> {
     Ok(r.and_then(|r| r.at::<Option<i64>>(0)).unwrap_or(0))
 }
 
-/// The latest revision of a project (an open revision is always the latest), one query.
-#[derive(Debug, Clone, Copy)]
+/// The latest revision of a project (an open revision is always the latest; its
+/// `created_at` is when it was opened), one query.
+#[derive(Debug, Clone)]
 pub struct LastRevision {
     pub id: i64,
     pub number: i64,
     pub is_open: bool,
+    pub created_at: String,
 }
 
 pub fn last_revision(db: &Database, project_id: i64) -> Result<Option<LastRevision>> {
     let r = db.query_one(
-        "SELECT id, number, is_open FROM revisions WHERE project_id = ? ORDER BY number DESC LIMIT 1",
+        "SELECT id, number, is_open, created_at FROM revisions WHERE project_id = ? ORDER BY number DESC LIMIT 1",
         params![project_id],
     )?;
-    Ok(r.map(|r| LastRevision { id: r.get("id"), number: r.get("number"), is_open: r.get("is_open") }))
+    Ok(r.map(|r| LastRevision {
+        id: r.get("id"),
+        number: r.get("number"),
+        is_open: r.get("is_open"),
+        created_at: r.get("created_at"),
+    }))
+}
+
+/// Inside an UPDATE of `revisions`: the revision has changes / its last change (the latest
+/// item event of the revision, or its opening for one without events).
+const HAS_CHANGES: &str = "EXISTS (SELECT 1 FROM revision_changes c WHERE c.revision_id = revisions.id)";
+const LAST_CHANGE: &str = "COALESCE((SELECT MAX(e.at) FROM item_events e JOIN items i ON i.id = e.item_id
+                   WHERE i.project_id = revisions.project_id AND e.revision = revisions.number),
+                  revisions.created_at)";
+
+/// The day turned with the project's revision still open (GIANO-23): with changes it closes,
+/// dated at its last change, with the summary "Alterações de DD/MM/AAAA" (unless it already
+/// has one); empty, it stays open and its opening moves to `now` (the timer restarts). ONE
+/// statement. Returns `true` when it closed.
+pub fn roll_open_revision(db: &Database, revision_id: i64, now: &str) -> Result<bool> {
+    let day = |col: &str| format!("substr({col}, 9, 2) || '/' || substr({col}, 6, 2) || '/' || substr({col}, 1, 4)");
+    let r = db.query_one(
+        &format!(
+            "UPDATE revisions SET
+                 is_open = CASE WHEN {HAS_CHANGES} THEN 0 ELSE 1 END,
+                 summary = CASE WHEN {HAS_CHANGES} AND summary = ''
+                                THEN 'Alterações de ' || {} ELSE summary END,
+                 created_at = CASE WHEN {HAS_CHANGES} THEN {LAST_CHANGE} ELSE ?1 END
+             WHERE id = ?2 RETURNING is_open",
+            day(LAST_CHANGE)
+        ),
+        params![now, revision_id],
+    )?;
+    Ok(r.is_some_and(|r| !r.get::<bool>("is_open")))
+}
+
+pub use crate::domain::ItemEvent;
+
+/// Record item events in ONE statement (deferred); an `edited` event is kept once per item and
+/// revision (the timeline shows "Editado" once per revision, without a diff).
+pub fn insert_events(db: &Database, events: &[ItemEvent]) -> Result<()> {
+    for chunk in events.chunks(100) {
+        let marks = vec!["(?, ?, ?, ?, ?, ?, ?)"; chunk.len()].join(", ");
+        let mut values: Vec<Value> = Vec::with_capacity(chunk.len() * 7);
+        for e in chunk {
+            values.push(Value::from(e.item_id));
+            values.push(Value::from(e.at.as_str()));
+            values.push(Value::from(e.kind.as_str()));
+            values.push(Value::from(e.from_status.as_deref()));
+            values.push(Value::from(e.to_status.as_deref()));
+            values.push(Value::from(e.source.as_str()));
+            values.push(Value::from(e.revision));
+        }
+        db.execute_deferred(
+            &format!(
+                "INSERT INTO item_events (item_id, at, kind, from_status, to_status, source, revision)
+                 SELECT x.column1, x.column2, x.column3, x.column4, x.column5, x.column6, x.column7
+                 FROM (VALUES {marks}) x
+                 WHERE x.column3 <> 'edited' OR NOT EXISTS (
+                     SELECT 1 FROM item_events e
+                     WHERE e.item_id = x.column1 AND e.revision = x.column7 AND e.kind = 'edited')"
+            ),
+            &values,
+        )?;
+    }
+    Ok(())
+}
+
+/// The events of an item, oldest first.
+pub fn item_events(db: &Database, item_id: i64) -> Result<Vec<ItemEvent>> {
+    let rows = db.query(
+        "SELECT item_id, at, kind, from_status, to_status, source, revision FROM item_events
+         WHERE item_id = ? ORDER BY id",
+        params![item_id],
+    )?;
+    Ok(rows
+        .iter()
+        .map(|r| ItemEvent {
+            item_id: r.get("item_id"),
+            at: r.get("at"),
+            kind: r.get("kind"),
+            from_status: r.get("from_status"),
+            to_status: r.get("to_status"),
+            source: r.get("source"),
+            revision: r.get("revision"),
+        })
+        .collect())
 }
 
 /// The revision `(project_id, number)` inside another statement.
@@ -120,28 +208,6 @@ pub fn delete_change(db: &Database, project_id: i64, number: i64, item_id: i64) 
     )
 }
 
-/// End a batch's own revision without reading it back (deferred): removed if it ended up with
-/// no change; otherwise its summary is its only change, or `text` (more than one change), or
-/// a count (`services::items::revision_summary` in SQL).
-pub fn finish_batch_revision(db: &Database, project_id: i64, number: i64, text: &str) -> Result<()> {
-    db.execute_deferred(
-        "DELETE FROM revisions WHERE project_id = ? AND number = ?
-           AND NOT EXISTS (SELECT 1 FROM revision_changes c WHERE c.revision_id = revisions.id)",
-        params![project_id, number],
-    )?;
-    db.execute_deferred(
-        "UPDATE revisions SET is_open = 0, summary = CASE
-             WHEN (SELECT COUNT(*) FROM revision_changes c WHERE c.revision_id = revisions.id) = 1
-                 THEN (SELECT c.summary FROM revision_changes c WHERE c.revision_id = revisions.id)
-             WHEN ?3 <> '' THEN ?3
-             ELSE (SELECT COUNT(*) FROM revision_changes c WHERE c.revision_id = revisions.id)
-                  || ' itens alterados'
-         END
-         WHERE project_id = ?1 AND number = ?2",
-        params![project_id, number, text],
-    )
-}
-
 pub fn change_lines(db: &Database, revision_id: i64) -> Result<Vec<String>> {
     let rows = db.query(
         "SELECT summary FROM revision_changes WHERE revision_id = ? ORDER BY id",
@@ -205,14 +271,15 @@ pub fn get_revision(db: &Database, project_id: i64, number: i64) -> Result<Optio
     Ok(revisions(&rows).into_iter().next())
 }
 
-/// The revisions where a version of the item starts or ends (with their changes), oldest
-/// first. One query.
+/// The revisions where a version of the item starts or ends, or where it has an event
+/// (GIANO-23), with their changes, oldest first. One query.
 pub fn item_revisions(db: &Database, project_id: i64, item_id: i64) -> Result<Vec<Revision>> {
     let rows = db.query(
         &format!(
             "{REVISION_SELECT} WHERE r.project_id = ?1 AND r.number IN (
                  SELECT rev_start FROM item_versions WHERE item_id = ?2
-                 UNION SELECT rev_end FROM item_versions WHERE item_id = ?2 AND rev_end IS NOT NULL)
+                 UNION SELECT rev_end FROM item_versions WHERE item_id = ?2 AND rev_end IS NOT NULL
+                 UNION SELECT revision FROM item_events WHERE item_id = ?2)
              ORDER BY r.number, c.id"
         ),
         params![project_id, item_id],
@@ -510,7 +577,8 @@ pub struct Current {
 pub fn get_current_for_change(db: &Database, item_id: i64) -> Result<Option<Current>> {
     let sql = format!(
         "{COLUMNS}, p.active AS project_active,
-                lr.id AS last_id, lr.number AS last_number, lr.is_open AS last_open
+                lr.id AS last_id, lr.number AS last_number, lr.is_open AS last_open,
+                lr.created_at AS last_at
          {FROM}
          LEFT JOIN revisions lr ON lr.project_id = i.project_id
               AND lr.number = (SELECT MAX(number) FROM revisions WHERE project_id = i.project_id)
@@ -523,6 +591,7 @@ pub fn get_current_for_change(db: &Database, item_id: i64) -> Result<Option<Curr
             id,
             number: r.get("last_number"),
             is_open: r.get("last_open"),
+            created_at: r.get("last_at"),
         }),
     }))
 }
@@ -615,7 +684,9 @@ pub fn all_tags(db: &Database) -> Result<Vec<String>> {
 /// created before `cutoff` (ISO date-time), in ONE query. The start is the revision where the
 /// current run of versions with status `done` and not archived began: the `rev_end` of the
 /// latest version that was not done or was archived (restoring a done item restarts the
-/// count), or the item's first version.
+/// count), or the item's first version; or, if later, the latest event (GIANO-23) that made it
+/// done or restored it: inside the open revision the version is rewritten, so a bounce (done →
+/// in progress → done) only shows in the events.
 pub fn done_before(db: &Database, project_id: i64, cutoff: &str) -> Result<Vec<ItemView>> {
     let sql = format!(
         "{COLUMNS}{FROM}
@@ -625,7 +696,10 @@ pub fn done_before(db: &Database, project_id: i64, cutoff: &str) -> Result<Vec<I
                 AND (p.status <> 'done' OR p.archived = 1)),
              (SELECT MIN(f.rev_start) FROM item_versions f WHERE f.item_id = i.id))
          WHERE i.project_id = ?1 AND v.rev_end IS NULL AND v.status = 'done' AND v.archived = 0
-           AND r.created_at < ?2
+           AND MAX(r.created_at, COALESCE((SELECT MAX(e.at) FROM item_events e
+                 WHERE e.item_id = i.id
+                   AND ((e.kind = 'status' AND e.to_status = 'done') OR e.kind = 'restored')),
+               '')) < ?2
          ORDER BY i.number, i.addendum"
     );
     Ok(views(db.query(&sql, params![project_id, cutoff])?))

@@ -7,18 +7,23 @@ into a revision, inside a single transaction, using append-only temporal version
 * the new content is inserted with ``rev_start = N``;
 * deleting only closes the current version.
 
-A revision may hold several changes (a block of changes = one revision):
+A revision is a MILESTONE, not a change (GIANO-23). Every change goes into the project's
+OPEN revision (opened by the first change after the previous one closed, shared by every
+screen and computer), and it only closes:
 
-* an OPEN revision (``open_revision`` … ``close_revision``) collects every change made
-  to the project, from any screen or computer, until it is closed;
-* a batch (``with items.batch():``) puts the changes of one operation that touches
-  several items (status of several items, export marking items) into one revision;
-* any other change creates a revision of its own.
+* at the turn of the day: the first change (or ``roll_day``) on a later day than its
+  opening closes it, dated at its last change, as "Alterações de DD/MM/AAAA"; an empty one
+  just restarts its timer (no revision);
+* on an export (``close_for``: "Exportação HTML"/"Exportação Claude"), so what was sent is
+  always a closed revision;
+* by hand (``close_revision``) or on a new version ("Versão X.Y.Z").
 
 A revision that collects changes keeps only the NET change of each item: changing an
 item again rewrites the version created by that revision (the only case where a version
 is deleted: it was never part of a finished revision), and an item that goes back to
 what it was leaves the revision. ``revision_changes`` has one line per item changed.
+``item_events`` is the light log of what happened (created, status, archived, restored,
+edited), written on every change even when the version is rewritten or dropped.
 
 Archiving is a versioned change too: the new version is a copy of the current
 content with ``archived = True`` (restoring does the opposite). Archived items
@@ -88,7 +93,8 @@ _UNKNOWN = object()  # _target(): the latest revision was not read with the item
 
 @dataclass
 class Batch:
-    """Handle of ``ItemService.batch``: ``summary`` may be set inside the block."""
+    """Handle of ``ItemService.batch`` (``summary`` is kept for compatibility: the changes
+    go into the open revision, which keeps its own summary)."""
 
     summary: str = ""
     targets: dict[int, _Target] = field(default_factory=dict)
@@ -133,10 +139,29 @@ class AutoArchiveResult:
 
 
 class ItemService:
-    def __init__(self, db: Database, clock: Callable[[], datetime] = datetime.now):
+    def __init__(
+        self, db: Database, clock: Callable[[], datetime] = datetime.now, source: str = "manual"
+    ):
         self.db = db
         self.clock = clock
+        # Who makes the changes (item_events.source): the session's default ("cli" for the
+        # command line, "chat" for the MCP server)...
+        self.source = source
+        # ...unless an operation says otherwise (PR, export, automatic archiving).
+        self._acting: str | None = None
         self._batch: Batch | None = None
+
+    @contextmanager
+    def acting(self, source: str) -> Iterator[None]:
+        """Changes made inside the block are recorded with ``source`` (the outermost wins)."""
+        if self._acting is not None:
+            yield
+            return
+        self._acting = source
+        try:
+            yield
+        finally:
+            self._acting = None
 
     def _now(self) -> str:
         return self.clock().isoformat(timespec="seconds")
@@ -164,21 +189,26 @@ class ItemService:
         return repo.get_open_revision(self.db, project_id)
 
     def open_revision(self, project_id: int, summary: str = "") -> Revision:
-        """Open a revision: every change to the project goes into it (one revision for a
-        whole block of changes) until ``close_revision``."""
+        """The open revision of the project: every change goes into it (GIANO-23: there is
+        always one, opened by the first change). If none is open, an empty one is opened.
+        ``summary`` is set when the open revision has none yet."""
         with self.db.transaction():
             if not self._project(project_id).active:
                 raise ValidationError("Projeto arquivado: somente leitura.")
-            last = repo.last_revision(self.db, project_id)
-            if last and last[2]:
-                raise ValidationError(
-                    f"A Rev. {last[1]} já está aberta: feche-a antes de abrir outra."
+            target = self._target(project_id)
+            if not target.exists:
+                repo.insert_revision(
+                    self.db, project_id, target.number, self._now(), summary.strip(), is_open=True
                 )
-            number = (last[1] if last else 0) + 1
-            repo.insert_revision(
-                self.db, project_id, number, self._now(), summary.strip(), is_open=True
-            )
-            return repo.get_revision(self.db, project_id, number)  # type: ignore[return-value]
+                target.exists = True
+            rev = repo.get_revision(self.db, project_id, target.number)
+            assert rev is not None
+            if summary.strip() and not rev.summary:
+                last = repo.last_revision(self.db, project_id)
+                assert last is not None
+                repo.update_revision(self.db, last[0], summary.strip(), True)
+                rev = replace(rev, summary=summary.strip())
+            return rev
 
     def close_revision(self, project_id: int, summary: str | None = None) -> Revision | None:
         """Close the open revision (its date becomes the closing time). ``summary``
@@ -198,13 +228,40 @@ class ItemService:
             repo.update_revision(self.db, last[0], _summary(text, lines), False, self._now())
             return repo.get_revision(self.db, project_id, rev.number)
 
+    def close_for(self, project_id: int, summary: str) -> int:
+        """A milestone (GIANO-23: an export, a new version): close the open revision with
+        ``summary`` if it has changes (an empty one is dropped). Returns the number of the
+        latest closed revision (0: none), the one the milestone refers to."""
+        with self.db.transaction():
+            last = repo.last_revision(self.db, project_id)
+            if last is None:
+                return 0
+            if last[2]:
+                rev = repo.get_open_revision(self.db, project_id)
+                assert rev is not None
+                if not rev.changes:
+                    repo.delete_revision(self.db, last[0])
+                    return last[1] - 1
+                repo.update_revision(self.db, last[0], summary, False, self._now())
+            return last[1]
+
+    def roll_day(self, project_id: int) -> bool:
+        """The turn of the day on loading a project (GIANO-23): an open revision opened on an
+        earlier day closes (with changes) or restarts its timer (empty). Returns ``True``
+        when a revision closed."""
+        with self.db.transaction():
+            last = repo.last_revision(self.db, project_id)
+            if not last or not last[2]:
+                return False
+            now = self._now()
+            if last[3][:10] >= now[:10]:
+                return False
+            return repo.roll_open_revision(self.db, last[0], now)
+
     @contextmanager
     def batch(self, summary: str = "") -> Iterator[Batch]:
-        """Put every change made inside the block into ONE revision per project, in one
-        transaction (all or nothing). With an open revision the changes go into it.
-        ``summary`` (also settable on the yielded handle) is used when more than one
-        item changes; a single change keeps its own description. Nested calls join the
-        outer batch."""
+        """Make every change inside the block in ONE transaction (all or nothing), knowing
+        the open revision once. Nested calls join the outer batch."""
         if self._batch is not None:
             yield self._batch
             return
@@ -214,33 +271,36 @@ class ItemService:
                 yield batch
             finally:
                 self._batch = None
-            # Summaries (or removal, if empty) written without reading the lines back.
-            for t in batch.targets.values():
-                if t.exists and not t.is_open:
-                    repo.finish_batch_revision(self.db, t.project_id, t.number, batch.summary)
 
     def _target(self, project_id: int, last=_UNKNOWN) -> _Target:
-        """The revision a change of ``project_id`` goes into (one query, unless the batch
-        already knows it or ``last`` brings the project's latest revision, read with the
-        item)."""
+        """The open revision a change of ``project_id`` goes into (one query, unless the
+        batch already knows it or ``last`` brings the project's latest revision, read with
+        the item). An open revision of an earlier day is closed first (``roll_open_revision``:
+        one more statement, once a day); without an open revision the next number is opened
+        with the first change."""
         if self._batch is not None and project_id in self._batch.targets:
             return self._batch.targets[project_id]
         if last is _UNKNOWN:
             last = repo.last_revision(self.db, project_id)
         if last and last[2]:
-            target = _Target(project_id, last[1], True, collecting=True, is_open=True)
+            now = self._now()
+            if last[3][:10] < now[:10] and repo.roll_open_revision(self.db, last[0], now):
+                target = _Target(project_id, last[1] + 1, False, collecting=True, is_open=True)
+            else:
+                target = _Target(project_id, last[1], True, collecting=True, is_open=True)
         else:
             number = (last[1] if last else 0) + 1
-            target = _Target(project_id, number, False, collecting=self._batch is not None)
+            target = _Target(project_id, number, False, collecting=True, is_open=True)
         if self._batch is not None:
             self._batch.targets[project_id] = target
         return target
 
     def _ensure_revision(self, target: _Target, line: str) -> None:
-        """Write the target's revision row with its first change."""
+        """Write the target's (open) revision row with its first change."""
         if not target.exists:
-            summary = "" if target.collecting else line
-            repo.insert_revision(self.db, target.project_id, target.number, self._now(), summary)
+            repo.insert_revision(
+                self.db, target.project_id, target.number, self._now(), "", is_open=True
+            )
             target.exists = True
 
     def _record(self, target: _Target, item_id: int, line: str | None) -> None:
@@ -251,6 +311,27 @@ class ItemService:
             return
         self._ensure_revision(target, line)
         repo.set_changes(self.db, target.project_id, target.number, [(item_id, line)])
+
+    def _event_source(self) -> str:
+        return self._acting or self.source
+
+    @staticmethod
+    def _events_of(before: ItemData, after: ItemData) -> list[tuple[str, str | None, str | None]]:
+        """``(kind, from, to)`` of a change from ``before`` to ``after``."""
+        out: list[tuple[str, str | None, str | None]] = []
+        if before.archived != after.archived:
+            out.append(("archived" if after.archived else "restored", None, None))
+        if before.status != after.status:
+            out.append(("status", before.status.value, after.status.value))
+        if compare_items(
+            replace(before, status=after.status, archived=after.archived), after
+        ):
+            out.append(("edited", None, None))
+        return out
+
+    def events(self, item_id: int) -> list[dict]:
+        """The light log of an item (GIANO-23), oldest first."""
+        return repo.item_events(self.db, item_id)
 
     @staticmethod
     def _created_line(view: ItemView, title: str) -> str:
@@ -326,6 +407,7 @@ class ItemService:
             item_id, number, _ = repo.insert_next_item(self.db, project_id, None, source_note_id, now)
             version_id = repo.insert_version(self.db, item_id, target.number, data)
             self._record(target, item_id, f"{project.code}-{number} criado: {data.title}")
+            repo.insert_events(self.db, [self._created_event(item_id, now, data, target)])
             return ItemView(
                 item_id=item_id,
                 project_id=project_id,
@@ -382,7 +464,11 @@ class ItemService:
                 data=data,
             )
             self._record(target, new_id, self._created_line(new, data.title))
+            repo.insert_events(self.db, [self._created_event(new_id, now, data, target)])
             return new
+
+    def _created_event(self, item_id: int, now: str, data: ItemData, target: _Target) -> tuple:
+        return (item_id, now, "created", None, data.status.value, self._event_source(), target.number)
 
     def update(self, item_id: int, data: ItemData) -> ItemView | None:
         """Save new content. Returns the new view, or ``None`` if nothing changed."""
@@ -421,12 +507,21 @@ class ItemService:
         targets: dict[int, _Target] = {}
         inserts: list[tuple[int, str]] = []
         rewrites: list[int] = []
+        events: list[tuple] = []
+        at: str | None = None
         for i, (current, data) in enumerate(todo):
             changes = compare_items(current.data, data)
             if not changes:
                 continue
             if current.project_id not in targets:
                 targets[current.project_id] = self._target(current.project_id, last)
+            if at is None:
+                at = self._now()
+            number = targets[current.project_id].number
+            events += [
+                (current.item_id, at, kind, old, new, self._event_source(), number)
+                for kind, old, new in self._events_of(current.data, data)
+            ]
             if current.rev_start == targets[current.project_id].number:
                 rewrites.append(i)
             else:
@@ -439,20 +534,30 @@ class ItemService:
             by_rev.setdefault(todo[i][0].rev_start - 1, []).append(todo[i][0].item_id)
         for rev, ids in by_rev.items():
             befores.update({v.item_id: v for v in repo.get_many_at_revision(self.db, ids, rev)})
+        # One statement each for all of them (GIANO-23 made this the common case: an item
+        # changed twice in a day).
+        reopen: list[int] = []
+        left: dict[int, list[int]] = {}
         for i in rewrites:
             current, data = todo[i]
-            target = targets[current.project_id]
-            repo.delete_version(self.db, current.version_id)
             before = befores.get(current.item_id)
             if before is not None and not compare_items(before.data, data):
                 # Back to what it was: the item leaves the revision.
-                repo.reopen_version(self.db, before.version_id)
-                self._record(target, current.item_id, None)
+                reopen.append(before.version_id)
+                left.setdefault(current.project_id, []).append(current.item_id)
                 out[i] = replace(before, rev_end=None, control_date=current.control_date)
             elif before is None:  # created in this revision
                 inserts.append((i, self._created_line(current, data.title)))
             else:
                 inserts.append((i, self._change_line(current, compare_items(before.data, data))))
+        if rewrites:
+            repo.delete_versions(self.db, [todo[i][0].version_id for i in rewrites])
+        if reopen:
+            repo.reopen_versions(self.db, reopen)
+        for project_id, item_ids in left.items():
+            t = targets[project_id]
+            if t.exists:
+                repo.delete_changes_in(self.db, t.project_id, t.number, item_ids)
         closing: dict[int, list[int]] = {}
         for i, _ in inserts:
             current = todo[i][0]
@@ -477,6 +582,9 @@ class ItemService:
         for project_id, project_lines in lines.items():
             t = targets[project_id]
             repo.set_changes(self.db, t.project_id, t.number, project_lines)
+        if events:
+            # The record of what happened, also when the item went back to what it was.
+            repo.insert_events(self.db, events)
         return out
 
     @staticmethod
@@ -534,7 +642,7 @@ class ItemService:
         due = repo.done_before(self.db, project.id, cutoff)
         if not due:
             return result
-        with self.batch() as batch:
+        with self.batch() as batch, self.acting("auto_archive"):
             saved = self._save_many([(v, replace(v.data, archived=True)) for v in due])
             result.items = [v for v in saved if v is not None]
             batch.summary = f"Arquivamento automático: {len(result.items)} itens"
@@ -585,7 +693,7 @@ class ItemService:
         if not ids:
             raise ValidationError("Informe ao menos um item.")
         result = PrLinkResult(url)
-        with self.batch(f"PR {pr_label(url)}"):
+        with self.batch(f"PR {pr_label(url)}"), self.acting("pr"):
             views = self._require_many(ids)
             for project_id in {v.project_id for v in views}:
                 if not self._project(project_id).active:
@@ -632,7 +740,7 @@ class ItemService:
         (or into the open one), like ``link_pr``. Archived items are left as they are. The
         link itself is not versioned."""
         url = normalize_pr_url(url)
-        with self.batch(f"PR {pr_label(url)}"):
+        with self.batch(f"PR {pr_label(url)}"), self.acting("pr"):
             group = groups_repo.get(self.db, group_id)
             if group is None:
                 raise ValidationError("Grupo não encontrado.")

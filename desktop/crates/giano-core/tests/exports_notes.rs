@@ -27,11 +27,14 @@ fn populated(g: &Giano, pid: i64) -> (ItemView, ItemView) {
             None,
         )
         .unwrap();
+    cut(g, pid);
     let b = g
         .items()
         .create(pid, &make("Bug no frete").kind(ItemType::Adjustment).priority(Priority::Critical), None)
         .unwrap();
+    cut(g, pid);
     g.items().create(pid, &make("Política <b>de</b> devolução").kind(ItemType::Discussion), None).unwrap();
+    cut(g, pid);
     g.items().set_status(b.item_id, ItemStatus::Done).unwrap();
     let notes = g.notes();
     notes.create("Reunião 1", Some(pid), "# Pauta\nfrete caro", Some("2026-03-01")).unwrap();
@@ -148,10 +151,18 @@ fn html_export_empty_project() {
 // ---------------------------------------------------------------- selection
 
 fn five(g: &Giano, pid: i64) -> Vec<ItemView> {
-    let vs: Vec<ItemView> =
-        (1..=5).map(|n| g.items().create(pid, &make(&format!("Item {n}")).difficulty(n), None).unwrap()).collect();
+    // rev 1-5 (closed by hand: GIANO-23 collects a day's changes)
+    let vs: Vec<ItemView> = (1..=5)
+        .map(|n| {
+            let v = g.items().create(pid, &make(&format!("Item {n}")).difficulty(n), None).unwrap();
+            cut(g, pid);
+            v
+        })
+        .collect();
     g.items().set_priority(vs[1].item_id, Priority::High).unwrap(); // rev 6: MERC-2
+    cut(g, pid);
     g.items().set_priority(vs[3].item_id, Priority::Low).unwrap(); // rev 7: MERC-4
+    cut(g, pid);
     vs
 }
 
@@ -203,8 +214,11 @@ fn html_mark_in_progress() {
     let p = project(&g);
     let vs = five(&g, p.id);
     g.items().set_status(vs[3].item_id, ItemStatus::Done).unwrap(); // rev 8
+    cut(&g, p.id);
     g.items().set_status(vs[4].item_id, ItemStatus::InProgress).unwrap(); // rev 9
+    cut(&g, p.id);
     g.items().set_status(vs[1].item_id, ItemStatus::Approved).unwrap(); // rev 10
+    cut(&g, p.id);
     let mut calls = Vec::new();
     let mut progress = |d: usize, t: usize| calls.push((d, t));
     let opts = HtmlOptions { keys: keys(&[1, 2, 4, 5]), mark_in_progress: true, ..Default::default() };
@@ -212,12 +226,15 @@ fn html_mark_in_progress() {
     assert_eq!(r.marked, ["MERC-1", "MERC-2"]);
     assert_eq!(calls, [(0, 2), (2, 2)]); // one write for all (GIANO-15.1)
     assert!(r.summary.contains("2 itens marcados como Em desenvolvimento (MERC-1, MERC-2)"));
-    assert!(r.path.file_name().unwrap().to_string_lossy().starts_with("giano_MERC_rev10_"));
+    // GIANO-23: the marks go into the open revision, which closes as the export's milestone
+    // and is the revision in the file (with the items already "Em desenvolvimento").
+    assert!(r.path.file_name().unwrap().to_string_lossy().starts_with("giano_MERC_rev11_"));
     use ItemStatus::*;
     assert_eq!(statuses(&g, p.id), [(1, InProgress), (2, InProgress), (3, Open), (4, Done), (5, InProgress)].into());
     assert_eq!(g.items().latest_revision(p.id).unwrap(), 11); // one revision for all the marked items
     let rev = g.items().revision(p.id, 11).unwrap().unwrap();
-    assert_eq!(rev.summary, "Exportação: itens → Em desenvolvimento");
+    assert_eq!((rev.summary.as_str(), rev.is_open), ("Exportação HTML", false));
+    assert_eq!(g.items().events(vs[0].item_id).unwrap().last().unwrap().source, "export");
     let lines: Vec<&str> = rev.changes.iter().map(|c| c.summary.as_str()).collect();
     assert_eq!(lines, ["MERC-1: status Aberto → Em desenvolvimento", "MERC-2: status Aprovado → Em desenvolvimento"]);
     let opts = HtmlOptions { keys: keys(&[1, 2]), mark_in_progress: true, ..Default::default() };

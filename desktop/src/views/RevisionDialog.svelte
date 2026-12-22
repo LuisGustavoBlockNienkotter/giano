@@ -1,6 +1,7 @@
 <script lang="ts">
-  // Open a revision (every change to the project goes into it, from any screen or computer,
-  // until it is closed: a block of changes = one revision) or close the open one.
+  // Open a revision or close the open one. GIANO-23: the project always collects its changes in
+  // an open revision (the day's), which closes by itself at the turn of the day or on an
+  // export; this dialog names it or closes it by hand (a milestone).
   import { onMount, untrack } from "svelte";
   import Modal from "../lib/components/Modal.svelte";
   import { api, errorMessage } from "../lib/api";
@@ -58,8 +59,8 @@
   <Modal
     title={mode === "open" ? `Abrir a Rev. ${pv.latest_rev + 1}` : `Fechar a Rev. ${open?.number ?? ""}`}
     subtitle={mode === "open"
-      ? `${pv.project.code} · todas as alterações seguintes no projeto (criar, editar, status, excluir…), desta tela ou de outro computador, entram nesta revisão até você fechá-la`
-      : `${pv.project.code} · a revisão passa a ter a data de agora; alterações seguintes geram novas revisões`}
+      ? `${pv.project.code} · todas as alterações no projeto (desta tela ou de outro computador) entram nesta revisão; ela fecha na virada do dia, numa exportação ou à mão`
+      : `${pv.project.code} · um marco: a revisão passa a ter a data de agora; as próximas alterações entram na revisão seguinte`}
     onclose={close}
   >
     <div class="space-y-4 px-5 py-4">

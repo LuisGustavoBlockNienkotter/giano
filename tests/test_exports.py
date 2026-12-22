@@ -8,7 +8,7 @@ import pytest
 
 from giano.domain import ItemStatus, ItemType, NoteStatus, Priority, ValidationError
 from giano.services.markdown import demote_headings, to_html
-from tests.conftest import make
+from tests.conftest import cut, make
 
 
 @pytest.fixture
@@ -16,8 +16,11 @@ def populated(g, project):
     a = g.items.create(project.id, make(
         "Checkout rápido", type=ItemType.IMPROVEMENT, priority=Priority.HIGH, difficulty=4,
         tags=("ux", "checkout"), body="## Detalhes\n\n```python\nprint('oi')\n```"))
+    cut(g, project.id)
     b = g.items.create(project.id, make("Bug no frete", type=ItemType.ADJUSTMENT, priority=Priority.CRITICAL))
+    cut(g, project.id)
     g.items.create(project.id, make("Política <b>de</b> devolução", type=ItemType.DISCUSSION))
+    cut(g, project.id)
     g.items.set_status(b.item_id, ItemStatus.DONE)
     g.notes.create("Reunião 1", project.id, "# Pauta\nfrete caro", "2026-03-01")
     n2 = g.notes.create("Reunião 2", project.id, "parcelamento", "2026-03-05")

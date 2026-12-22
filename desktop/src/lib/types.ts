@@ -619,6 +619,8 @@ export interface TimelineEntry {
   archived: boolean;
   events: string[];
   url: string | null;
+  /** Who made the change (an item event, GIANO-23): "pelo chat", "pelo PR"... null = by hand. */
+  source: string | null;
 }
 
 /** Configurações → Versão (GIANO-19): the Giano's repository on this computer. */

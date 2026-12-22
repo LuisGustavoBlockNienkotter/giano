@@ -138,7 +138,9 @@ def source(tmp_path, clock):
     src = Giano.open(tmp_path / "local.db", clock=clock)
     p = src.projects.create("MERC", "Mercurius", "Contexto")
     one = src.items.create(p.id, make("Relatório de produção", tags=("ui", "pdf"), body="Gerar **PDF**"))
+    src.items.close_revision(p.id)
     src.items.update(one.item_id, make("Relatório de produção", tags=("pdf",), body="Gerar PDF e XLS"))
+    src.items.close_revision(p.id)
     src.items.create_addendum(one.item_id, make("Ajuste do relatório"))
     src.notes.create("Reunião", p.id, "Falamos de exportação")
     src.settings.claude_prompt = "Analise {sigla}"
@@ -162,7 +164,7 @@ def test_copy_to_an_empty_database(source, g, backend):
     assert (g.settings.export_dir == source.settings.export_dir) is (backend == "sqlite")
     # The copy keeps working: new items and revisions continue the sequences.
     created = g.items.create(p.id, make("Novo"))
-    assert created.code == "MERC-2" and g.items.latest_revision(p.id) == 4
+    assert created.code == "MERC-2" and g.items.latest_revision(p.id) == 3  # the open one
 
 
 def test_copy_refuses_a_database_with_data(source, g, project):

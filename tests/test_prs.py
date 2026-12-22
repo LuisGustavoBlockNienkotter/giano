@@ -18,7 +18,7 @@ from giano.domain import (
     pr_label,
     pr_summary,
 )
-from tests.conftest import make
+from tests.conftest import cut, make
 
 PR = "https://github.com/acme/loja/pull/12"
 
@@ -55,6 +55,7 @@ def test_link_pr_moves_to_developed_in_one_revision(g, project):
     a = g.items.create(project.id, make("A", status=ItemStatus.IN_PROGRESS))
     b = g.items.create(project.id, make("B"))
     c = g.items.create(project.id, make("C", status=ItemStatus.DONE))
+    cut(g, project.id)
     before = g.items.latest_revision(project.id)
 
     result = g.items.link_pr([a.item_id, b.item_id, c.item_id, a.item_id], PR + "/files")
@@ -66,7 +67,9 @@ def test_link_pr_moves_to_developed_in_one_revision(g, project):
     assert g.items.get(c.item_id).data.status is ItemStatus.DONE  # done stays done
     assert g.items.latest_revision(project.id) == before + 1
     rev = g.items.revisions(project.id)[0]
-    assert rev.summary.startswith("PR acme/loja#12")
+    assert rev.is_open and len(rev.changes) == 2  # into the open revision (GIANO-23)
+    assert [(e["kind"], e["source"]) for e in g.items.events(b.item_id)] == [
+        ("created", "manual"), ("status", "pr")]
     assert [p.url for p in g.items.prs(a.item_id)] == [PR]
     assert set(g.items.prs_by_item(project.id)) == {a.item_id, b.item_id, c.item_id}
 

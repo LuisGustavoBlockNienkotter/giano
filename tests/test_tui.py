@@ -137,7 +137,8 @@ def test_old_revision_is_read_only_and_delete_confirms(g):
             await pilot.pause()
 
     run(scenario())
-    assert g.items.latest_revision(loja.id) == latest + 1
+    # GIANO-23: the deletion goes into the open revision of the day.
+    assert g.items.latest_revision(loja.id) == latest
 
 
 def test_quick_note_autosaves(g, project):
@@ -310,6 +311,7 @@ def _status_scenario(g, project, monkeypatch, set_status):
     from giano.tui.dialogs import ChoiceDialog, ProgressDialog
 
     v = g.items.create(project.id, make("Item A"))
+    g.items.close_revision(project.id)
     gate = threading.Event()
     real = g.items.set_status
 
@@ -406,7 +408,9 @@ def test_tui_multi_selection_keyboard_and_batch_status(g, project):
 
     for title in "ABCDE":
         g.items.create(project.id, make(title))
+        g.items.close_revision(project.id)
     g.items.set_status(g.items.get_by_code("MERC-5").item_id, ItemStatus.APPROVED)  # rev 6
+    g.items.close_revision(project.id)
 
     async def scenario():
         app = GianoApp(g)
@@ -463,6 +467,7 @@ def test_tui_multi_selection_with_ctrl_and_shift_click(g, project):
 
     for title in "ABCDE":
         g.items.create(project.id, make(title))
+        g.items.close_revision(project.id)
 
     async def scenario():
         app = GianoApp(g)

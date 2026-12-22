@@ -98,7 +98,7 @@ export async function toggleArchive(items: ItemView[]): Promise<boolean> {
 }
 
 /** One revision for all the items that change (or into the open revision); all or nothing. */
-export async function setStatus(items: ItemView[], status: StatusValue): Promise<boolean> {
+export async function setStatus(items: ItemView[], status: StatusValue, repoCheck = false): Promise<boolean> {
   if (refuse(items.find((i) => i.data.archived) ?? null)) return false;
   const todo = items.filter((i) => i.data.status !== status);
   if (!todo.length) {
@@ -106,7 +106,7 @@ export async function setStatus(items: ItemView[], status: StatusValue): Promise
     return false;
   }
   const label = store.statusLabel(status);
-  const run = () => api.setStatusMany(todo.map((i) => i.item_id), status);
+  const run = () => api.setStatusMany(todo.map((i) => i.item_id), status, repoCheck);
   const changed = todo.length > 1 ? await store.withBusy(`Mudando o status para ${label}…`, run) : await run().catch((e) => {
     store.toast(errorMessage(e), "error");
     return null;

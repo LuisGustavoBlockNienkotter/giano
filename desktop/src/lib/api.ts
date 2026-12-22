@@ -129,8 +129,9 @@ export const api = {
   setGroupArchived: (groupId: number, archived: boolean) => patched<ItemGroup>("set_group_archived", { groupId, archived }),
   /** Read from GitHub (`gh`) the PRs still open or never read; not versioned. */
   checkPrs: (projectId: number) => invoke<PrCheckOutcome>("check_prs", { projectId }),
-  setStatusMany: (itemIds: number[], status: StatusValue) =>
-    patched<ItemView[]>("set_status_many", { itemIds, status }),
+  /** `repoCheck`: changed from the result of "Atualizar e verificar" (GIANO-23 event source). */
+  setStatusMany: (itemIds: number[], status: StatusValue, repoCheck = false) =>
+    patched<ItemView[]>("set_status_many", { itemIds, status, repoCheck }),
 
   listRevisions: (projectId: number) => invoke<Revision[]>("list_revisions", { projectId }),
   openRevision: (projectId: number, summary: string) => patched<Revision>("open_revision", { projectId, summary }),
@@ -172,7 +173,7 @@ export const api = {
     noteIds: number[] | null;
     /** Only the items of this group, in its order (GIANO-18.3). */
     groupId?: number | null;
-  }) => invoke<ExportOutcome>("export_claude", { groupId: null, ...args }),
+  }) => patched<ExportOutcome>("export_claude", { groupId: null, ...args }),
 
   getSettings: () => invoke<SettingsView>("get_settings"),
   setExportDir: (value: string | null) => invoke<void>("set_export_dir", { value }),

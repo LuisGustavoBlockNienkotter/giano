@@ -69,7 +69,9 @@ fn protocol_over_stdio() {
 }
 
 #[test]
-fn changes_of_an_answer_go_into_one_revision() {
+fn changes_of_the_chat_go_into_the_open_revision_of_the_day() {
+    // GIANO-23: no revision of the chat; the changes go into the project's open revision,
+    // recorded as made by the chat.
     let e = env();
     let p = project(&e);
     let mut s = Server::new(&e.g, p.id, None);
@@ -79,41 +81,26 @@ fn changes_of_an_answer_go_into_one_revision() {
     assert_eq!(r["isError"], false, "{}", text(&r));
     let b = body(&r);
     assert_eq!(b["mensagem"], "MERC-1 criado.");
-    assert_eq!((b["revisao"].as_i64(), b["revisao_do_chat"].as_bool()), (Some(before + 1), Some(true)));
+    assert_eq!((b["revisao"].as_i64(), b["revisao_do_chat"].as_bool()), (Some(before + 1), Some(false)));
     let open = e.items().get_open_revision(p.id).unwrap().unwrap();
-    assert_eq!((open.number, open.summary.as_str()), (before + 1, "Chat"));
+    assert_eq!((open.number, open.summary.as_str()), (before + 1, ""));
 
     let r = s.call("criar_item", &json!({"titulo": "Busca"}));
     assert_eq!(body(&r)["revisao"].as_i64(), Some(before + 1));
     let r = s.call("mudar_status", &json!({"codigos": ["MERC-1", "2"], "status": "em-desenvolvimento"}));
     assert_eq!(body(&r)["mensagem"], "MERC-1, MERC-2 → Em desenvolvimento.");
-    assert_eq!(body(&r)["revisao_do_chat"], true);
+    let id = e.items().get_by_code("MERC-1").unwrap().unwrap().item_id;
+    let sources: Vec<String> = e.items().events(id).unwrap().into_iter().map(|ev| ev.source).collect();
+    assert_eq!(sources, ["chat", "chat"]);
 
-    // The app closes it when the answer ends: one revision with the net changes.
-    let closed = e.g.chats().close_chat_revision(p.id, before + 1).unwrap().unwrap();
-    assert!(!closed.is_open);
-    assert!(e.items().get_open_revision(p.id).unwrap().is_none());
+    // The user's changes go into the same revision.
+    e.items().set_priority(id, giano_core::domain::Priority::Critical).unwrap();
     assert_eq!(e.items().latest_revision(p.id).unwrap(), before + 1);
-    assert!(e.g.chats().close_chat_revision(p.id, before + 1).unwrap().is_none());
 
-    // Next answer: a new revision.
-    let r = s.call("editar_item", &json!({"codigo": "MERC-1", "prioridade": "critica"}));
-    assert_eq!(body(&r)["revisao"].as_i64(), Some(before + 2));
-    e.g.chats().close_chat_revision(p.id, before + 2).unwrap();
-
-    // The user's open revision is used and left open.
-    let mine = e.items().open_revision(p.id, "Reunião").unwrap();
-    let r = s.call("editar_item", &json!({"codigo": "MERC-2", "titulo": "Busca tolerante"}));
-    assert_eq!((body(&r)["revisao"].as_i64(), body(&r)["revisao_do_chat"].as_bool()), (Some(mine.number), Some(false)));
-    assert!(e.items().get_open_revision(p.id).unwrap().is_some());
-    e.items().close_revision(p.id, None).unwrap();
-
-    // Nothing changed: an empty revision is deleted when closed.
-    let latest = e.items().latest_revision(p.id).unwrap();
-    let r = s.call("editar_item", &json!({"codigo": "MERC-2", "titulo": "Busca tolerante"}));
+    // Nothing changed: no revision number in the result.
+    let r = s.call("editar_item", &json!({"codigo": "MERC-2", "titulo": "Busca"}));
     assert_eq!(body(&r)["mensagem"], "Nada mudou em MERC-2.");
-    e.g.chats().close_chat_revision(p.id, body(&r)["revisao"].as_i64().unwrap()).unwrap();
-    assert_eq!(e.items().latest_revision(p.id).unwrap(), latest);
+    assert_eq!(e.items().latest_revision(p.id).unwrap(), before + 1);
 }
 
 #[test]
@@ -137,7 +124,7 @@ fn tools_read_and_change_only_the_chat_project() {
     let r = s.call("editar_item", &json!({"codigo": other.code(), "titulo": "x"}));
     assert_eq!(r["isError"], true);
     assert!(body(&r)["erro"].as_str().unwrap().contains("não é do projeto MERC"), "{}", text(&r));
-    assert!(body(&r)["revisao"].is_i64()); // the app still closes what was opened
+    assert!(body(&r).get("revisao").is_none()); // refused: nothing went into a revision
     let r = s.call("criar_item", &json!({"tipo": "melhoria"}));
     assert!(body(&r)["erro"].as_str().unwrap().contains("título"));
     let r = s.call("mudar_status", &json!({"codigos": ["MERC-1"], "status": "talvez"}));

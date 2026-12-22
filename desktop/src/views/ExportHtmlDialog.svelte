@@ -208,8 +208,8 @@
               <span>
                 Marcar os itens exportados como <strong>Em desenvolvimento</strong>
                 <span class="block text-xs text-zinc-500">
-                  Só Aberto, Em análise e Aprovado mudam ({toMark.length} {toMark.length === 1 ? "item" : "itens"}; uma revisão por item). O arquivo mostra a lista
-                  como estava antes. Se o arquivo não puder ser gravado, nada muda.
+                  Só Aberto, Em análise e Aprovado mudam ({toMark.length} {toMark.length === 1 ? "item" : "itens"}). A exportação fecha a revisão aberta
+                  ("Exportação HTML") e o arquivo mostra essa revisão, já com os itens marcados. Se o arquivo não puder ser gravado, nada muda.
                 </span>
               </span>
             </label>

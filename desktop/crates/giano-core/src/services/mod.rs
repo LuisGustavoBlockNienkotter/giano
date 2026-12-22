@@ -43,13 +43,25 @@ pub struct Giano {
     pub(crate) clock: Clock,
     /// The `ItemService::batch` in progress, if any (changes go into one revision).
     pub(crate) batch: Mutex<Option<items::BatchState>>,
+    /// Who makes the changes (`item_events.source`, GIANO-23): the session's default ("manual"
+    /// in the app, "chat" in the MCP server)...
+    pub(crate) source: Mutex<&'static str>,
+    /// ...unless an operation says otherwise (PR, export, automatic archiving, repo check).
+    pub(crate) acting: Mutex<Option<&'static str>>,
     /// Where the database is (None when built from a `Database`, e.g. in tests).
     target: Option<DbTarget>,
 }
 
 impl Giano {
     pub fn new(db: Database, clock: Clock) -> Self {
-        Giano { db, clock, batch: Mutex::new(None), target: None }
+        Giano {
+            db,
+            clock,
+            batch: Mutex::new(None),
+            source: Mutex::new("manual"),
+            acting: Mutex::new(None),
+            target: None,
+        }
     }
 
     /// Open a database (`target`) or the configured one (`GIANO_DB`, Turso, the local
@@ -74,6 +86,32 @@ impl Giano {
     /// Where the database is (to open the same one in another process: the MCP server).
     pub fn target(&self) -> Option<&DbTarget> {
         self.target.as_ref()
+    }
+
+    /// The default source of the changes made through this `Giano` (`item_events.source`):
+    /// `manual`, `chat`, `cli`...
+    pub fn set_source(&self, source: &'static str) {
+        *self.source.lock().unwrap_or_else(|e| e.into_inner()) = source;
+    }
+
+    /// Run `f` with its changes recorded as `source` (the outermost wins).
+    pub fn acting<T>(&self, source: &'static str, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        {
+            let mut acting = self.acting.lock().unwrap_or_else(|e| e.into_inner());
+            if acting.is_some() {
+                drop(acting);
+                return f();
+            }
+            *acting = Some(source);
+        }
+        let result = f();
+        *self.acting.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        result
+    }
+
+    pub(crate) fn event_source(&self) -> &'static str {
+        let acting = *self.acting.lock().unwrap_or_else(|e| e.into_inner());
+        acting.unwrap_or_else(|| *self.source.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub(crate) fn now(&self) -> NaiveDateTime {

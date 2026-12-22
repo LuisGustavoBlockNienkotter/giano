@@ -31,8 +31,10 @@ fn keys(numbers: &[i64]) -> Option<std::collections::BTreeSet<(i64, i64)>> {
 }
 
 fn two(g: &Giano, pid: i64) -> (ItemView, ItemView) {
-    let a = g.items().create(pid, &make("A"), None).unwrap(); // rev 1
-    let b = g.items().create(pid, &make("B"), None).unwrap(); // rev 2
+    let a = g.items().create(pid, &make("A"), None).unwrap();
+    cut(g, pid); // rev 1
+    let b = g.items().create(pid, &make("B"), None).unwrap();
+    cut(g, pid); // rev 2
     (a, b)
 }
 
@@ -146,7 +148,9 @@ fn open_revision_rules() {
     let items = g.items();
     assert!(err_msg(items.close_revision(p.id, None)).contains("Não há revisão aberta"));
     items.open_revision(p.id, "").unwrap();
-    assert!(err_msg(items.open_revision(p.id, "")).contains("Rev. 3 já está aberta"));
+    // GIANO-23: opening again shows the open revision (there is always one).
+    assert_eq!(items.open_revision(p.id, "Resumo").unwrap().number, 3);
+    assert_eq!(items.get_open_revision(p.id).unwrap().unwrap().summary, "Resumo");
     let other = g.projects().create("RH", "RH", "").unwrap();
     assert_eq!(items.open_revision(other.id, "").unwrap().number, 1); // one per project
     items.close_revision(other.id, None).unwrap();
@@ -192,14 +196,16 @@ fn batch_is_all_or_nothing() {
         })
         .unwrap();
     let rev = items.revision(p.id, 3).unwrap().unwrap();
-    assert_eq!((rev.summary.as_str(), rev.changes.len()), ("MERC-2: título \"B\" → \"B2\"", 1));
+    assert!(rev.is_open);
+    assert_eq!((rev.changes[0].summary.as_str(), rev.changes.len()), ("MERC-2: título \"B\" → \"B2\"", 1));
     items
         .batch("nada", || {
             items.update(a.item_id, &make("A3"))?;
             items.update(a.item_id, &make("A"))
         })
         .unwrap();
-    assert_eq!(items.latest_revision(p.id).unwrap(), 3); // empty batch: no revision
+    assert_eq!(items.latest_revision(p.id).unwrap(), 3);
+    assert_eq!(lines(&g, p.id, 3).len(), 1); // back to what it was: no new line
 }
 
 #[test]
