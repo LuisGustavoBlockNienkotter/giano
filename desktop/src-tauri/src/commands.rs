@@ -1437,21 +1437,32 @@ pub async fn chat_send(
     group_id: Option<i64>,
     cited_groups: Option<Vec<i64>>,
     model: Option<String>,
+    paths: Option<Vec<String>>,
 ) -> CmdResult<ProjectChat> {
     let typed = text.trim().to_string();
     let cited_groups = cited_groups.unwrap_or_default();
-    if typed.is_empty() && cited.is_empty() && cited_groups.is_empty() {
+    let paths = paths.unwrap_or_default();
+    if typed.is_empty() && cited.is_empty() && cited_groups.is_empty() && paths.is_empty() {
         return Err(CmdError::new("validation", "Escreva a mensagem."));
     }
+    // Folders/files given as reference (GIANO-35): checked on disk, their paths go along.
+    let paths = paths
+        .iter()
+        .map(|p| claude_session::CitedPath::of(p).map_err(|e| CmdError::new("validation", e)))
+        .collect::<CmdResult<Vec<_>>>()?;
     // The current content of the cited items (and of the items of the cited groups) goes
     // along with the message.
     let (groups, items) =
         read(&app, move |g| Ok(g.chats().cited_with_groups(project_id, &cited, &cited_groups)?)).await?;
-    let text = claude_session::with_cited_groups(&typed, &groups, &items);
+    let text = claude_session::with_cited_all(&typed, &groups, &items, &paths);
     let title_source = match items.first() {
         // A chat started for an item ("Desenvolver em novo chat") is named after it.
         _ if title.as_deref().is_some_and(|t| !t.trim().is_empty()) => title.unwrap_or_default(),
         _ if typed.is_empty() && !groups.is_empty() => groups[0].name.clone(),
+        None if typed.is_empty() && !paths.is_empty() => {
+            let p = std::path::Path::new(&paths[0].path);
+            p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| paths[0].path.clone())
+        }
         Some((code, md)) if typed.is_empty() => {
             let title = md.lines().next().unwrap_or("").trim_start_matches("# ").to_string();
             if title.is_empty() { code.clone() } else { title }

@@ -470,6 +470,12 @@ export interface CitedGroup {
   items: string[];
 }
 
+/** A folder or file given as reference in a message (GIANO-35): Claude reads it first. */
+export interface CitedPath {
+  path: string;
+  folder: boolean;
+}
+
 /** One group proposed by "Sugerir grupos" (GIANO-18.4). */
 export interface GroupSuggestion {
   name: string;
@@ -489,7 +495,7 @@ export type ChatMode = "auto" | "default" | "acceptEdits" | "plan";
 
 /** One line of the conversation; consecutive text/tool entries are one answer. */
 export type ChatEntry =
-  | { kind: "user"; text: string; cited: string[]; groups?: CitedGroup[] }
+  | { kind: "user"; text: string; cited: string[]; groups?: CitedGroup[]; paths?: CitedPath[] }
   | { kind: "text"; text: string }
   | {
       kind: "tool";

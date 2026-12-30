@@ -5,6 +5,7 @@
   // shown (released when another chat is opened or the screen is left).
   import { onMount, tick, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
+  import { open as openDialog } from "@tauri-apps/plugin-dialog";
   import {
     ArrowUp,
     Square,
@@ -27,6 +28,9 @@
     ArchiveRestore,
     CornerDownRight,
     MessageCircleQuestionMark,
+    FileText,
+    Folder,
+    Paperclip,
   } from "@lucide/svelte";
   import LinkChatsDialog from "./LinkChatsDialog.svelte";
   import ChatCommands from "./ChatCommands.svelte";
@@ -42,7 +46,7 @@
   import { listBreak } from "../lib/lists";
   import Badges from "../lib/components/Badges.svelte";
   import { GROUP_BAR, GROUP_CHIP } from "../lib/groups";
-  import type { BackgroundTask, ChatEntry, ChatEvent, ChatMode, CitedGroup, ItemGroup, ItemView, ModelChoice, PermissionRequest, ProjectChat, RepoInfo } from "../lib/types";
+  import type { BackgroundTask, ChatEntry, ChatEvent, ChatMode, CitedGroup, CitedPath, ItemGroup, ItemView, ModelChoice, PermissionRequest, ProjectChat, RepoInfo } from "../lib/types";
 
   /** Shown entries: the conversation plus what this screen adds (turn info, errors). */
   type Shown = ChatEntry | { kind: "turn"; text: string } | { kind: "error"; text: string };
@@ -73,6 +77,8 @@
   let cited = $state<ItemView[]>([]);
   /** Groups cited with `@G1` (GIANO-18.4): their items not archived go along. */
   let citedGroups = $state<ItemGroup[]>([]);
+  /** Folders/files given as reference (GIANO-35): their paths go along, Claude reads them. */
+  let refs = $state<CitedPath[]>([]);
   /** Group chips opened to show their items (`<entry index>:<code>`, `composer:<code>`). */
   let openGroups = $state<Record<string, boolean>>({});
   /** The `@...` being typed (autocomplete of items). */
@@ -190,6 +196,7 @@
       repo = null;
       cited = [];
       citedGroups = [];
+      refs = [];
       mention = null;
       if (id == null) return;
       loadChats(true);
@@ -384,17 +391,19 @@
     const text = draft.trim();
     const items = cited;
     const groups = citedGroups;
-    if ((!text && !items.length && !groups.length) || busy || sending || projectId == null) return;
+    const paths = refs;
+    if ((!text && !items.length && !groups.length && !paths.length) || busy || sending || projectId == null) return;
     const pid = projectId;
     const id = currentId;
     sending = true;
     // Shown at once like the transcript will show it: the groups' items among the cited ones.
     const shownGroups: CitedGroup[] = groups.map((g) => ({ code: g.code, name: g.name, items: groupItems(g).map((v) => v.code) }));
     const codes = [...new Set([...items.map((v) => v.code), ...shownGroups.flatMap((g) => g.items)])];
-    entries.push({ kind: "user", text, cited: codes, groups: shownGroups });
+    entries.push({ kind: "user", text, cited: codes, groups: shownGroups, paths });
     draft = "";
     cited = [];
     citedGroups = [];
+    refs = [];
     mention = null;
     if (id != null) store.chatBusy = { ...store.chatBusy, [id]: true };
     if (id == null) {
@@ -413,6 +422,7 @@
         id == null ? groupId : null,
         groups.map((g) => g.id),
         id == null ? newModel : null,
+        paths.map((p) => p.path),
       );
       if (id == null) {
         store.chatModes = { ...store.chatModes, [String(chat.id)]: mode };
@@ -430,6 +440,7 @@
       draft = text;
       cited = items;
       citedGroups = groups;
+      refs = paths;
       store.toast(errorMessage(e), "error");
       if (isConflict(e) && id != null) await reload(id);
     } finally {
@@ -615,6 +626,36 @@
     else store.toast(`${code} não está na lista (excluído ou de outro projeto).`, "info");
   }
 
+  // -- folders and files as reference (GIANO-35) -------------------------------
+
+  const REF_KINDS = [
+    { value: "files", label: "Arquivos…", description: "Um ou mais arquivos: o Claude lê antes de agir" },
+    { value: "folder", label: "Pasta…", description: "Uma pasta: o Claude olha o que tem nela antes de agir" },
+  ];
+
+  /** Windows paths compare without case. */
+  const samePath = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+  async function addRefs(kind: string) {
+    const folder = kind === "folder";
+    const chosen = await openDialog({
+      directory: folder,
+      multiple: !folder,
+      defaultPath: (current?.cwd ?? repo?.path) || undefined,
+      title: folder ? "Pasta de referência para o Claude" : "Arquivos de referência para o Claude",
+    });
+    const picked = chosen == null ? [] : Array.isArray(chosen) ? chosen : [chosen];
+    const fresh = picked.filter((p) => !refs.some((r) => samePath(r.path, p)));
+    refs = [...refs, ...fresh.map((path) => ({ path, folder }))];
+    textarea?.focus();
+  }
+
+  /** The last part of a path (the chip's label; the whole path is in its title). */
+  function baseName(path: string): string {
+    const parts = path.split(/[\\/]+/).filter(Boolean);
+    return parts[parts.length - 1] ?? path;
+  }
+
   // -- items cited with @ ------------------------------------------------------
 
   /** Lowercase without accents, for matching titles. */
@@ -780,13 +821,14 @@
       }
       if (sending) return store.toast("Aguarde a mensagem anterior ser enviada.", "info");
       // What was being written stays in the composer after the new chat starts.
-      const kept = { draft, cited, citedGroups };
+      const kept = { draft, cited, citedGroups, refs };
       await openChat(null);
       draft = prompt;
       cited = items_;
       citedGroups = [];
+      refs = [];
       await send(title, req.groupId);
-      if (!draft && !cited.length) ({ draft, cited, citedGroups } = kept);
+      if (!draft && !cited.length) ({ draft, cited, citedGroups, refs } = kept);
     });
   });
 
@@ -1148,6 +1190,19 @@
                   {/each}
                 </div>
               {/if}
+              {#if e.paths?.length}
+                <div class="flex max-w-[85%] flex-wrap justify-end gap-1">
+                  {#each e.paths as p (p.path)}
+                    <span
+                      class="chip gap-1 bg-white text-zinc-600 ring-1 ring-zinc-200 ring-inset select-text dark:bg-zinc-900 dark:text-zinc-300 dark:ring-zinc-700"
+                      title="{p.folder ? 'Pasta' : 'Arquivo'} de referência (o caminho foi junto com a mensagem): {p.path}"
+                    >
+                      {#if p.folder}<Folder size={11} />{:else}<FileText size={11} />{/if}
+                      <span class="max-w-56 truncate">{baseName(p.path)}</span>
+                    </span>
+                  {/each}
+                </div>
+              {/if}
             </div>
           {:else if e.kind === "text"}
             <div class="select-text">
@@ -1320,7 +1375,29 @@
           {/each}
         </div>
       {/if}
+      {#if refs.length}
+        <div class="mx-auto mb-2 flex max-w-3xl flex-wrap gap-1">
+          {#each refs as p (p.path)}
+            <span class="chip gap-1 bg-zinc-100 pr-1 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200" title="{p.folder ? 'Pasta' : 'Arquivo'} de referência: o caminho vai junto e o Claude lê antes de agir (fora da pasta do projeto ele pode pedir permissão). {p.path}">
+              {#if p.folder}<Folder size={11} />{:else}<FileText size={11} />{/if}
+              <span class="max-w-56 truncate">{baseName(p.path)}</span>
+              <button class="rounded p-0.5 hover:bg-black/5 dark:hover:bg-white/10" title="Tirar" onclick={() => (refs = refs.filter((r) => r.path !== p.path))}><X size={11} /></button>
+            </span>
+          {/each}
+        </div>
+      {/if}
       <div class="relative mx-auto flex max-w-3xl items-end gap-2">
+        <Menu
+          items={REF_KINDS}
+          onselect={addRefs}
+          centered
+          heading="Referência para o Claude"
+          class="btn-ghost h-9 w-9 justify-center px-0"
+          title="Anexar pastas ou arquivos como referência"
+          disabled={!canWrite}
+        >
+          {#snippet trigger()}<Paperclip size={15} />{/snippet}
+        </Menu>
         {#if mention && mentionOptions}
           <div class="card absolute right-11 bottom-full left-0 z-20 mb-1 overflow-hidden py-1 shadow-lg ring-1 ring-black/5" role="listbox">
             {#each mentionGroups as g, i (g.id)}
@@ -1389,7 +1466,7 @@
         {#if busy}
           <button class="btn-secondary h-9" onclick={stop} title="Parar a resposta (Esc)"><Square size={13} /> Parar</button>
         {:else}
-          <button class="btn-primary h-9 w-9 justify-center px-0" onclick={() => send()} disabled={!canWrite || (!draft.trim() && !cited.length && !citedGroups.length) || sending} title="Enviar (Enter)">
+          <button class="btn-primary h-9 w-9 justify-center px-0" onclick={() => send()} disabled={!canWrite || (!draft.trim() && !cited.length && !citedGroups.length && !refs.length) || sending} title="Enviar (Enter)">
             {#if sending}<LoaderCircle size={15} class="animate-spin" />{:else}<ArrowUp size={16} />{/if}
           </button>
         {/if}
