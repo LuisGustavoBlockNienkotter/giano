@@ -63,8 +63,9 @@ pub const DISMISSED: &str = "O usuário preferiu não responder: continue sem es
 pub enum ChatEntry {
     /// What the user typed and the items cited with it (codes; their content went along in a
     /// `<giano-itens>` block, see `with_cited`). `groups`: the groups cited with `@G1`
-    /// (GIANO-18.4); their items are among `cited`.
-    User { text: String, cited: Vec<String>, groups: Vec<CitedGroup> },
+    /// (GIANO-18.4); their items are among `cited`. `paths`: folders/files given as reference
+    /// (GIANO-35).
+    User { text: String, cited: Vec<String>, groups: Vec<CitedGroup>, paths: Vec<CitedPath> },
     Text { text: String },
     Tool {
         id: String,
@@ -752,11 +753,35 @@ pub fn with_cited(text: &str, items: &[(String, String)]) -> String {
     with_cited_groups(text, &[], items)
 }
 
+/// A folder or file given as reference in a message (GIANO-35): Claude reads it before acting.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CitedPath {
+    pub path: String,
+    pub folder: bool,
+}
+
+impl CitedPath {
+    /// The path as chosen by the user, checked on disk (it must exist; folder or file).
+    pub fn of(path: &str) -> Result<CitedPath, String> {
+        let path = path.trim();
+        match std::fs::metadata(path) {
+            Ok(meta) if !path.is_empty() => Ok(CitedPath { path: path.to_string(), folder: meta.is_dir() }),
+            _ => Err(format!("Não encontrei a pasta ou o arquivo: {path}")),
+        }
+    }
+}
+
 /// `with_cited` with the groups cited: one `<grupo>` line each (code, name, its items' codes)
 /// before the items, so Claude knows they go together and the chip comes back.
 pub fn with_cited_groups(text: &str, groups: &[CitedGroup], items: &[(String, String)]) -> String {
+    with_cited_all(text, groups, items, &[])
+}
+
+/// `with_cited_groups` with folders/files as reference (GIANO-35): one `<caminho>` line each,
+/// after the items, asking Claude to read them before acting.
+pub fn with_cited_all(text: &str, groups: &[CitedGroup], items: &[(String, String)], paths: &[CitedPath]) -> String {
     let text = text.trim();
-    if items.is_empty() && groups.is_empty() {
+    if items.is_empty() && groups.is_empty() && paths.is_empty() {
         return text.to_string();
     }
     let mut out = String::new();
@@ -765,7 +790,26 @@ pub fn with_cited_groups(text: &str, groups: &[CitedGroup], items: &[(String, St
         out.push_str("\n\n");
     }
     out.push_str(CITED_OPEN);
-    out.push_str("\nItens do Giano citados nesta mensagem (conteúdo atual na lista do projeto):\n");
+    out.push('\n');
+    if !items.is_empty() || !groups.is_empty() {
+        out.push_str("Itens do Giano citados nesta mensagem (conteúdo atual na lista do projeto):\n");
+    }
+    write_groups_and_items(&mut out, groups, items);
+    if !paths.is_empty() {
+        if !items.is_empty() || !groups.is_empty() {
+            out.push('\n');
+        }
+        out.push_str("Pastas e arquivos indicados como referência nesta mensagem (leia-os antes de agir):\n\n");
+        for p in paths {
+            let kind = if p.folder { "pasta" } else { "arquivo" };
+            out.push_str(&format!("<caminho tipo=\"{kind}\">{}</caminho>\n", escape_path(&p.path)));
+        }
+    }
+    out.push_str(CITED_CLOSE);
+    out
+}
+
+fn write_groups_and_items(out: &mut String, groups: &[CitedGroup], items: &[(String, String)]) {
     if !groups.is_empty() {
         out.push('\n');
         for g in groups {
@@ -780,8 +824,11 @@ pub fn with_cited_groups(text: &str, groups: &[CitedGroup], items: &[(String, St
     for (code, markdown) in items {
         out.push_str(&format!("\n<item codigo=\"{code}\">\n{}\n</item>\n", markdown.trim()));
     }
-    out.push_str(CITED_CLOSE);
-    out
+}
+
+/// A path inside the block: kept as is (spaces included), only the markup escaped.
+fn escape_path(path: &str) -> String {
+    path.replace(['\r', '\n'], " ").replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 /// A group's name inside the block: one line, no markup.
@@ -801,11 +848,33 @@ pub fn split_cited(message: &str) -> (String, Vec<String>) {
 
 /// `split_cited` plus the groups cited.
 pub fn split_cited_groups(message: &str) -> (String, Vec<String>, Vec<CitedGroup>) {
-    let Some(start) = message.rfind(CITED_OPEN) else { return (message.to_string(), Vec::new(), Vec::new()) };
+    let m = split_cited_all(message);
+    (m.text, m.cited, m.groups)
+}
+
+/// A user message split back: what was typed and everything cited with it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CitedMessage {
+    pub text: String,
+    pub cited: Vec<String>,
+    pub groups: Vec<CitedGroup>,
+    pub paths: Vec<CitedPath>,
+}
+
+/// `split_cited_groups` plus the folders/files given as reference (GIANO-35).
+pub fn split_cited_all(message: &str) -> CitedMessage {
+    let plain = || CitedMessage { text: message.to_string(), ..Default::default() };
+    let Some(start) = message.rfind(CITED_OPEN) else { return plain() };
     let block = &message[start..];
     if !block.trim_end().ends_with(CITED_CLOSE) {
-        return (message.to_string(), Vec::new(), Vec::new());
+        return plain();
     }
+    static PATH: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let path = PATH.get_or_init(|| regex::Regex::new(r#"(?m)^<caminho tipo="(pasta|arquivo)">(.*)</caminho>$"#).unwrap());
+    let paths = path
+        .captures_iter(block)
+        .map(|c| CitedPath { path: unescape(&c[2]), folder: &c[1] == "pasta" })
+        .collect();
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| regex::Regex::new(r#"(?m)^<item codigo="([^"]+)">$"#).unwrap());
     static GROUP: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
@@ -819,7 +888,7 @@ pub fn split_cited_groups(message: &str) -> (String, Vec<String>, Vec<CitedGroup
             items: c[2].split_whitespace().map(String::from).collect(),
         })
         .collect();
-    (message[..start].trim_end().to_string(), cited, groups)
+    CitedMessage { text: message[..start].trim_end().to_string(), cited, groups, paths }
 }
 
 /// A shell command that runs `giano` (`giano item novo ...`, `cd x && giano itens`).
@@ -1003,8 +1072,8 @@ pub fn load_transcript(path: &Path, cwd: &Path) -> Result<Vec<ChatEntry>> {
                         entries.push(if text.trim_start().starts_with("[Request interrupted") {
                             ChatEntry::Note { text: "Resposta interrompida.".into() }
                         } else {
-                            let (text, cited, groups) = split_cited_groups(&text);
-                            ChatEntry::User { text, cited, groups }
+                            let m = split_cited_all(&text);
+                            ChatEntry::User { text: m.text, cited: m.cited, groups: m.groups, paths: m.paths }
                         });
                     }
                 }
@@ -1816,7 +1885,7 @@ mod tests {
         fs::write(&path, lines.join("\n")).unwrap();
         let entries = load_transcript(&path, &cwd()).unwrap();
         assert_eq!(entries.len(), 4, "{entries:?}");
-        assert_eq!(entries[0], ChatEntry::User { text: "Crie o arquivo".into(), cited: vec![], groups: vec![] });
+        assert_eq!(entries[0], ChatEntry::User { text: "Crie o arquivo".into(), cited: vec![], groups: vec![], paths: vec![] });
         match &entries[1] {
             ChatEntry::Tool { summary, result, is_error, .. } => {
                 assert_eq!(summary, "a.txt");
@@ -1982,6 +2051,32 @@ mod tests {
         assert_eq!(cited, ["MERC-3", "MERC-5"]);
         assert_eq!(groups, [group]);
         assert_eq!(split_cited_groups(&with_cited("x", &items)).2, []);
+    }
+
+    #[test]
+    fn cited_paths_go_along_and_come_back() {
+        let paths = vec![
+            CitedPath { path: r"C:\Users\x\Meus  docs\spec <v2>.md".into(), folder: false },
+            CitedPath { path: r"D:\dados".into(), folder: true },
+        ];
+        let items = vec![("MERC-3".to_string(), "# MERC-3 — Login".to_string())];
+        let msg = with_cited_all("Compare", &[], &items, &paths);
+        assert!(msg.contains("<caminho tipo=\"arquivo\">C:\\Users\\x\\Meus  docs\\spec &lt;v2&gt;.md</caminho>\n"), "{msg}");
+        assert!(msg.contains("<caminho tipo=\"pasta\">D:\\dados</caminho>\n</giano-itens>"), "{msg}");
+        let m = split_cited_all(&msg);
+        assert_eq!((m.text.as_str(), m.cited.as_slice(), m.paths.as_slice()), ("Compare", &["MERC-3".to_string()][..], &paths[..]));
+        // Only paths, nothing typed: still the user's message.
+        let only = with_cited_all("", &[], &[], &paths[1..]);
+        assert!(only.starts_with("<giano-itens>\nPastas e arquivos"), "{only}");
+        assert!(!only.contains("Itens do Giano"));
+        let message = json!({"role": "user", "content": only});
+        let m = split_cited_all(&user_text(&message).unwrap());
+        assert_eq!((m.text, m.cited, m.paths), (String::new(), vec![], paths[1..].to_vec()));
+        // Checked on disk.
+        let dir = std::env::temp_dir();
+        assert!(CitedPath::of(dir.to_str().unwrap()).unwrap().folder);
+        assert!(CitedPath::of(r"Z:\nao\existe\mesmo.txt").is_err());
+        assert!(CitedPath::of("  ").is_err());
     }
 
     #[test]

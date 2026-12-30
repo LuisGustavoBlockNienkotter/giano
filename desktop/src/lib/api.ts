@@ -196,7 +196,8 @@ export const api = {
   /** Without `chatId`: a new chat in the project's repository, named `title` (else after the
    * message). Answers arrive as `chat` events. */
   /** `title` / `groupId`: of a new chat (a chat that develops a group is linked to it).
-   * `citedGroups`: groups cited with `@G1` (their items go along, GIANO-18.4). */
+   * `citedGroups`: groups cited with `@G1` (their items go along, GIANO-18.4). `paths`: folders
+   * and files given as reference (GIANO-35). */
   chatSend: (
     projectId: number,
     chatId: number | null,
@@ -207,7 +208,8 @@ export const api = {
     groupId: number | null = null,
     citedGroups: number[] = [],
     model: string | null = null,
-  ) => invoke<ProjectChat>("chat_send", { projectId, chatId, text, cited, mode, title, groupId, citedGroups, model }),
+    paths: string[] = [],
+  ) => invoke<ProjectChat>("chat_send", { projectId, chatId, text, cited, mode, title, groupId, citedGroups, model, paths }),
   /** The model of a chat (GIANO-29): kept with it and, if its process runs, changed at once. */
   chatSetModel: (chatId: number, model: string | null) => invoke<ProjectChat>("chat_set_model", { chatId, model }),
   /** Returns the new permission mode when the answer changed it. */

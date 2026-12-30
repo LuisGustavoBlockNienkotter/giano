@@ -130,7 +130,11 @@ desktop/
   `claude_session::list_sessions/find_session` read only the head and tail of each `.jsonl`
   (no DB held), `ChatService::choices/link` add the DB side. Cited items: `chat_send` takes
   item ids, `ChatService::cited` gives their Markdown, `claude_session::with_cited` appends
-  a `<giano-itens>` block and `split_cited` turns it back into chips (`ChatEntry::User.cited`). "Desenvolver em novo
+  a `<giano-itens>` block and `split_cited` turns it back into chips (`ChatEntry::User.cited`).
+  Folders/files as reference (GIANO-35): `chat_send`'s `paths` (checked by `CitedPath::of`)
+  -> `with_cited_all` writes `<caminho tipo="pasta|arquivo">` lines in the same block,
+  `split_cited_all` reads them back (`ChatEntry::User.paths`); only the path goes, Claude reads
+  it (asking permission outside the project folder). "Desenvolver em novo
   chat" (GIANO-3): `actions.developInChat` checks the repo and sets `store.chatDevelop`;
   `ChatView` sends the prompt of `lib/develop.ts` (new branch first) with the item cited and
   `chat_send`'s optional `title` (the new chat's name). The stream-json protocol lives only in
